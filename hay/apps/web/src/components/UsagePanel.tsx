@@ -85,6 +85,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
         {tab === "limits" && (
           <div className="use-body">
             {!data && <p className="use-note">{failed ? "The accounts could not be read." : "Reading each account's usage…"}</p>}
+            {data && busy && <p className="use-note use-updating">Showing the last reading{checked ? ` (${relativeTime(checked, now)})` : ""}; a new one is being read…</p>}
             {data && (
               <div className="use-cols">
                 {AGENT_ORDER.map((agent) => {

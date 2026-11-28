@@ -205,10 +205,20 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
         if on { start() } else { stop() }
     }
 
-    /// The daemon's readings, drawn. Quiet when hop is not there (the icon keeps its last pies).
+    /// The daemon's readings, drawn: its last one at once (however old),
+    /// then the one it reads now. Quiet when hop is not there (the icon keeps its last pies).
     func refresh() {
-        guard item != nil, ServerChoice.current == .local, let d = LocalDaemon.read(), let token = Keychain.read() else { return }
-        var req = URLRequest(url: d.base.appendingPathComponent("api/accounts"))
+        fetch("api/accounts?cached=1")
+        fetch("api/accounts")
+    }
+
+    private var drawnFresh = Date.distantPast
+    private func fetch(_ path: String) {
+        guard item != nil, ServerChoice.current == .local, let d = LocalDaemon.read(), let token = Keychain.read(),
+              let url = URL(string: path, relativeTo: d.base) else { return }
+        let cached = path.contains("cached=1")
+        let asked = Date()
+        var req = URLRequest(url: url)
         req.timeoutInterval = 30
         req.httpShouldHandleCookies = false
         req.setValue("tunnel_session=\(token)", forHTTPHeaderField: "Cookie")
@@ -217,7 +227,10 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             let marks = UsageMark.from(overview: obj)
             DispatchQueue.main.async {
-                guard let button = self?.item?.button else { return }
+                guard let self, let button = self.item?.button else { return }
+                // The last reading never covers a fresh one that came first.
+                if cached && self.drawnFresh > asked { return }
+                if !cached { self.drawnFresh = Date() }
                 button.image = UsageMark.image(marks)
                 button.toolTip = marks.isEmpty ? "hop · usage" : marks.map(\.line).joined(separator: "\n")
             }

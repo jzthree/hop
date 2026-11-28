@@ -7948,6 +7948,7 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 .use-meter.full .use-meter-note { color: var(--err); }
 .use-meter-note { font: 500 11px/1.3 var(--font-mono); color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .use-note { font: 400 11.5px/1.4 var(--font-sans); color: var(--ink-muted); margin: 0; }
+.use-updating { margin: -4px 0 10px; }
 .use-link { align-self: flex-start; border: 0; background: none; padding: 0; color: var(--accent); font: 600 12px/1.3 var(--font-sans); cursor: pointer; }
 .use-rotation { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--card-line); display: flex; flex-direction: column; gap: 4px; font: 400 12px/1.4 var(--font-sans); }
 .use-rotation-row, .use-when { color: var(--ink-muted); }

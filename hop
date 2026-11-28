@@ -7047,6 +7047,23 @@ async function probeAgyUsage(home) {
 // One reading per account, shared by everyone asking, kept a minute.
 const agentUsageCache = new Map();    // `${agent}:${dir}` -> { at, usage }
 const agentUsageInflight = new Map();
+// The last reading of each account, kept on disk: the usage panel and the
+// menu bar show it at once (with its age) while a new one is read, a daemon
+// restart included.
+const USAGE_READINGS_FILE = path.join(HOME_DIR, 'usage-readings.json');
+try {
+    const saved = JSON.parse(fs.readFileSync(USAGE_READINGS_FILE, 'utf8'));
+    for (const [k, v] of Object.entries(saved || {})) if (v && Number.isFinite(v.at)) agentUsageCache.set(k, v);
+} catch (e) { /* none yet */ }
+let usageReadingsSaveTimer = null;
+function saveUsageReadings() {
+    if (usageReadingsSaveTimer) return;
+    usageReadingsSaveTimer = setTimeout(() => {
+        usageReadingsSaveTimer = null;
+        try { writePrivateFile(USAGE_READINGS_FILE, JSON.stringify(Object.fromEntries(agentUsageCache)), 0o600); } catch (e) { /* best effort */ }
+    }, 2000);
+    usageReadingsSaveTimer.unref?.();
+}
 function readAgentUsage(agent, home, maxAgeMs = USAGE_MAX_AGE_MS) {
     const key = `${agent}:${home.dir}`;
     const hit = agentUsageCache.get(key);
@@ -7057,7 +7074,11 @@ function readAgentUsage(agent, home, maxAgeMs = USAGE_MAX_AGE_MS) {
     const p = probe.catch(() => null).then((usage) => {
         // A check that found the account signed out has no usage to show.
         const value = usage && usage.signedOut ? { at: Date.now(), usage: null, signedOut: true } : { at: Date.now(), usage: usage || null };
+        // A read that failed keeps the last good reading (and its age) on show.
+        const prev = agentUsageCache.get(key);
+        if (!value.usage && !value.signedOut && prev?.usage) return prev;
         agentUsageCache.set(key, value);
+        saveUsageReadings();
         return value;
     }).finally(() => { if (agentUsageInflight.get(key) === p) agentUsageInflight.delete(key); });
     agentUsageInflight.set(key, p);
@@ -7080,7 +7101,7 @@ function agyLoginFromReading(dir) {
  * sessions run on it. `maxAgeMs` is how old a usage reading may be before
  * the CLI is asked again; `agents` narrows it to some.
  */
-async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', 'codex', 'antigravity'] } = {}) {
+async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', 'codex', 'antigravity'], cachedOnly = false } = {}) {
     agentHomesCache.at = 0;
     const state = loadAccountsState();
     const homes = await listAgentHomesWithLogins();
@@ -7094,7 +7115,14 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
         }
     } catch (e) { /* counts are a nicety */ }
     const one = async (agent, h, canRotate) => {
-        const reading = h.login && h.login.loggedIn === false ? null : await readAgentUsage(agent, h, maxAgeMs);
+        // cachedOnly: the last reading however old, now; a new one is read meanwhile.
+        let reading = null;
+        if (!(h.login && h.login.loggedIn === false)) {
+            if (cachedOnly) {
+                reading = agentUsageCache.get(`${agent}:${h.dir}`) || null;
+                readAgentUsage(agent, h, maxAgeMs).catch(() => {});
+            } else reading = await readAgentUsage(agent, h, maxAgeMs);
+        }
         const usage = reading?.usage || null;
         const login = reading?.signedOut ? { loggedIn: false, email: null }
             : h.login || (usage ? { loggedIn: true, email: usage.email || null } : null);
@@ -7708,9 +7736,9 @@ async function runCodexHelperSweep() {
 }
 
 /** What the Accounts page shows. */
-async function accountsOverview({ refresh = false } = {}) {
+async function accountsOverview({ refresh = false, cached = false } = {}) {
     const state = loadAccountsState();
-    const agents = await listAccounts({ maxAgeMs: refresh ? 0 : USAGE_MAX_AGE_MS });
+    const agents = await listAccounts({ maxAgeMs: refresh ? 0 : USAGE_MAX_AGE_MS, cachedOnly: cached && !refresh });
     const label = (agent, dir) => (agents[agent] || []).find((a) => a.dir === dir)?.label || path.basename(dir || '');
     return {
         autoSwitch: state.autoSwitch,
@@ -17984,7 +18012,7 @@ happens until someone clicks it.
         // Accounts (Settings): every agent login on this machine, how much
         // of its limits is used, and the rotation's switch and record.
         if (parsedUrl.pathname === '/api/accounts' && req.method === 'GET') {
-            accountsOverview({ refresh: parsedUrl.query?.refresh === '1' }).then((body) => {
+            accountsOverview({ refresh: parsedUrl.query?.refresh === '1', cached: parsedUrl.query?.cached === '1' }).then((body) => {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(body));
             }).catch((e) => {

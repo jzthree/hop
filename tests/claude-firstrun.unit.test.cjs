@@ -1,7 +1,7 @@
 // Claude Code's first-run screens, as hop reads them off a relaunched session.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { firstRunStep } = require('../lib/claude-firstrun');
+const { firstRunStep, limitMenuStep } = require('../lib/claude-firstrun');
 
 const UP = '\x1b[A', DOWN = '\x1b[B', ENTER = '\r', ESC = '\x1b';
 
@@ -59,4 +59,24 @@ test('anything else is the person\'s to answer', () => {
   assert.equal(firstRunStep(' Allow external CLAUDE.md file imports?\n ❯ No, disable external imports'), null);
   assert.equal(firstRunStep('❯ run M2\n⏵⏵ auto mode on'), null);
   assert.equal(firstRunStep(''), null);
+});
+
+// As on four sessions' screens (2026-11-28), under the limit notice.
+const LIMIT = (sel) => `  ⎿  You've hit your Fable limit · resets Dec 4 at 8am (America/Chicago)
+     /usage-credits to finish what you’re working on.
+${'▔'.repeat(60)}
+  What do you want to do?
+  ${sel === 1 ? '❯' : ' '} 1. Stop and wait for limit to reset
+  ${sel === 2 ? '❯' : ' '} 2. Wait here, then continue automatically at Dec 4 at 8am
+  ${sel === 3 ? '❯' : ' '} 3. Switch to usage credits
+  Enter to confirm · Esc to cancel`;
+
+test('usage-limit question: always 1, Stop and wait — Enter once the ❯ is on it, never usage credits', () => {
+  assert.deepEqual(limitMenuStep(LIMIT(1)), { kind: 'limit', selected: 1, keys: ENTER });
+  assert.deepEqual(limitMenuStep(LIMIT(3)), { kind: 'limit', selected: 3, keys: UP + UP }, 'moved up only; Enter after a fresh read');
+  // Not the question: the notice alone, another picker, its first option reworded.
+  assert.equal(limitMenuStep(LIMIT(1).split('\n').slice(0, 2).join('\n')), null);
+  assert.equal(limitMenuStep(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel'), null);
+  assert.equal(limitMenuStep(LIMIT(1).replace('Stop and wait for limit to reset', 'Switch to usage credits now')), null);
+  assert.equal(firstRunStep(LIMIT(1)), null, 'not a first-run screen');
 });

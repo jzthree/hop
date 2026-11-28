@@ -1935,10 +1935,21 @@ let stash = null;
 const busyNow = () => fs.existsSync(path.join(dir, 'BUSY'));
 process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.setEncoding('utf8');
 const menuNow = () => fs.existsSync(path.join(dir, 'MENU'));
+const limitNow = () => fs.existsSync(path.join(dir, 'LIMIT'));
+let limitSel = 1;
 let lastMenu = null;
 const draw = () => {
   const cols = process.stdout.columns || 80;
   lastMenu = menuNow();
+  // Claude Code's usage-limit question, its choice in LIMIT.
+  if (limitNow()) {
+    const opts = ['Stop and wait for limit to reset', 'Wait here, then continue automatically at Dec 4 at 8am', 'Switch to usage credits'];
+    let out = '\\x1b[2J\\x1b[H  \\u23bf  You\\u2019ve hit your Fable limit \\u00b7 resets Dec 4 at 8am\\r\\n\\r\\n  What do you want to do?\\r\\n';
+    opts.forEach((o, i) => { out += '  ' + (limitSel === i + 1 ? '\\u276f' : ' ') + ' ' + (i + 1) + '. ' + o + '\\r\\n'; });
+    process.stdout.write(out + '  Enter to confirm \\u00b7 Esc to cancel');
+    fs.writeFileSync(path.join(dir, 'box.txt'), box);
+    return;
+  }
   // Codex asking which folder to resume in: a list, not the box.
   if (lastMenu) {
     process.stdout.write('\\x1b[2J\\x1b[H\\r\\n  Working directory \\u00b7 resume\\r\\n\\r\\n\\u203a 1. Use session directory (/tmp/a)\\r\\n  2. Use current directory (/tmp/b)\\r\\n\\r\\n  enter continue \\u00b7 esc use session \\u00b7 \\u2303c quit');
@@ -1962,6 +1973,16 @@ const draw = () => {
 // in it is a paste (Enter inside a paste is part of it, not a submit).
 process.stdin.on('data', (d) => {
   if (menuNow()) { fs.appendFileSync(path.join(dir, 'menu-keys.log'), JSON.stringify(d) + '\\n'); return; }
+  if (limitNow()) {
+    for (let i = 0; i < d.length; i++) {
+      if (d.startsWith('\\x1b[A', i)) { limitSel = Math.max(1, limitSel - 1); i += 2; }
+      else if (d.startsWith('\\x1b[B', i)) { limitSel = Math.min(3, limitSel + 1); i += 2; }
+      else if (d[i] === '\\r') { fs.appendFileSync(path.join(dir, 'limit.log'), 'limit:' + limitSel + '\\n'); fs.rmSync(path.join(dir, 'LIMIT')); break; }
+      else fs.appendFileSync(path.join(dir, 'limit.log'), 'stray:' + JSON.stringify(d[i]) + '\\n');
+    }
+    draw();
+    return;
+  }
   const paste = d.length > 1 && !/[\\x00-\\x1f\\x7f]/.test(d.replace(/\\r$/, ''));
   if (paste) { box += d.replace(/\\r/g, ''); draw(); return; }
   for (let i = 0; i < d.length; i++) {
@@ -1985,7 +2006,11 @@ process.stdin.on('data', (d) => {
   }
   draw();
 });
-setInterval(() => { if (busyNow() !== lastBusy || menuNow() !== lastMenu) draw(); }, 250);
+let lastLimit = null;
+setInterval(() => {
+  if (limitNow() && !lastLimit) { const v = Number(fs.readFileSync(path.join(dir, 'LIMIT'), 'utf8')); if (v >= 1 && v <= 3) limitSel = v; }
+  if (busyNow() !== lastBusy || menuNow() !== lastMenu || limitNow() !== lastLimit) { lastLimit = limitNow(); draw(); }
+}, 250);
 draw();
 `;
 
@@ -2119,6 +2144,16 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   await until(async () => (await got()).includes('after the question'), 20000, 'the message once the question was answered');
   await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
 
+  // 2e. Claude Code's usage-limit question: Jian's answer is always 1, Stop
+  //     and wait. hop brings the ❯ to 1 (here from 3), confirms it, and
+  //     the message goes once the box is back.
+  await fs.writeFile(path.join(dir, 'LIMIT'), '3');
+  await delay(800);
+  await send('after the limit question');
+  await until(async () => (await got()).includes('after the limit question'), 25000, 'the message once hop answered the limit question');
+  assert.deepEqual((await fs.readFile(path.join(dir, 'limit.log'), 'utf8')).split('\n').filter(Boolean), ['limit:1'], 'option 1, and no other key');
+  await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
+
   // 3. A busy agent: queued, then typed when its turn ends.
   await fs.writeFile(path.join(dir, 'BUSY'), '1');
   await stamp('prompt', Date.now());
@@ -2126,7 +2161,7 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   const third = await send('after your turn');
   assert.equal(third.data.status, 'queued');
   await delay(5000);
-  assert.deepEqual(await got(), ['hello agent', 'second message', 'and another', 'behind a stuck draft', 'to codex', 'untangle me please', 'after the question'], 'not typed mid-turn');
+  assert.deepEqual(await got(), ['hello agent', 'second message', 'and another', 'behind a stuck draft', 'to codex', 'untangle me please', 'after the question', 'after the limit question'], 'not typed mid-turn');
   assert.equal(await box(), '', 'nothing waiting inside the box');
   await fs.rm(path.join(dir, 'BUSY'));
   await stamp('turn', Date.now() + 1000);

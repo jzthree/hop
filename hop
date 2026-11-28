@@ -9127,6 +9127,39 @@ async function answerClaudeTrust(internalName, displayName, trust) {
     log(`[account] ${name}: accepted ${trust.preapproval ? 'pre-approved permissions' : 'workspace trust'} for its own folder (${trust.how})`, CYAN);
     return { ok: false, reason: "waiting: hop answered Claude Code's trust question for this folder" };
 }
+// Claude Code's usage-limit question, up when its turn stopped at a limit,
+// holds every message for the session. Jian, 2026-11-28: "hop should deal
+// with this menu and my answer is always 1" — Stop and wait for the limit
+// to reset. The ❯ is brought to 1 if it is elsewhere, Enter only once a
+// fresh read shows it there; the message goes on the next pass. Not more
+// than once in 20 s for a session.
+const claudeLimitAnswers = new Map(); // internalName → at
+async function answerClaudeLimitMenu(internalName, displayName) {
+    const name = displayName || internalName;
+    const now = Date.now();
+    if (now - (claudeLimitAnswers.get(internalName) || 0) < 20_000) return { ok: false, reason: "waiting: hop answered Claude Code's usage-limit question (1. Stop and wait)" };
+    claudeLimitAnswers.set(internalName, now);
+    let e2 = null, answered = false;
+    try {
+        for (let i = 0; i < 4 && !answered; i++) {
+            const c = await readRoomComposer(internalName, 'claude');
+            const step = c && c.claudeLimitMenu;
+            if (!step) break;
+            if (!e2) {
+                e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'claude limit', typeOnly: true });
+                try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+                await sleepMs(300);
+            }
+            for (const key of step.keys.match(/\x1b\[A|\r/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
+            if (step.selected === 1) answered = true;
+            await sleepMs(800);
+        }
+    } finally {
+        if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
+    }
+    if (answered) log(`[checkback] ${name}: answered Claude Code's usage-limit question with 1, Stop and wait for limit to reset (Jian's answer)`, CYAN);
+    return { ok: false, reason: "waiting: hop answered Claude Code's usage-limit question (1. Stop and wait)" };
+}
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
         const hostRes = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
@@ -9150,6 +9183,10 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // suggestion in an empty box), so a first-run screen is never a box to type in.
         const claudeFirstRun = agent === 'claude' && !!r ? claudeFirstRunLib.firstRunStep(now, { theme: claudeThemePreference() }) : null;
         if (r && claudeFirstRun) return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun };
+        // Its usage-limit question ("❯ 1. Stop and wait for limit to reset"):
+        // Jian's answer is always 1 (lib/claude-firstrun.js limitMenuStep).
+        const claudeLimitMenu = agent === 'claude' && !!r ? claudeFirstRunLib.limitMenuStep(now) : null;
+        if (r && claudeLimitMenu) return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null, claudeLimitMenu };
         // Its trust question looks the same way ("❯ No, exit"): no box either.
         // What it names, against the session's own folder, says whose it is.
         if (agent === 'claude' && r && TRUST_PROMPT_RE.test(now)) {
@@ -9404,6 +9441,7 @@ async function deliverIntoAgent(cb, entry, phase) {
                 if (a.agyWelcome && await stepPastAgyWelcome(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Antigravity's first-run welcome" };
                 if (a.claudeFirstRun && await stepPastClaudeFirstRun(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Claude Code's first-run setup" };
                 if (a.claudeTrust) return await answerClaudeTrust(cb.session, entry.displayName, a.claudeTrust);
+                if (a.claudeLimitMenu) return await answerClaudeLimitMenu(cb.session, entry.displayName);
                 // A list to choose from (Codex asking which folder to resume
                 // in, a permission prompt): its person's to answer. No key goes in.
                 if (a.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };

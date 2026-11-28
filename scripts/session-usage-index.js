@@ -236,7 +236,12 @@ function runIndex({ hopHome, homeDir = os.homedir(), budgetMs = 20_000, now = Da
     const deadline = started + budgetMs;
     const cutoff = now - usage.WINDOW_DAYS * usage.DAY_MS;
     fs.mkdirSync(hopHome, { recursive: true, mode: 0o700 });
-    const db = openIndex(path.join(hopHome, 'session-usage.sqlite'));
+    // The index names every conversation and folder: its person's only
+    // (the database and its -wal/-shm files are made under this mask).
+    const mask = process.umask(0o077);
+    const dbFile = path.join(hopHome, 'session-usage.sqlite');
+    const db = openIndex(dbFile);
+    for (const f of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) try { fs.chmodSync(f, 0o600); } catch (e) { /* not there */ }
     const stmts = {
         getFile: db.prepare('SELECT ino, offset, born, state FROM files WHERE path = ?'),
         putFile: db.prepare('INSERT OR REPLACE INTO files(path, ino, offset, born, dir, state) VALUES (?,?,?,?,?,?)'),
@@ -272,6 +277,7 @@ function runIndex({ hopHome, homeDir = os.homedir(), budgetMs = 20_000, now = Da
         return out;
     } finally {
         try { db.close(); } catch (e) { /* closed */ }
+        process.umask(mask);
     }
 }
 

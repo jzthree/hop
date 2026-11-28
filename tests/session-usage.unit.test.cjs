@@ -130,6 +130,7 @@ test('the index: every account folder, read on from where it stopped, copies cou
     const cx = w1.sessions.find((s) => s.id === 'thread-1');
     assert.deepEqual([cx.input, cx.output, cx.hopSession.internalName, cx.project], [1000, 100, 's_cx', 'cx']);
     assert.equal((fs.statSync(path.join(hopHome, 'session-usage.json')).mode & 0o777), 0o600);
+    assert.equal((fs.statSync(path.join(hopHome, 'session-usage.sqlite')).mode & 0o777), 0o600, 'the index is private too');
 
     // Read on: the new count is a delta against the total the last run saw;
     // a line still being written is left for the next run.

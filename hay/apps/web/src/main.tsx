@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { DesktopView } from "./components/DesktopView";
+import { UsagePage } from "./components/UsagePage";
 import "./styles.css";
 
 // `?desktop=only`: the machine's desktop and nothing else — what the iOS app
@@ -9,6 +10,9 @@ import "./styles.css";
 // terminal sockets, no presence. Closing tells the app through its message
 // handler, or goes back when opened in a plain browser.
 const desktopOnly = new URLSearchParams(window.location.search).get("desktop") === "only";
+// `?usage=only`: the usage panel alone — what hop for Mac shows from its
+// menu-bar pies, in a popover.
+const usageOnly = new URLSearchParams(window.location.search).get("usage") === "only";
 const closeDesktopOnly = () => {
   const hop = (window as unknown as { webkit?: { messageHandlers?: { hop?: { postMessage: (m: string) => void } } } }).webkit?.messageHandlers?.hop;
   if (hop) hop.postMessage("close");
@@ -23,7 +27,7 @@ if (container) {
     <React.StrictMode>
       {desktopOnly
         ? <DesktopView wsBase={`${protocol === "https:" ? "wss" : "ws"}://${host}/ws`} onClose={closeDesktopOnly} />
-        : <App />}
+        : usageOnly ? <UsagePage /> : <App />}
     </React.StrictMode>
   );
 }

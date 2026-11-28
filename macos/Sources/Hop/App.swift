@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
         connect()
+        // Every account's usage in the menu bar (pellet's job, now hop's).
+        UsageMenuBar.shared.start()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -113,6 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 base = LocalDaemon.read()?.base ?? daemon.base
                 show(base!, reload: reload)
                 watchLocalPort()
+                // Signed in now: the menu bar's pies can be read.
+                UsageMenuBar.shared.refresh()
             }
         }
     }
@@ -296,6 +300,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A hop window in front, on `path` when given (the usage popover's "open this session").
+    func showMain(path: String?) {
+        guard let base else { connect(); return }
+        let w = keyWindowController() ?? openWindow(url: base, configuration: nil)
+        if let path, let target = URL(string: path, relativeTo: base)?.absoluteURL { w.load(target) }
+        w.showWindow(nil)
+        w.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// A hop window in front with Settings open (the usage popover's "Accounts…").
+    func showSettingsWindow() {
+        showMain(path: nil)
+        keyWindowController()?.webView.evaluateJavaScript("window.__hopOpenSettings && window.__hopOpenSettings()", completionHandler: nil)
+    }
+
+    @objc func toggleUsageMenuBar(_ sender: Any?) {
+        UsageMenuBar.shared.setEnabled(!UsageMenuBar.enabled)
+    }
+
     /// hop › Settings… (⌘,): the web page's own Settings (the same as its ⌘,).
     @objc func openSettings(_ sender: Any?) {
         guard let w = keyWindowController() else { return }
@@ -329,6 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let openAtLogin = item("Open at Login", #selector(toggleOpenAtLogin(_:)), target: self)
+        let usageInMenuBar = item("Show Usage in Menu Bar", #selector(toggleUsageMenuBar(_:)), target: self)
         main.addItem(submenu("hop", [
             item("About hop", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
@@ -340,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ]),
             item("Sign This Mac In Again", #selector(signOutLocal(_:)), target: self),
             openAtLogin,
+            usageInMenuBar,
             .separator(),
             item("Hide hop", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -379,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for i in main.items { i.submenu?.items.forEach { if $0.target == nil, $0.action == #selector(reload(_:)) { $0.target = self } } }
         main.delegate = MenuState.shared
         MenuState.shared.openAtLogin = openAtLogin
+        MenuState.shared.usageInMenuBar = usageInMenuBar
         return main
     }
 }
@@ -387,9 +414,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class MenuState: NSObject, NSMenuDelegate {
     static let shared = MenuState()
     weak var openAtLogin: NSMenuItem?
+    weak var usageInMenuBar: NSMenuItem?
     func menuNeedsUpdate(_ menu: NSMenu) {}
     func menuWillOpen(_ menu: NSMenu) {
         openAtLogin?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        usageInMenuBar?.state = UsageMenuBar.enabled ? .on : .off
     }
 }
 

@@ -59,6 +59,10 @@ import { BriefingPage } from "./components/BriefingPage";
 import { PulsePage } from "./components/PulsePage";
 import { UpdatePop, useUpdateInfo, type UpdateInfo } from "./components/UpdateNotice";
 import { SettingsPage } from "./components/SettingsPage";
+import { UsagePanel } from "./components/UsagePanel";
+import { UsageMark } from "./components/UsageMark";
+import { useUsage } from "./components/useUsage";
+import { usageMarks } from "./utils/usage";
 import { MessagesPage } from "./components/MessagesPage";
 import { AnswersPage } from "./components/AnswersPage";
 import { ContextMenu, type MenuItem, type MenuRequest } from "./components/ContextMenu";
@@ -683,6 +687,26 @@ const App = () => {
   // ⌘⇧S: a full-screen session's Calendar tab, and back; elsewhere every
   // session's calendar.
   const toggleCalendarRef = useRef<() => void>(() => {});
+  // ⌘⇧U: every account's usage over whatever is on screen (UsagePanel).
+  const [usageOpen, setUsageOpen] = useState(false);
+  const toggleUsageRef = useRef<() => void>(() => {});
+  // Its chord works everywhere — in a session, on the wall, on the landing
+  // page — so it has its own listener (the session's keys are set up only
+  // with a session open).
+  useEffect(() => {
+    if (!isEmbeddedInHop()) return;
+    const onKey = (event: KeyboardEvent) => {
+      const mod = isMacPlatform
+        ? event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey
+        : event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey;
+      if (!mod || event.key.toLowerCase() !== "u") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleUsageRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   // ⌘K in a session with the sidebar docked: search, not the whole wall.
   const [railFocusSignal, setRailFocusSignal] = useState(0);
   const railDockedRef = useRef(false);
@@ -5201,6 +5225,13 @@ const App = () => {
   };
   const answersUnreadTotal = sessions.reduce((n, x) => n + (x.answersUnread || 0), 0);
   toggleSettingsRef.current = toggleSettings;
+  // Usage: over whatever is on screen, never a place of its own — closing it
+  // gives the terminal its keys back.
+  const usage = useUsage({ enabled: usageOpen || (!isMobile && isEmbeddedInHop()), active: usageOpen });
+  const usageMarkList = useMemo(() => usageMarks(usage.data, usage.now, 9), [usage.data, usage.now]);
+  const usageWaiting = usage.data?.autoSwitch ? usage.data.waiting.length : 0;
+  const closeUsage = () => { setUsageOpen(false); if (session && !switcherOpen && place !== "settings") focusTerminalSoon(); };
+  toggleUsageRef.current = () => { if (usageOpen) closeUsage(); else setUsageOpen(true); };
   // The session header's ⋯, under it: the sidebar's menu for this session.
   const startRename = () => {
     const current = sessionLabel || session?.room || "";
@@ -5419,6 +5450,9 @@ const App = () => {
     // What the agents say to each other (hop send): read here, sent there.
     { key: "messages", label: "Messages", icon: <RailIcon name="messages" />, active: place === "messages",
       fresh: messagesAt > messagesSeen, onClick: () => (place === "messages" ? closeMessages() : openMessages()) },
+    // Every account's limits at a glance: the pies are the icon.
+    { key: "usage", label: "Usage", icon: <UsageMark marks={usageMarkList} />, active: usageOpen,
+      count: usageWaiting || undefined, fresh: usageWaiting > 0, onClick: () => toggleUsageRef.current() },
     { key: "codex", label: "Codex app", icon: <RailIcon name="codex" />, onClick: () => setCodexAppOpen(true) },
     ...(desktopEnabled ? [{ key: "desktop", label: "Desktop", icon: <RailIcon name="desktop" />, onClick: () => setDesktopOpen(true) }] : []),
     (() => {
@@ -5669,6 +5703,18 @@ const App = () => {
                   : n > 0 ? <span className="views-entry-count">{n}</span> : null;
               })()}
             </button>
+            )}
+            {/* Without the sidebar's strip, its usage pies are here. */}
+            {!railDocked && (
+              <button
+                type="button"
+                className={"topbar-sessions-btn topbar-usage-btn" + (usageOpen ? " active" : "")}
+                aria-label="Usage"
+                title={`Usage: every account's limits (${isMacPlatform ? "⌘⇧U" : "Ctrl+Shift+U"})`}
+                onClick={() => toggleUsageRef.current()}
+              >
+                <UsageMark marks={usageMarkList} size={18} />
+              </button>
             )}
             {/* The session's own menu — the sidebar's right-click menu for
                 it. How hop itself looks and behaves is Settings (⌘,). */}
@@ -6080,6 +6126,15 @@ const App = () => {
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
               Settings
+            </button>
+            {/* No ⌘⇧U on a phone: every account's usage from here. */}
+            <button
+              type="button"
+              className="quick-btn drawer-settings-btn"
+              onClick={() => { setDrawerOpen(false); setUsageOpen(true); }}
+            >
+              <UsageMark marks={usageMarkList} size={16} />
+              Usage
             </button>
           </section>
           {(() => {
@@ -6684,6 +6739,19 @@ const App = () => {
           onClose={closeMessages}
           onOpenSession={(key) => { setPlace(null); goToSession(key); }}
           onSeen={markMessagesSeen}
+        />
+      )}
+      {usageOpen && (
+        <UsagePanel
+          data={usage.data} failed={usage.failed} busy={usage.busy} now={usage.now} isMac={isMacPlatform}
+          onReload={(refresh) => { void usage.load(refresh); }}
+          onClose={closeUsage}
+          onOpenSettings={() => { setUsageOpen(false); openSettings(); }}
+          onOpenSession={(internalName) => {
+            const target = sessions.find((x) => x.internalName === internalName);
+            setUsageOpen(false);
+            if (target) switchSessionRef.current?.(target);
+          }}
         />
       )}
       {place === "settings" && (

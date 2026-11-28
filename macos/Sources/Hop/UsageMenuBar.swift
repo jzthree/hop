@@ -1,0 +1,280 @@
+import AppKit
+import WebKit
+
+// hop in the menu bar: every agent account's usage as pellet drew it — one
+// circle per account, its used share a wedge from 12 o'clock (Codex teal,
+// Claude amber with Fable's week in orchid, Antigravity blue) — so pellet
+// can retire. A click opens hop's usage panel (`?usage=only`, the same one
+// ⌘⇧U shows in the window) in a popover; a right-click has the rest.
+//
+// The numbers are the daemon's own readings (GET /api/accounts, read from
+// each agent's CLI, which uses none of the limit), every three minutes and
+// after the Mac wakes. This Mac's hop only: a remote hop has no icon.
+
+private enum UsageColor {
+    static func dynamic(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: nil) { a in
+            let c = a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+        }
+    }
+    static let codex = dynamic((0.06, 0.61, 0.56), (0.24, 0.78, 0.71))
+    static let claude = dynamic((0.85, 0.47, 0.02), (0.94, 0.64, 0.23))
+    static let fable = dynamic((0.71, 0.32, 0.79), (0.84, 0.55, 0.91))
+    static let agy = dynamic((0.18, 0.44, 0.88), (0.48, 0.64, 1.0))
+}
+
+/// One account's pies, worked out as the web panel does (web/src/utils/usage.ts).
+struct UsageMark {
+    enum State { case ok, stale, unread, out }
+    let agent: String
+    let name: String
+    /// (scoped, percent): Claude has two — its account-wide limits and its model-scoped one.
+    let pies: [(scoped: Bool, percent: Double)]
+    let state: State
+    let line: String
+
+    static let staleAfter: TimeInterval = 15 * 60
+
+    static func from(overview: [String: Any], now: Date = Date()) -> [UsageMark] {
+        guard let agents = overview["agents"] as? [String: Any] else { return [] }
+        let nowMs = now.timeIntervalSince1970 * 1000
+        var out: [UsageMark] = []
+        for agent in ["codex", "claude", "antigravity"] {
+            for a in (agents[agent] as? [[String: Any]]) ?? [] {
+                let name = (a["isDefault"] as? Bool) == true ? "default" : (a["label"] as? String ?? "?")
+                let login = a["login"] as? [String: Any]
+                let signedOut = (login?["loggedIn"] as? Bool) == false
+                let usage = a["usage"] as? [String: Any]
+                let meters = (usage?["meters"] as? [[String: Any]]) ?? []
+                func used(_ m: [String: Any]) -> Double {
+                    if (m["idle"] as? Bool) == true { return 0 }
+                    if let r = m["resetsAt"] as? Double, r <= nowMs { return 0 }
+                    return min(100, max(0, (m["percent"] as? Double) ?? 0))
+                }
+                func scoped(_ m: [String: Any]) -> Bool {
+                    if let s = m["model"] as? String, !s.isEmpty { return true }
+                    return !((m["models"] as? [String]) ?? []).isEmpty
+                }
+                var pies: [(Bool, Double)] = []
+                if agent == "claude" {
+                    let overall = meters.filter { !scoped($0) }.map(used).max()
+                    let model = meters.filter(scoped).map(used).max()
+                    if let overall { pies.append((false, overall)) }
+                    if let model { pies.append((true, model)) }
+                } else if let top = meters.map(used).max() {
+                    pies.append((false, top))
+                }
+                let at = (a["usageAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+                let state: State = signedOut ? .out : (usage == nil || meters.isEmpty) ? .unread
+                    : (at == nil || now.timeIntervalSince(at!) > staleAfter) ? .stale : .ok
+                let parts = signedOut ? ["signed out"] : meters.map { m -> String in
+                    let label = m["label"] as? String ?? ""
+                    return (m["idle"] as? Bool) == true ? "\(label) not started" : "\(label) \(Int(used(m).rounded()))%"
+                }
+                let title = agent == "codex" ? "Codex" : agent == "claude" ? "Claude" : "Antigravity"
+                out.append(UsageMark(agent: agent, name: name, pies: pies, state: state,
+                                     line: "\(title) \(name): " + parts.joined(separator: " · ") + (state == .stale ? " (last reading)" : "")))
+            }
+        }
+        return out
+    }
+
+    private func color(scoped: Bool) -> NSColor {
+        agent == "codex" ? UsageColor.codex : agent == "antigravity" ? UsageColor.agy : scoped ? UsageColor.fable : UsageColor.claude
+    }
+
+    /// Its pies in a circle at `center` (AppKit's coordinates: y up).
+    func draw(center c: NSPoint, radius r: CGFloat) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let alpha: CGFloat = state == .ok ? 1 : 0.45
+        let rimWidth = max(0.8, r / 5)
+        let circle = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        NSColor.labelColor.withAlphaComponent(0.12 * alpha).setFill()
+        circle.fill()
+        // Larger share underneath; the smaller on top, a little inset, so equal shares still show both.
+        for (i, pie) in pies.sorted(by: { $0.percent > $1.percent }).enumerated() where pie.percent > 0 {
+            let rr = r - (i == 0 ? 0 : max(0.7, r * 0.18))
+            let path = NSBezierPath()
+            if pie.percent >= 100 {
+                path.appendOval(in: NSRect(x: c.x - rr, y: c.y - rr, width: 2 * rr, height: 2 * rr))
+            } else {
+                path.move(to: c)
+                path.line(to: NSPoint(x: c.x, y: c.y + rr))
+                // From 12 o'clock, clockwise (angles in degrees, counter-clockwise from 3 o'clock).
+                path.appendArc(withCenter: c, radius: rr, startAngle: 90, endAngle: 90 - CGFloat(pie.percent) * 3.6, clockwise: true)
+                path.close()
+            }
+            color(scoped: pie.scoped).withAlphaComponent(alpha).setFill()
+            path.fill()
+        }
+        let rim = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        rim.lineWidth = rimWidth
+        if state == .unread || state == .out { rim.setLineDash([r / 2.2, r / 3], count: 2, phase: 0) }
+        color(scoped: pies.first?.scoped ?? false).withAlphaComponent(alpha).setStroke()
+        rim.stroke()
+        if state == .stale {
+            let slash = NSBezierPath()
+            slash.move(to: NSPoint(x: c.x - r * 0.7, y: c.y - r * 0.7))
+            slash.line(to: NSPoint(x: c.x + r * 0.7, y: c.y + r * 0.7))
+            slash.lineWidth = rimWidth
+            NSColor.secondaryLabelColor.setStroke()
+            slash.stroke()
+        }
+    }
+
+    /// Up to nine accounts in the menu bar: 1, 2 side by side, 2×2, 3×2, 3×3.
+    static func image(_ marks: [UsageMark]) -> NSImage {
+        let shown = Array(marks.prefix(9))
+        let size = NSSize(width: 28, height: 22)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard !shown.isEmpty else {
+                let r: CGFloat = 7
+                let c = NSPoint(x: rect.midX, y: rect.midY)
+                let p = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+                p.lineWidth = 1.4
+                NSColor.labelColor.withAlphaComponent(0.6).setStroke()
+                p.stroke()
+                return true
+            }
+            let n = shown.count
+            let (cols, rows) = n <= 1 ? (1, 1) : n == 2 ? (2, 1) : n <= 4 ? (2, 2) : n <= 6 ? (3, 2) : (3, 3)
+            let cell = min(rect.width / CGFloat(cols), rect.height / CGFloat(rows))
+            let offX = (rect.width - CGFloat(cols) * cell) / 2, offY = (rect.height - CGFloat(rows) * cell) / 2
+            for (i, m) in shown.enumerated() {
+                let col = i % cols, row = i / cols
+                // Rows from the top.
+                let center = NSPoint(x: offX + cell * (CGFloat(col) + 0.5), y: rect.height - offY - cell * (CGFloat(row) + 0.5))
+                m.draw(center: center, radius: cell / 2 - 0.5)
+            }
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+}
+
+final class UsageMenuBar: NSObject, NSPopoverDelegate {
+    static let shared = UsageMenuBar()
+    static let defaultsKey = "usageInMenuBar"
+    /// On unless turned off (hop ▸ Show Usage in Menu Bar, or the icon's own menu).
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
+    }
+
+    private var item: NSStatusItem?
+    private var timer: Timer?
+    private var popover: NSPopover?
+    private var web: WKWebView?
+    private var loadedAt = Date.distantPast
+    private var wakeObserver: NSObjectProtocol?
+
+    func start() {
+        guard Self.enabled else { stop(); return }
+        if item == nil {
+            let it = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            it.button?.image = UsageMark.image([])
+            it.button?.target = self
+            it.button?.action = #selector(clicked(_:))
+            it.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            it.button?.toolTip = "hop · usage"
+            item = it
+        }
+        refresh()
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in self?.refresh() }
+        if wakeObserver == nil {
+            // The network is back a little after the Mac wakes.
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self?.refresh() }
+            }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate(); timer = nil
+        popover?.close()
+        if let item { NSStatusBar.system.removeStatusItem(item) }
+        item = nil
+    }
+
+    func setEnabled(_ on: Bool) {
+        Self.enabled = on
+        if on { start() } else { stop() }
+    }
+
+    /// The daemon's readings, drawn. Quiet when hop is not there (the icon keeps its last pies).
+    func refresh() {
+        guard item != nil, ServerChoice.current == .local, let d = LocalDaemon.read(), let token = Keychain.read() else { return }
+        var req = URLRequest(url: d.base.appendingPathComponent("api/accounts"))
+        req.timeoutInterval = 30
+        req.httpShouldHandleCookies = false
+        req.setValue("tunnel_session=\(token)", forHTTPHeaderField: "Cookie")
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            guard (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let marks = UsageMark.from(overview: obj)
+            DispatchQueue.main.async {
+                guard let button = self?.item?.button else { return }
+                button.image = UsageMark.image(marks)
+                button.toolTip = marks.isEmpty ? "hop · usage" : marks.map(\.line).joined(separator: "\n")
+            }
+        }.resume()
+    }
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp { showMenu(); return }
+        togglePopover(sender)
+    }
+
+    private func showMenu() {
+        let menu = NSMenu()
+        let open = NSMenuItem(title: "Open hop", action: #selector(openHop), keyEquivalent: ""); open.target = self
+        let refresh = NSMenuItem(title: "Refresh Usage", action: #selector(refreshNow), keyEquivalent: ""); refresh.target = self
+        let hide = NSMenuItem(title: "Hide from Menu Bar", action: #selector(hideIcon), keyEquivalent: ""); hide.target = self
+        let quit = NSMenuItem(title: "Quit hop", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        [open, refresh, .separator(), hide, .separator(), quit].forEach { menu.addItem($0) }
+        item?.menu = menu
+        item?.button?.performClick(nil)
+        item?.menu = nil
+    }
+
+    @objc private func openHop() { (NSApp.delegate as? AppDelegate)?.showMain(path: nil) }
+    @objc private func refreshNow() { refresh(); if popover?.isShown == true { web?.reload() } }
+    @objc private func hideIcon() { setEnabled(false) }
+
+    private func togglePopover(_ sender: NSStatusBarButton) {
+        if let p = popover, p.isShown { p.performClose(nil); return }
+        guard ServerChoice.current == .local, let d = LocalDaemon.read() else { openHop(); return }
+        let view: WKWebView
+        if let w = web { view = w } else {
+            view = WKWebView(frame: NSRect(x: 0, y: 0, width: 820, height: 620), configuration: WebWindowController.makeConfiguration())
+            view.setValue(false, forKey: "drawsBackground")
+            web = view
+        }
+        let target = URL(string: "?usage=only", relativeTo: d.base)!.absoluteURL
+        // A page loaded a while ago reads again on opening; one just shown keeps its tab and scroll.
+        if view.url?.port != target.port || Date().timeIntervalSince(loadedAt) > 60 {
+            view.load(URLRequest(url: target))
+            loadedAt = Date()
+        }
+        let p = popover ?? NSPopover()
+        if popover == nil {
+            let vc = NSViewController()
+            vc.view = view
+            p.contentViewController = vc
+            p.contentSize = NSSize(width: 820, height: 620)
+            p.behavior = .transient
+            p.delegate = self
+            popover = p
+        }
+        p.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        p.contentViewController?.view.window?.makeKey()
+        NSApp.activate(ignoringOtherApps: true)
+        refresh()
+    }
+
+    func closePopover() { popover?.performClose(nil) }
+}

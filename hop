@@ -8699,6 +8699,52 @@ function syncMessageLog() {
     if (dirty) saveMessageLog();
 }
 
+// ---- session usage (scripts/session-usage-index.js) ----------------------
+// What the sessions spent, from their own history files (Claude's
+// transcripts, Codex's rollouts) in every account folder: the usage
+// panel's Tokens tab (⌘⇧U), pellet's session list. The reading runs in a
+// child process, niced and on a time budget — a first pass reads gigabytes,
+// and the daemon must not stall for it — and leaves its report in
+// session-usage.json. Run when the panel asks and the report is ten
+// minutes old, hourly besides, and again a minute after a run that had to
+// stop before it finished.
+const SESSION_USAGE_FILE = path.join(HOME_DIR, 'session-usage.json');
+const SESSION_USAGE_STALE_MS = 10 * 60_000;
+let sessionUsageRun = null; // { child, startedAt }
+let sessionUsageAgain = null;
+function readSessionUsage() {
+    try { return JSON.parse(fs.readFileSync(SESSION_USAGE_FILE, 'utf8')); } catch (e) { return null; }
+}
+function runSessionUsageIndex(why) {
+    if (sessionUsageRun || shuttingDown) return false;
+    const script = path.join(__dirname, 'scripts', 'session-usage-index.js');
+    if (!fs.existsSync(script)) return false;
+    let child;
+    try {
+        child = spawn('/usr/bin/nice', ['-n', '10', process.execPath, script], { env: { ...process.env, HOP_HOME: HOME_DIR }, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { return false; }
+    sessionUsageRun = { child, startedAt: Date.now() };
+    let out = '';
+    child.stdout.on('data', (d) => { out = (out + d).slice(-2000); });
+    child.stderr.on('data', (d) => { out = (out + d).slice(-2000); });
+    const killer = setTimeout(() => { try { child.kill('SIGTERM'); } catch (e) { /* gone */ } }, 5 * 60_000);
+    killer.unref?.();
+    child.on('error', () => {});
+    child.on('exit', (code) => {
+        clearTimeout(killer);
+        const took = Math.round((Date.now() - sessionUsageRun.startedAt) / 1000);
+        sessionUsageRun = null;
+        const last = out.trim().split('\n').pop() || '';
+        log(`[usage] sessions' history read (${why}, ${took}s${code ? `, exit ${code}` : ''}): ${last.slice(0, 160)}`, DIM);
+        // A first pass stops at its time budget: carry on shortly.
+        if (!code && (readSessionUsage()?.pending || 0) > 0 && !sessionUsageAgain) {
+            sessionUsageAgain = setTimeout(() => { sessionUsageAgain = null; runSessionUsageIndex('continuing'); }, 60_000);
+            sessionUsageAgain.unref?.();
+        }
+    });
+    return true;
+}
+
 // ---- answers (lib/answers.js) -------------------------------------------------
 // Each question the person asks a session, paired with the agent's reply at
 // the end of that turn, kept until read — so an agent driving itself can't
@@ -18426,6 +18472,24 @@ happens until someone clicks it.
             if (!text) return reply(200, { text: null });
             return reply(200, { at: typeof rec.at === 'string' ? rec.at : null, agent: rec.agent || sessionAgentKind(internal) || null, text: text.slice(0, 20000), truncated: text.length > 20000 });
         }
+        // What the sessions spent (the usage panel's Tokens tab): the last
+        // report, and a fresh reading started when it is old.
+        if (parsedUrl.pathname === '/api/usage/sessions' && req.method === 'GET') {
+            if (resolveActor(req) === 'agent') {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: "Usage is for your person to read." }));
+                return;
+            }
+            const report = readSessionUsage();
+            if (!report || !Number.isFinite(report.checked) || Date.now() - report.checked > SESSION_USAGE_STALE_MS) runSessionUsageIndex('asked');
+            // Each hop session by the name it has now (renamed since, or only its id in the report).
+            for (const p of report?.periods || []) for (const x of p.sessions || []) {
+                if (x.hopSession?.internalName) x.hopSession.name = getSessionDisplayName(x.hopSession.internalName) || x.hopSession.name;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ...(report || { checked: 0, pending: 1, errors: 0, periods: [] }), running: !!sessionUsageRun }));
+            return;
+        }
         if (parsedUrl.pathname === '/api/answers' && req.method === 'GET') {
             if (resolveActor(req) === 'agent') {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -26100,6 +26164,9 @@ async function main() {
         setInterval(runAgyArchiveSweep, AGY_ARCHIVE_SWEEP_MS).unref?.();
         // Answers: the person's questions paired with their replies.
         setInterval(() => { try { sweepAnswers(); } catch (e) { /* next tick */ } }, 3000).unref?.();
+        // What the sessions spent: read in the background, hourly.
+        setTimeout(() => runSessionUsageIndex('start'), 3 * 60_000).unref?.();
+        setInterval(() => runSessionUsageIndex('hourly'), 60 * 60_000).unref?.();
         // Send-and-wait answers land in the message log as their turns end.
         setInterval(() => { try { syncMessageLog(); } catch (e) { /* next tick */ } }, 15000).unref?.();
         // Queued messages: within seconds of the turn ending, not a sweep later.

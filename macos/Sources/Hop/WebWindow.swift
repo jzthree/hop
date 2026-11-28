@@ -276,6 +276,15 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
             (NSApp.delegate as? AppDelegate)?.startLocalDaemon()
         case "retry":
             (NSApp.delegate as? AppDelegate)?.connect()
+        // From the usage popover (UsageMenuBar).
+        case "usage-close":
+            UsageMenuBar.shared.closePopover()
+        case "usage-settings":
+            UsageMenuBar.shared.closePopover()
+            (NSApp.delegate as? AppDelegate)?.showSettingsWindow()
+        case "usage-open":
+            UsageMenuBar.shared.closePopover()
+            if let path = m["path"] as? String, path.hasPrefix("/") { (NSApp.delegate as? AppDelegate)?.showMain(path: path) }
         default: break
         }
     }

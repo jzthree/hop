@@ -17,6 +17,13 @@ terminals, as an app of its own instead of a browser tab.
   drag-and-drop, downloads to ~/Downloads, links out to your browser, hop
   pages "in a new tab" as new windows, Open at Login, the Safari Web
   Inspector (Develop menu).
+- **Usage in the menu bar.** Every agent account's limits as pies (Codex
+  teal; Claude amber, with its Fable week in orchid; Antigravity blue),
+  read from this Mac's hop every three minutes and after a wake. Hover for
+  the figures; click for hop's usage panel (the same one ⌘⇧U opens in the
+  window: limits, and what the sessions spent) in a popover; right-click to
+  open hop, refresh, or hide it (also hop ▸ Show Usage in Menu Bar). With
+  Open at Login it is there from the start, as pellet was.
 - **Hold Space to dictate.** In a Claude session, holding Space listens
   (WebKit's speech recogniser) and types what you said. macOS asks once for
   the microphone and for speech recognition; hop's own pages then listen
@@ -39,5 +46,6 @@ notarytool profile once (`xcrun notarytool store-credentials hop`) and run
 `HOP_MAC_NOTARY_PROFILE=hop ./build.sh`.
 
     ./tests/new-window.sh # a hop page opening another in a new window
+    ./tests/usage-mark.sh # the menu bar's usage pies, worked out and drawn
 
-runs the app's window code off screen against a local page.
+run the app's code off screen.

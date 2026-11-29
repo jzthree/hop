@@ -492,8 +492,10 @@ place of its own in the sidebar: `hop pin 5173 Wiki` (by its port or its
 name; the label is yours). It opens inside hop, beside Answers and Messages,
 and stays loaded while you are elsewhere, so you come back to where you
 were. `hop unpin`, or Unpin in its header, takes it off; it stays in its
-session's Views. The app remains its own program in its own folder: hop
-keeps only the port, the label and that it is pinned.
+session's Views. In the iPhone app it is a chip above the sessions and a row
+in the session drawer, and a tap opens it full screen; a long press on the
+chip unpins it everywhere. The app remains its own program in its own
+folder: hop keeps only the port, the label and that it is pinned.
 
 Agents do this for you when the bundled skill is installed (`hop agent-skill
 install`): the convention is to hand over a titled view rather than describe

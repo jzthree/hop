@@ -7521,6 +7521,12 @@ function codexGoalStatusFor(internalName) {
         return turn?.sessionId ? accountMove.codexGoalStatus(path.join(home, 'goals_1.sqlite'), turn.sessionId) : null;
     } catch (e) { return null; } // no goal to read
 }
+/** Is this session's Codex pursuing a goal (its status 'active')? Such a run has no pause between turns. */
+function codexInGoalRun(entry) {
+    if (!entry || entry.agent === 'antigravity') return false;
+    const kind = readTurnInfo(entry.internalName)?.agent || entry.agent;
+    return kind === 'codex' && codexGoalStatusFor(entry.internalName) === 'active';
+}
 // The "continue" goes only to a conversation still stopped at the limit
 // (sessionStillAtLimit, checked just before it is typed).
 function queueContinue(internalName, message) {
@@ -9568,8 +9574,12 @@ function senderFields(fromSession, actor) {
  * { ok } or { ok: false, reason, mixed?, unsent?, quiet? } — the reason is
  * what the person sees beside the queued message.
  */
-async function deliverIntoAgent(cb, entry, phase) {
+async function deliverIntoAgent(cb, entry, phase, opts = {}) {
     if (deliveriesInFlight.has(cb.id)) return { ok: false, quiet: true };
+    // Typed while a turn runs: a forced check-back, or one into a Codex goal
+    // run (opts.intoGoalRun: the sweep's call, see checkbacks.goalRunDue).
+    const intoBusy = cb.force === true || opts.intoGoalRun === true;
+    let screenWorking = null; // whether the screen just read shows a turn running
     deliveriesInFlight.add(cb.id);
     try {
         // (A session's .turn is shared by every agent it has run; agy, by its
@@ -9586,7 +9596,7 @@ async function deliverIntoAgent(cb, entry, phase) {
             const a = await readRoomComposer(cb.session, agent);
             if (a) {
                 // A turn just started (the phase had not caught up): wait it out.
-                if (a.working && !cb.force) return { ok: false, quiet: !cb.lastError, reason: null };
+                if (a.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
                 // Past agy's first-run welcome first; the message goes on the next pass.
                 if (a.agyWelcome && await stepPastAgyWelcome(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Antigravity's first-run welcome" };
                 if (a.claudeFirstRun && await stepPastClaudeFirstRun(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Claude Code's first-run setup" };
@@ -9619,7 +9629,8 @@ async function deliverIntoAgent(cb, entry, phase) {
                 // The same a moment later too: nobody is mid-word.
                 await sleepMs(1200);
                 const b = await readRoomComposer(cb.session, agent);
-                if (b && b.working && !cb.force) return { ok: false, quiet: !cb.lastError, reason: null };
+                if (b && b.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
+                screenWorking = b ? b.working === true : a.working === true;
                 if (b && b.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };
                 if (b && !b.state.found) return { ok: false, reason: "waiting: the agent's input box isn't on screen" };
                 if (b && aside && solid(b.full.text) !== solid(aside.seen)) return { ok: false, reason: 'waiting: someone is typing in the input box' };
@@ -9627,8 +9638,11 @@ async function deliverIntoAgent(cb, entry, phase) {
             }
         }
         // Forced into a busy Codex, a check-back queues there (Tab); "send
-        // now" means now (Enter, which steers).
-        const submitKey = phase === 'working' && agent === 'codex' && !cb.sendNow ? '\t' : '\r';
+        // now" means now (Enter, which steers). Into a goal run the screen
+        // just read says which: Tab while a turn runs, Enter should the run
+        // have ended that moment (Tab sends nothing from a free Codex).
+        const busy = opts.intoGoalRun === true && screenWorking !== null ? screenWorking : phase === 'working';
+        const submitKey = busy && agent === 'codex' && !cb.sendNow ? '\t' : '\r';
         const e2 = await attachTerminalApiClient(cb.session, entry.displayName || cb.session, { actor: 'system', label: cb.queued ? 'queued' : 'checkback', typeOnly: true });
         try {
             // The attach returns before its socket is open; type only once it
@@ -9747,6 +9761,10 @@ async function attemptQueuedNow(cb) {
 // behind and the next one starts. (A message it was typing stays in
 // deliveriesInFlight, so it is never typed twice.)
 const CHECKBACK_SWEEP_STUCK_MS = 10 * 60_000;
+// How long a message waits on a Codex goal run before it goes into Codex's
+// own queue (checkbacks.goalRunDue). (The env: tests, which cannot wait.)
+const GOAL_RUN_WAIT_MS = Number(process.env.HOP_GOAL_RUN_WAIT_MS) > 0 ? Number(process.env.HOP_GOAL_RUN_WAIT_MS) : checkbacks.GOAL_RUN_WAIT_MS;
+const GOAL_RUN_PER_SWEEP = 3;
 let checkbackSweepBusy = false;
 let checkbackSweepStartedAt = 0;
 let checkbackSweepGen = 0;
@@ -9772,6 +9790,14 @@ async function runCheckbackSweep() {
             phaseBy = await agentPhaseFieldsForAll(snap.entries.filter((e) => pending.some((c) => c.session === e.internalName)));
         } catch (e) { /* host busy: timers and files still evaluate; idle waits */ }
         let dirty = false;
+        // Which sessions' Codex is pursuing a goal, looked up once a sweep.
+        const goalRunBy = new Map();
+        const inGoalRun = (entry) => {
+            if (!goalRunBy.has(entry.internalName)) goalRunBy.set(entry.internalName, codexInGoalRun(entry));
+            return goalRunBy.get(entry.internalName);
+        };
+        // A long wait's worth goes in a few a sweep, not all at once.
+        const goalSent = new Map();
         for (const cb of pending) {
             // Held earlier because typing joined it: hop now untangles those.
             if (cb.paused === 'mixed') { delete cb.paused; delete cb.pausedAt; dirty = true; }
@@ -9800,13 +9826,17 @@ async function runCheckbackSweep() {
                     dirty = true;
                 }
                 if (!cb.firedAt && checkbacks.triggerFired(cb, ctx, now)) { cb.firedAt = now; dirty = true; }
-                if (!cb.firedAt) continue;
+                // A Codex goal run is never free between turns: what has
+                // waited long enough goes into Codex's own queue (goalRunDue).
+                const viaGoal = !!entry && phase === 'working' && !cb.force && checkbacks.goalRunDue(cb, now, GOAL_RUN_WAIT_MS)
+                    && (goalSent.get(cb.session) || 0) < GOAL_RUN_PER_SWEEP && inGoalRun(entry);
+                if (!cb.firedAt && !viaGoal) continue;
                 if (!entry) {
                     // The session is gone (deleted): nothing to type into.
                     if (now - cb.firedAt > 86_400_000) { cb.status = 'cancelled'; cb.cancelledAt = now; cb.lastError = 'session not found'; dirty = true; }
                     continue;
                 }
-                if (!checkbacks.mayDeliver(cb, ctx)) {
+                if (!viaGoal && !checkbacks.mayDeliver(cb, ctx)) {
                     // Mid-turn: next sweep. A queued message's old trouble is past.
                     if (cb.queued && cb.lastError) { cb.lastError = null; dirty = true; }
                     continue;
@@ -9836,8 +9866,12 @@ async function runCheckbackSweep() {
                     if (cb.lastError !== held) { cb.lastError = held; dirty = true; }
                     continue;
                 }
-                const r = await deliverIntoAgent(cb, entry, phase);
+                const r = await deliverIntoAgent(cb, entry, phase, { intoGoalRun: viaGoal });
                 if (applyDelivery(cb, r, now, entry.displayName || cb.session)) dirty = true;
+                if (r.ok && viaGoal) {
+                    goalSent.set(cb.session, (goalSent.get(cb.session) || 0) + 1);
+                    log(`[checkback] ${cb.id} → ${entry.displayName || cb.session}: went into Codex's own queue — its goal run leaves no pause between turns`, DIM);
+                }
             } catch (e) {
                 cb.lastError = String(e?.message || e); dirty = true;
             }
@@ -13257,6 +13291,12 @@ let resumeSweepBusy = false;
 // The words of the questions lib/standing-answers.js answers for Codex: a
 // cheap look at each screen before the careful read.
 const STANDING_SCREEN_RE = /Working directory · resume|Resume paused goal\?|Update available|Approaching rate limits|Use existing model/;
+// Claude Code's usage-limit question (limitMenuStep). It can come up with no
+// limit notice in the conversation: a background helper met the limit after
+// the turn had ended, so nothing told hop the session had stopped, and no
+// "continue" was ever due to answer it. One sat ten hours that way, through
+// two resets, its own scheduled wake-ups held behind it too (2026-11-28).
+const CLAUDE_LIMIT_SCREEN_RE = /Stop and wait for limit to reset/;
 const standingSeen = new Map(); // internalName → when the sweep first saw its question
 async function sweepStuckResumePrompts() {
     if (shuttingDown || resumeSweepBusy) return;
@@ -13272,21 +13312,30 @@ async function sweepStuckResumePrompts() {
                 const grid = await getRoomGridPreviewShared(s.internalName);
                 screen = String(grid?.text || '');
             } catch (e) { continue; } // host busy — try this session again next tick
-            // A Codex session on a question with a standard answer
+            // A session on a question with a standard answer
             // (lib/standing-answers.js) with nothing queued for it: a goal
-            // it should be pursuing waits behind the question all the same.
-            // Its person gets a minute to answer it themselves first.
-            if (STANDING_SCREEN_RE.test(screen) && sessionAgentKind(s.internalName) === 'codex') {
-                const since = standingSeen.get(s.internalName) || Date.now();
-                standingSeen.set(s.internalName, since);
-                if (Date.now() - since >= 60_000) {
-                    try {
-                        // (The words alone may be the transcript's: the careful read says.)
-                        const c = await readRoomComposer(s.internalName, 'codex');
-                        if (c && c.standing) await answerStanding(s.internalName, s.displayName, 'codex');
-                    } catch (e) { log(`[standard-answer] ${s.internalName}: failed to answer (${e.message})`, YELLOW); }
+            // Codex should be pursuing, or what Claude Code has waiting,
+            // sits behind the question all the same. Its person gets a
+            // minute to answer it themselves first.
+            const standingKind = STANDING_SCREEN_RE.test(screen) || CLAUDE_LIMIT_SCREEN_RE.test(screen) ? sessionAgentKind(s.internalName) : null;
+            const asks = standingKind === 'codex' ? STANDING_SCREEN_RE.test(screen) : standingKind === 'claude' && CLAUDE_LIMIT_SCREEN_RE.test(screen);
+            if (asks) {
+                // (The words alone may be the transcript's: the careful read says.)
+                let c = null;
+                try { c = await readRoomComposer(s.internalName, standingKind); } catch (e) { continue; }
+                if (c && c.standing) {
+                    const since = standingSeen.get(s.internalName) || Date.now();
+                    standingSeen.set(s.internalName, since);
+                    if (Date.now() - since >= 60_000) {
+                        try { await answerStanding(s.internalName, s.displayName, standingKind); }
+                        catch (e) { log(`[standard-answer] ${s.internalName}: failed to answer (${e.message})`, YELLOW); }
+                        standingSeen.delete(s.internalName); // one that comes back gets its own minute
+                    }
+                    continue;
                 }
-                continue;
+                // A Codex screen that only speaks of such a question is left
+                // as it was; a Claude one may yet be on its resume prompt.
+                if (standingKind === 'codex') { standingSeen.delete(s.internalName); continue; }
             }
             standingSeen.delete(s.internalName);
             if (!key || !RESUME_PROMPT_RE.test(screen)) continue;

@@ -1,0 +1,179 @@
+'use strict';
+// Two ways a session sat held with nobody to notice (2026-11-28/29), and the
+// sweeps that now see them:
+//  - Claude Code's usage-limit question up with no message due. A background
+//    helper met the limit after the turn had ended, so the conversation held
+//    no limit notice, hop queued no "continue", and nothing came to answer
+//    the question: ten hours, through two resets.
+//  - a Codex goal run, whose next turn starts the second the last one ends:
+//    "when it is free" never came, and 17 messages waited behind it.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const checkbacks = require('../lib/checkbacks');
+
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'hop'), 'utf8');
+function fnSource(name) {
+  const m = new RegExp(`^(async )?function ${name}\\(`, 'm').exec(SRC);
+  assert.ok(m, `hop defines ${name}`);
+  let depth = 0;
+  for (let i = SRC.indexOf('{', m.index); i < SRC.length; i++) {
+    if (SRC[i] === '{') depth++;
+    else if (SRC[i] === '}' && --depth === 0) return SRC.slice(m.index, i + 1);
+  }
+  throw new Error(`unbalanced ${name}`);
+}
+function constSource(name) {
+  const m = new RegExp(`^const ${name} = .*;$`, 'm').exec(SRC);
+  assert.ok(m, `hop defines ${name}`);
+  return m[0];
+}
+
+// ---- the question sweep -----------------------------------------------------
+const LIMIT_SCREEN = "  You've hit your 5-hour limit\n  What do you want to do?\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here\n    3. Switch to usage credits\n  Enter to confirm · Esc to cancel";
+function questionSweep({ sessions, screens, kinds, standing }) {
+  const clock = { now: 1_000_000 };
+  const answered = [], typed = [], read = [];
+  const sweep = vm.runInNewContext(`let shuttingDown = false; let resumeSweepBusy = false; const YELLOW = '', CYAN = '';
+    const RESUME_PROMPT_RE = /Resume from summary/;
+    ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')}
+    const standingSeen = new Map();
+    ${fnSource('sweepStuckResumePrompts')}; sweepStuckResumePrompts`, {
+    Promise, Map, String,
+    Date: { now: () => clock.now },
+    log: () => {},
+    getResumeMode: () => 'full',
+    resumeChoiceKey: () => '2',
+    listAllSessionEntriesRuntimeFirst: async () => ({ entries: sessions.map((n) => ({ internalName: n, displayName: n, live: true })) }),
+    getRoomGridPreviewShared: async (n) => ({ text: screens[n] || '' }),
+    sessionAgentKind: (n) => kinds[n],
+    readRoomComposer: async (n, agent) => { read.push(`${n}:${agent}`); return { standing: standing[n] ? { kind: 'limit' } : null }; },
+    answerStanding: async (n, d, agent) => { answered.push(`${n}:${agent}`); standing[n] = false; return { ok: false, answered: true }; },
+    attachTerminalApiClient: async (n) => ({ id: n }),
+    sendTerminalInput: (e, text) => typed.push(`${e.id}:${JSON.stringify(text)}`),
+    closeTerminalApiEntry: () => {},
+    getSessionDisplayName: (n) => n
+  });
+  return { sweep, clock, answered, typed, read };
+}
+
+test("Claude Code's usage-limit question with nothing queued is answered after a minute", async () => {
+  const standing = { s_held: true };
+  const t = questionSweep({ sessions: ['s_held', 's_fine'], screens: { s_held: LIMIT_SCREEN, s_fine: '❯ \n  ⏵⏵ auto mode on' }, kinds: { s_held: 'claude', s_fine: 'claude' }, standing });
+  await t.sweep();
+  assert.deepEqual(t.answered, [], 'its person gets a minute to answer it themselves');
+  t.clock.now += 30_000; await t.sweep();
+  assert.deepEqual(t.answered, []);
+  t.clock.now += 30_000; await t.sweep();
+  assert.deepEqual(t.answered, ['s_held:claude']);
+  assert.deepEqual(t.read.filter((r) => r.startsWith('s_fine')), [], 'a screen without the words gets no careful read');
+  // Gone now: nothing more, and a later one starts its own minute.
+  t.clock.now += 30_000; await t.sweep();
+  assert.deepEqual(t.answered, ['s_held:claude']);
+  standing.s_held = true;
+  t.clock.now += 30_000; await t.sweep();
+  assert.deepEqual(t.answered, ['s_held:claude'], 'seen again: a new minute');
+  t.clock.now += 60_000; await t.sweep();
+  assert.deepEqual(t.answered, ['s_held:claude', 's_held:claude']);
+  assert.deepEqual(t.typed, [], 'no key but the standard answer');
+});
+
+test('a conversation that only speaks of the question gets no key, and its resume prompt is still answered', async () => {
+  const talk = `⏺ hop picks "1. Stop and wait for limit to reset" there.\n❯ \n  ⏵⏵ auto mode on`;
+  const t = questionSweep({
+    sessions: ['s_talk', 's_resume', 's_codex'],
+    screens: { s_talk: talk, s_resume: `${talk}\n ❯ 1. Resume from summary\n   2. Resume full session as-is`, s_codex: 'Stop and wait for limit to reset' },
+    kinds: { s_talk: 'claude', s_resume: 'claude', s_codex: 'codex' },
+    standing: {}
+  });
+  await t.sweep();
+  t.clock.now += 120_000; await t.sweep();
+  assert.deepEqual(t.answered, []);
+  assert.deepEqual(t.typed, ['s_resume:"2\\r"', 's_resume:"2\\r"'], 'the resume prompt, as before');
+  assert.deepEqual(t.read.filter((r) => r.startsWith('s_codex')), [], "Claude's words on a Codex screen are nothing");
+});
+
+test("a Codex question still gets its minute and its answer; Claude's words do not hide it", async () => {
+  const standing = { s_cx: true };
+  const t = questionSweep({ sessions: ['s_cx'], screens: { s_cx: 'Resume paused goal?\n› 1. Resume goal\n  2. Leave paused' }, kinds: { s_cx: 'codex' }, standing });
+  await t.sweep();
+  assert.deepEqual(t.answered, []);
+  t.clock.now += 60_000; await t.sweep();
+  assert.deepEqual(t.answered, ['s_cx:codex']);
+});
+
+// ---- the message sweep ------------------------------------------------------
+function messageSweep({ items, phase, goalRun }) {
+  const delivered = [], logs = [], asked = [];
+  const store = { items };
+  const now = Date.now();
+  const sweep = vm.runInNewContext(`let shuttingDown = false; const YELLOW = '', DIM = '';
+    const CHECKBACK_SWEEP_STUCK_MS = 60000; const GOAL_RUN_WAIT_MS = ${checkbacks.GOAL_RUN_WAIT_MS}; const GOAL_RUN_PER_SWEEP = 3; let checkbackSweepBusy = false; let checkbackSweepStartedAt = 0; let checkbackSweepGen = 0;
+    ${fnSource('runCheckbackSweep')}; runCheckbackSweep`, {
+    fs, Promise, Map, Date, Number, String, Object,
+    log: (m) => logs.push(m),
+    loadCheckbacks: () => store,
+    listAllSessionEntriesRuntimeFirst: async () => ({ entries: [{ internalName: 's_a', displayName: 'worker', live: true, agent: 'codex', lastActivityAt: now }] }),
+    agentPhaseFieldsForAll: async () => new Map([['s_a', { agentPhase: phase }]]),
+    checkbacks,
+    codexInGoalRun: (entry) => { asked.push(entry.internalName); return goalRun; },
+    runShellProbe: async () => 1,
+    agentScreenReady: async () => ({ ok: true }),
+    sessionStillAtLimit: () => true,
+    heldAtLimit: () => null,
+    deliverIntoAgent: async (cb, entry, ph, opts) => { delivered.push(`${cb.id}:${opts && opts.intoGoalRun === true ? 'goal' : 'free'}`); return { ok: true }; },
+    applyDelivery: (cb, r) => { if (r.ok) cb.status = 'delivered'; return true; },
+    saveCheckbacks: () => {},
+    pruneCheckbacks: () => {}
+  });
+  return { sweep, delivered, logs, asked, now };
+}
+const M = 60_000;
+const queued = (id, ageMs, extra = {}) => {
+  const at = Date.now() - ageMs;
+  return { ...checkbacks.normalizeCheckback({ session: 's_a', message: `m ${id}`, idle: true, queued: true, from: 'a sibling' }, at), id, ...extra };
+};
+
+test('a Codex goal run: what has waited two minutes goes into its queue, the rest waits', async () => {
+  const fired = { ...checkbacks.normalizeCheckback({ session: 's_a', message: 'job done', file: '/nonexistent/hop-test' }, Date.now() - 60 * M), id: 'cb_wake', firedAt: Date.now() - 10 * M };
+  const whenIdle = { ...checkbacks.normalizeCheckback({ session: 's_a', message: 'nudge', idle: true, idleFor: '30m' }, Date.now() - 60 * M), id: 'cb_idle' };
+  const t = messageSweep({
+    items: [queued('cb_old', 17 * 60 * M), queued('cb_new', 30_000), fired, whenIdle, queued('cb_held', 60 * M, { paused: true, pausedAt: Date.now() })],
+    phase: 'working', goalRun: true
+  });
+  await t.sweep();
+  assert.deepEqual(t.delivered, ['cb_old:goal', 'cb_wake:goal']);
+  assert.equal(t.asked.length, 1, 'the goal is looked up once a sweep');
+  assert.match(t.logs.join('\n'), /cb_old → worker: went into Codex's own queue/);
+});
+
+test('a long wait\'s worth goes into a goal run three a sweep, oldest first', async () => {
+  const t = messageSweep({ items: [1, 2, 3, 4, 5].map((i) => queued(`cb_${i}`, (20 - i) * M)), phase: 'working', goalRun: true });
+  await t.sweep();
+  assert.deepEqual(t.delivered, ['cb_1:goal', 'cb_2:goal', 'cb_3:goal']);
+  await t.sweep();
+  assert.deepEqual(t.delivered, ['cb_1:goal', 'cb_2:goal', 'cb_3:goal', 'cb_4:goal', 'cb_5:goal']);
+});
+
+test('working without a goal: every message waits for it to be free, as before', async () => {
+  const t = messageSweep({ items: [queued('cb_old', 17 * 60 * M)], phase: 'working', goalRun: false });
+  await t.sweep();
+  assert.deepEqual(t.delivered, []);
+});
+
+test('free: delivered the ordinary way, and the goal is never looked up', async () => {
+  const t = messageSweep({ items: [queued('cb_old', 17 * 60 * M), queued('cb_new', 1000)], phase: 'idle', goalRun: true });
+  await t.sweep();
+  assert.deepEqual(t.delivered, ['cb_old:free', 'cb_new:free']);
+  assert.deepEqual(t.asked, []);
+});
+
+test('a forced check-back keeps its own way into a working session', async () => {
+  const forced = { ...checkbacks.normalizeCheckback({ session: 's_a', message: 'now', in: '1m', force: true }, Date.now() - 10 * M), id: 'cb_force' };
+  const t = messageSweep({ items: [forced], phase: 'working', goalRun: true });
+  await t.sweep();
+  assert.deepEqual(t.delivered, ['cb_force:free']);
+  assert.deepEqual(t.asked, []);
+});

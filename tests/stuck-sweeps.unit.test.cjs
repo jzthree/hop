@@ -85,7 +85,7 @@ test('a sweep that never finishes is left behind and the next one delivers', asy
   let firstSnapshot = true;
   const store = { items: [{ id: 'cb_1', session: 's_a', status: 'pending', queued: true, trigger: { kind: 'idle' } }] };
   const env = run(`let shuttingDown = false; const YELLOW = '';
-    const CHECKBACK_SWEEP_STUCK_MS = 100; let checkbackSweepBusy = false; let checkbackSweepStartedAt = 0; let checkbackSweepGen = 0;
+    const CHECKBACK_SWEEP_STUCK_MS = 100; const GOAL_RUN_WAIT_MS = 120000; const GOAL_RUN_PER_SWEEP = 3; let checkbackSweepBusy = false; let checkbackSweepStartedAt = 0; let checkbackSweepGen = 0;
     ${fnSource('runCheckbackSweep')}; runCheckbackSweep`, {
     fs,
     log: (m) => logs.push(m),

@@ -214,6 +214,8 @@ async function startDaemon() {
     HOP_NO_UPDATE_CHECK: '1',
     // A draft in an agent's box is set aside once it has sat still this long.
     HOP_DRAFT_SETTLED_MS: '3000',
+    // A message waits this long on a Codex goal run before it goes into Codex's own queue.
+    HOP_GOAL_RUN_WAIT_MS: '4000',
     // Never the real ~/.codex: tests plant their own rollouts here.
     CODEX_HOME: path.join(tempDir, 'codex_home'),
     // …nor the real ~/.gemini (agy's hooks and conversations), nor the real
@@ -2039,6 +2041,10 @@ process.stdin.on('data', (d) => {
       else if (box.trim()) { stash = box; box = ''; } else if (stash !== null) { box = stash; stash = null; }
     } else if (c === '\\x7f') box = box.slice(0, -1);
     else if (c === '\\x15') { const j = box.lastIndexOf('\\n'); box = j < 0 ? '' : box.slice(0, j + 1); }
+    else if (c === '\\t' && busyNow() && fs.existsSync(path.join(dir, 'TABQ')) && box.trim()) {
+      // Codex mid-turn: Tab takes what is typed into its own queue.
+      fs.appendFileSync(path.join(dir, 'tabbed.log'), box + '\\n'); box = '';
+    }
     else if (c === '\\x05' || c === '\\t') { /* end / tab: nothing here */ }
     else if (c >= ' ') box += c;
   }
@@ -2246,6 +2252,37 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   await stamp('turn', Date.now() + 1000);
   await until(async () => (await got()).includes('after your turn'), 20000, 'delivery after the turn');
 
+  // 3b. A Codex session pursuing a goal starts its next turn the second the
+  //     last one ends, so it is never free: a message that has waited goes
+  //     into Codex's own queue (typed, then Tab), not held for the whole run.
+  //     With the goal paused the same busy session is waited out, as in 3.
+  const tabQueued = async () => { try { return (await fs.readFile(path.join(dir, 'tabbed.log'), 'utf8')).split('\n').filter(Boolean); } catch { return []; } };
+  const goalDb = new DatabaseSync(path.join(daemonEnv.CODEX_HOME, 'goals_1.sqlite'));
+  const goalIs = (status) => goalDb.prepare('INSERT OR REPLACE INTO thread_goals (thread_id, goal_id, objective, status, updated_at_ms) VALUES (?, ?, ?, ?, ?)').run('fake-conv', 'g1', 'keep a verified record', status, Date.now());
+  try {
+    await fs.writeFile(path.join(sessDir, `${internal}.turn`), JSON.stringify({ sessionId: 'fake-conv', agent: 'codex', at: new Date(Date.now() - 60_000).toISOString() }));
+    goalIs('paused');
+    await fs.writeFile(path.join(dir, 'TABQ'), '1');
+    await fs.writeFile(path.join(dir, 'BUSY'), '1');
+    await stamp('prompt', Date.now());
+    await delay(600);
+    const inRun = await send('into the goal run');
+    assert.equal(inRun.data.status, 'queued');
+    await delay(12000);
+    assert.deepEqual(await tabQueued(), [], 'no goal running: it waits for the turn to end');
+    assert.equal(await box(), '', 'nothing typed meanwhile');
+    goalIs('active');
+    await until(async () => (await tabQueued()).includes('into the goal run'), 40000, "the message into the goal run's own queue");
+    assert.deepEqual(await tabQueued(), ['into the goal run'], 'once');
+    assert.equal((await got()).includes('into the goal run'), false, 'queued with Tab, not sent with Enter');
+    assert.equal(await box(), '', 'the box is empty again');
+    await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
+  } finally { goalIs('paused'); goalDb.close(); }
+  await fs.rm(path.join(dir, 'TABQ'));
+  await fs.rm(path.join(dir, 'BUSY'));
+  await stamp('turn', Date.now() + 1000);
+  await delay(1500);
+
   // 4. Enter does nothing (a stuck box): hop takes its text back out — never
   //    left typed and unsent — and tries again.
   await fs.writeFile(path.join(dir, 'STUCK'), '1');
@@ -2304,7 +2341,8 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   const late = await tab();
   assert.equal(late.data.status, 'sent', JSON.stringify(late.data));
   await until(async () => (await got()).includes('tabbed just after'), 5000, 'sent at once');
-  assert.equal(await box(), '');
+  // (The fake agent logs what it got a moment before it redraws its box.)
+  await until(async () => (await box()) === '', 3000, 'the box to empty');
   const plain = await tab();
   assert.equal(plain.data.status, 'passed', JSON.stringify(plain.data));
 

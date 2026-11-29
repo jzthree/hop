@@ -342,6 +342,22 @@ Claude too) all go this way. hop never types into a box that has your
 half-typed text in it, and if a message will not submit, hop takes it back
 out of the box rather than leave it there unsent.
 
+One case has no turn end to wait for: a Codex session pursuing a goal
+(`/goal`) starts its next turn the moment the last one ends. A message that
+has waited two minutes on such a run goes into Codex's own queue (typed, then
+Tab); Codex hands it to the agent at its next step and the goal carries on.
+A check-back that asked for an idle session (`--when-idle`) still waits for
+one.
+
+Some questions an agent's own program puts on screen have one standard
+answer, and hop gives it: at once when a message is waiting behind the
+question, otherwise after a minute, should you want to answer it yourself.
+They are Claude Code's usage-limit question ("Stop and wait"), Codex's which
+folder to resume in, whether to resume a goal it stopped at a usage limit,
+and its offers to update or switch models (declined). hop never answers a
+permission prompt, never picks anything that spends money, and never sends
+feedback.
+
 ### Sessions message each other (`hop send`, `hop who`)
 
 The queue makes hop a messenger between agents. `hop who` is the contact

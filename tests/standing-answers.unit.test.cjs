@@ -119,6 +119,11 @@ test('any other question gets no key: a permission, credits, feedback, a questio
   const claudeLimit = ['  ⎿  You’ve hit your Fable limit · resets Dec 4 at 8am', '', '  What do you want to do?', '  ❯ 1. Stop and wait for limit to reset', '    2. Wait here, then continue automatically at Dec 4 at 8am', '    3. Switch to usage credits', '  Enter to confirm · Esc to cancel'];
   assert.equal(standingStep(claudeLimit, 'claude').want, 1, 'Stop and wait, never usage credits');
   assert.equal(standingStep(claudeLimit, 'codex'), null);
+  // hop looks for it on every screen, message due or not: the question ends
+  // the screen. The same lines quoted in a conversation, a box below, are not it.
+  assert.equal(standingStep([...claudeLimit, '', ''], 'claude').want, 1, 'blank rows below it');
+  const quoted = [...claudeLimit, '', '⏺ That is the menu hop answers.', '', '─'.repeat(40), '❯ ', '─'.repeat(40), '  ⏵⏵ bypass permissions on'];
+  assert.equal(standingStep(quoted, 'claude'), null);
   // The folder question with its options changed: not the one hop knows.
   const odd = FOLDER(1).map((l) => l.replace('Use session directory (', 'Open session directory ('));
   assert.equal(standingStep(odd, 'codex'), null);

@@ -1,7 +1,7 @@
 // Check-backs: when they fire, when they may be typed, what happens after.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseDuration, parseWhen, normalizeCheckback, triggerFired, mayDeliver, afterDelivery, cmdDue, describe, heldExpired } = require('../lib/checkbacks');
+const { parseDuration, parseWhen, normalizeCheckback, triggerFired, mayDeliver, afterDelivery, cmdDue, describe, heldExpired, goalRunDue, GOAL_RUN_WAIT_MS } = require('../lib/checkbacks');
 
 const NOW = Date.parse('2026-10-01T10:00:00.000Z');
 const M = 60_000, H = 3_600_000;
@@ -95,4 +95,28 @@ test('a message on hold is dropped after a day, counted from when it was held', 
   const old = { ...cb, paused: true, pausedAt: undefined, firedAt: NOW - 2 * H, createdAt: NOW - 30 * H };
   assert.equal(heldExpired(old, NOW + 21 * H), false, 'no pausedAt: counts from when it fired');
   assert.equal(heldExpired(old, NOW + 22 * H), true);
+});
+
+// A Codex goal run starts its next turn the second the last one ends, so
+// "idle" never comes: 17 messages waited behind one (2026-11-29).
+test('in a goal run a message that has waited goes into Codex\'s queue; one that asked for an idle session does not', () => {
+  const W = GOAL_RUN_WAIT_MS;
+  const msg = normalizeCheckback({ session: 's', message: 'm', idle: true, queued: true, from: 'a sibling' }, NOW);
+  assert.equal(goalRunDue(msg, NOW + W - 1), false, 'a turn may be about to end: it waits a little first');
+  assert.equal(goalRunDue(msg, NOW + W), true);
+  // Its own wake for a finished job: counted from when the job finished.
+  const wake = normalizeCheckback({ session: 's', message: 'm', file: '/tmp/x' }, NOW);
+  assert.equal(goalRunDue(wake, NOW + 10 * H), false, 'the file is not there yet');
+  assert.equal(goalRunDue({ ...wake, firedAt: NOW + 10 * H }, NOW + 10 * H + W - 1), false);
+  assert.equal(goalRunDue({ ...wake, firedAt: NOW + 10 * H }, NOW + 10 * H + W), true);
+  // "When the session is idle" means idle.
+  const whenIdle = normalizeCheckback({ session: 's', message: 'm', idle: true }, NOW);
+  const idleFor = normalizeCheckback({ session: 's', message: 'm', idle: true, idleFor: '30m', queued: true }, NOW);
+  assert.equal(goalRunDue(whenIdle, NOW + H), false);
+  assert.equal(goalRunDue({ ...whenIdle, firedAt: NOW }, NOW + H), false);
+  assert.equal(idleFor.trigger.afterMs, 30 * M);
+  assert.equal(goalRunDue(idleFor, NOW + H), false);
+  // On hold, or done with.
+  assert.equal(goalRunDue({ ...msg, paused: true }, NOW + H), false);
+  assert.equal(goalRunDue({ ...msg, status: 'delivered' }, NOW + H), false);
 });

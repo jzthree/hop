@@ -168,7 +168,6 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
     private var timer: Timer?
     private var popover: NSPopover?
     private var web: WKWebView?
-    private var loadedAt = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
 
     func start() {
@@ -258,8 +257,14 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
     @objc private func refreshNow() { refresh(); if popover?.isShown == true { web?.reload() } }
     @objc private func hideIcon() { setEnabled(false) }
 
+    /// When the popover last closed: a click on the icon closes a transient
+    /// popover on its way down, and must not open it again on its way up.
+    private var closedAt = Date.distantPast
+    func popoverDidClose(_ notification: Notification) { closedAt = Date() }
+
     private func togglePopover(_ sender: NSStatusBarButton) {
         if let p = popover, p.isShown { p.performClose(nil); return }
+        if Date().timeIntervalSince(closedAt) < 0.3 { return }
         guard ServerChoice.current == .local, let d = LocalDaemon.read() else { openHop(); return }
         let view: WKWebView
         if let w = web { view = w } else {
@@ -268,10 +273,12 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
             web = view
         }
         let target = URL(string: "?usage=only", relativeTo: d.base)!.absoluteURL
-        // A page loaded a while ago reads again on opening; one just shown keeps its tab and scroll.
-        if view.url?.port != target.port || Date().timeIntervalSince(loadedAt) > 60 {
+        // Loaded once (again only when hop moved port); each opening asks the
+        // page for a new reading instead of reloading it, so it never opens blank.
+        if view.url?.port != target.port || view.url == nil {
             view.load(URLRequest(url: target))
-            loadedAt = Date()
+        } else {
+            view.evaluateJavaScript("window.__hopUsageRefresh && window.__hopUsageRefresh()", completionHandler: nil)
         }
         let p = popover ?? NSPopover()
         if popover == nil {
@@ -280,12 +287,15 @@ final class UsageMenuBar: NSObject, NSPopoverDelegate {
             p.contentViewController = vc
             p.contentSize = NSSize(width: 820, height: 620)
             p.behavior = .transient
+            p.animates = false
             p.delegate = self
             popover = p
         }
+        // In front first: activating after showing took the key window away
+        // from a transient popover, which closed it at once — the "click twice".
+        NSApp.activate(ignoringOtherApps: true)
         p.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         p.contentViewController?.view.window?.makeKey()
-        NSApp.activate(ignoringOtherApps: true)
         refresh()
     }
 

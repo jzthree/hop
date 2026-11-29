@@ -7980,3 +7980,28 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
   .use-table-head > span:nth-child(4), .use-table-row > span:nth-child(4) { display: none; }
   .use-chord { display: none; }
 }
+/* Limits as tables: an agent per table, an account per row, a limit per
+   column, so every account fits on one screen. */
+.use-grid { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-start; }
+.use-tbl { display: grid; flex: 1 1 auto; min-width: 0; border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden; }
+.use-tbl.use-codex { flex-basis: 260px; } .use-tbl.use-claude { flex-basis: 420px; } .use-tbl.use-antigravity { flex-basis: 480px; }
+.use-tr { display: contents; }
+.use-th { font: 700 10.5px/1.2 var(--font-sans); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted);
+  padding: 7px 8px 5px; border-bottom: 1px solid var(--card-line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--use-well); }
+.use-th-name { color: var(--ink); }
+.use-td { padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--card-line) 60%, transparent); min-width: 0; display: flex; align-items: center; }
+.use-tr:last-child .use-td { border-bottom: 0; }
+.use-td-name { gap: 6px; overflow: hidden; }
+.use-td-name .use-acct-name { overflow: hidden; text-overflow: ellipsis; }
+.use-tr.out .use-td { opacity: 0.7; }
+.use-chip { flex: none; font: 600 10px/1 var(--font-sans); color: var(--ink-muted); background: var(--btn-bg); border-radius: 999px; padding: 3px 6px; }
+.use-chip.resets { color: var(--ok); } .use-chip.paid { color: var(--warn); } .use-chip.stale { font-weight: 500; }
+.use-cell { flex-direction: column; align-items: stretch; gap: 3px; }
+.use-cell-text { display: flex; justify-content: space-between; gap: 4px; font: 500 11px/1.1 var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.use-cell-text b { font-weight: 600; } .use-cell-text i { font-style: normal; color: var(--ink-muted); }
+.use-cell.full .use-cell-text b { color: var(--err); }
+.use-tbl .use-bar { height: 4px; }
+.use-codex .use-cell .use-bar > span { background: var(--use-codex); }
+.use-claude .use-cell .use-bar > span { background: var(--use-claude); }
+.use-claude .use-cell.scoped .use-bar > span { background: var(--use-fable); }
+.use-antigravity .use-cell .use-bar > span { background: var(--use-agy); }

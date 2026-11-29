@@ -293,6 +293,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const [liveNotebook, setLiveNotebook] = useState<string | null>(null);
   // A PDF pdf.js could not read: the browser's own viewer instead.
   const [pdfFallback, setPdfFallback] = useState<string | null>(null);
+  // ↻: the open view loaded again (a page its agent rewrote, an app that needs a fresh start).
+  const [reloadN, setReloadN] = useState(0);
   // Opened straight on a result: Esc closes rather than "going back".
   const [direct, setDirect] = useState(!!item || !!foundId);
   const [showAll, setShowAll] = useState(!!saved.showAll);
@@ -824,7 +826,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
              title="Nebula in its own tab">{liveSrc ? "↗" : "Open in Nebula ↗"}</a>
         </div>
         {isLive
-          ? <iframe className="views-frame" key={"live:" + open.path} src={liveSrc!} title={`${open.title || open.name} — Nebula`} allow="clipboard-read; clipboard-write" />
+          ? <iframe className="views-frame" key={"live:" + open.path + ":" + reloadN} src={liveSrc!} title={`${open.title || open.name} — Nebula`} allow="clipboard-read; clipboard-write" />
           : <ZoomFrame key={open.path} src={open.path.replace(/\/inline$/, "/notebook")} title={open.title || open.name} commandRef={zoomCmdRef} />}
       </div>
     ) : open.kind === "link" ? (
@@ -838,17 +840,17 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         <div className="views-link-host">{(() => { try { return new URL(open.target || "").host; } catch { return ""; } })()}</div>
       </div>
     ) : open.kind !== "server" && isImage(open.name) ? (
-      <ZoomImage key={open.path} src={open.path} alt={open.title || open.name} commandRef={zoomCmdRef} />
+      <ZoomImage key={open.path + ":" + reloadN} src={open.path} alt={open.title || open.name} commandRef={zoomCmdRef} />
     ) : open.kind !== "server" && isVideo(open.name) ? (
       <div className="views-media"><video src={open.path} controls autoPlay={false} /></div>
     ) : open.kind !== "server" && isAudio(open.name) ? (
       <div className="views-media audio"><audio src={open.path} controls /></div>
     ) : open.kind !== "server" && isPdf(open.name) && pdfFallback !== open.path ? (
-      <PdfReader key={open.path} src={open.path} title={open.title || open.name} onFail={() => setPdfFallback(open.path)} commandRef={zoomCmdRef} />
+      <PdfReader key={open.path + ":" + reloadN} src={open.path} title={open.title || open.name} onFail={() => setPdfFallback(open.path)} commandRef={zoomCmdRef} />
     ) : (
       // A live server is an app: it starts at 100% and keeps its own bare keys.
       <ZoomFrame
-        key={open.path}
+        key={open.path + ":" + reloadN}
         src={previewSrc(open)}
         title={open.title || open.name}
         sandbox={open.kind === "server"
@@ -884,6 +886,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             <button type="button" className="views-act" title="Download" aria-label={`Download ${open.name}`}
                     onClick={() => triggerDownload(open)}>⤓</button>
           )}
+          <button type="button" className="views-act" title="Reload this view" aria-label="Reload"
+                  onClick={() => setReloadN((n) => n + 1)}>↻</button>
           <button type="button" className="views-act" title={`Open in a ${newPlace()}`} aria-label={`Open in a ${newPlace()}`}
                   onClick={() => window.open(hrefFor(open), "_blank", "noopener")}>↗</button>
           {open.kind !== "server" && open.kind !== "link" && isImage(open.name) && (

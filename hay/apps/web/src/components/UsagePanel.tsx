@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
 import { accountLine, actionText, meterNote, paidLine, resetsLine, waitingLine, type AccountsOverview, type AgentKind } from "../utils/accounts";
-import { accountMark, AGENT_ORDER, costLine, costText, folderName, tokens, usageMarks, type TokenReport } from "../utils/usage";
+import { accountMark, AGENT_ORDER, costLine, costText, folderName, meterColumns, shortLabel, shortReset, tokens, usageMarks, type TokenReport } from "../utils/usage";
 import { AccountPie, UsageMark } from "./UsageMark";
 
 // Usage, over whatever you are working on (⌘⇧U, or the pies in the sidebar
@@ -87,48 +87,54 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
             {!data && <p className="use-note">{failed ? "The accounts could not be read." : "Reading each account's usage…"}</p>}
             {data && busy && <p className="use-note use-updating">Showing the last reading{checked ? ` (${relativeTime(checked, now)})` : ""}; a new one is being read…</p>}
             {data && (
-              <div className="use-cols">
+              <div className="use-grid">
                 {AGENT_ORDER.map((agent) => {
                   const list = data.agents[agent] || [];
                   if (!list.length) return null;
+                  const cols = meterColumns(list);
                   return (
-                    <section key={agent} className={`use-col use-${agent}`}>
-                      <h4>{TITLE[agent]}</h4>
+                    <section key={agent} className={`use-tbl use-${agent}`}
+                             style={{ gridTemplateColumns: `minmax(150px, 1.5fr) repeat(${Math.max(1, cols.length)}, minmax(72px, 1fr))` }}>
+                      <div className="use-th use-th-name">{TITLE[agent]}</div>
+                      {cols.length ? cols.map((c) => <div key={c} className="use-th" title={c}>{shortLabel(c)}</div>) : <div className="use-th" />}
                       {list.map((a) => {
                         const mark = accountMark(a, now);
                         const out = mark.state === "out";
-                        const extra = [resetsLine(a.usage, now), paidLine(a.usage, now)].filter(Boolean);
+                        const resets = typeof a.usage?.resets === "number" ? a.usage.resets : 0;
+                        const paid = paidLine(a.usage, now);
+                        const who = [accountLine(a), resetsLine(a.usage, now), paid, mark.state === "stale" && a.usageAt ? `last read ${relativeTime(a.usageAt, now)}` : ""].filter(Boolean).join("\n");
                         return (
-                          <div key={a.dir} className={"use-acct" + (out ? " out" : "") + (mark.full ? " full" : "")} title={a.dir}>
-                            <div className="use-acct-head">
-                              <AccountPie mark={mark} />
+                          <div key={a.dir} className={"use-tr" + (out ? " out" : "")}>
+                            <div className="use-td use-td-name" title={`${who}\n${a.dir}`}>
+                              <AccountPie mark={mark} size={18} />
                               <span className="use-acct-name">{mark.name}</span>
-                              <span className="use-acct-who">{accountLine(a)}</span>
-                              {a.sessions > 0 && <span className="use-acct-n" title="Sessions running on it">{a.sessions}</span>}
+                              {a.sessions > 0 && <span className="use-chip" title="Sessions running on it">{a.sessions}</span>}
+                              {resets > 0 && <span className="use-chip resets" title={resetsLine(a.usage, now)}>↺{resets}</span>}
+                              {paid && <span className="use-chip paid" title={paid}>$</span>}
+                              {mark.state === "stale" && <span className="use-chip stale" title="The last reading: the new one has not come back">old</span>}
                             </div>
-                            {out && <button type="button" className="use-link" onClick={onOpenSettings}>Signed out — sign in…</button>}
-                            {!out && a.usage && a.usage.meters.length > 0 && (
-                              <div className="use-meters">
-                                {a.usage.meters.map((m) => {
-                                  const gone = m.idle || (m.resetsAt !== null && m.resetsAt <= now);
-                                  const pct = gone ? 0 : Math.min(100, Math.round(m.percent));
-                                  const scoped = !!(m.model || m.models?.length);
-                                  return (
-                                    <div key={m.id} className={"use-meter" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "") + (scoped && agent === "claude" ? " scoped" : "")}
-                                         title={m.models?.length ? m.models.join(", ") : undefined}>
-                                      <span className="use-meter-label">{m.label}</span>
-                                      <span className="use-meter-note">{meterNote(m, now)}</span>
-                                      <span className="use-bar" role="meter" aria-label={`${m.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span style={{ width: `${pct}%` }} /></span>
-                                    </div>
-                                  );
-                                })}
+                            {out ? (
+                              <div className="use-td use-td-wide" style={{ gridColumn: `span ${Math.max(1, cols.length)}` }}>
+                                <button type="button" className="use-link" onClick={onOpenSettings}>Signed out — sign in…</button>
                               </div>
-                            )}
-                            {!out && (!a.usage || a.usage.meters.length === 0) && (
-                              <div className="use-note">{a.usage && a.usage.available === false ? "No plan limits on this sign-in." : "Its usage could not be read."}</div>
-                            )}
-                            {!out && mark.state === "stale" && a.usageAt && <div className="use-note">Last read {relativeTime(a.usageAt, now)}.</div>}
-                            {extra.map((t) => <div key={t} className="use-note">{t}</div>)}
+                            ) : !a.usage || !a.usage.meters.length ? (
+                              <div className="use-td use-td-wide use-note" style={{ gridColumn: `span ${Math.max(1, cols.length)}` }}>
+                                {a.usage && a.usage.available === false ? "No plan limits on this sign-in" : "Usage not read"}
+                              </div>
+                            ) : cols.map((c) => {
+                              const m = a.usage!.meters.find((x) => x.label === c);
+                              if (!m) return <div key={c} className="use-td" />;
+                              const gone = m.idle || (m.resetsAt !== null && m.resetsAt <= now);
+                              const pct = gone ? 0 : Math.min(100, Math.round(m.percent));
+                              const scoped = !!(m.model || m.models?.length);
+                              return (
+                                <div key={c} className={"use-td use-cell" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "") + (scoped && agent === "claude" ? " scoped" : "")}
+                                     title={`${m.label}: ${meterNote(m, now)}${m.models?.length ? `\n${m.models.join(", ")}` : ""}`}>
+                                  <span className="use-cell-text"><b>{m.idle ? "–" : `${pct}%`}</b>{shortReset(m.resetsAt, now) && <i>{shortReset(m.resetsAt, now)}</i>}</span>
+                                  <span className="use-bar" role="meter" aria-label={`${m.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span style={{ width: `${pct}%` }} /></span>
+                                </div>
+                              );
+                            })}
                           </div>
                         );
                       })}

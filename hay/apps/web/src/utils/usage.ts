@@ -159,3 +159,31 @@ export const costLine = (t: TokenTotals): string => {
   if (unpriced >= all / 2) return `${share}% of these tokens are from models with no listed API price`;
   return `≈ ${dollars(t.cost)} at API prices, and ${share}% of tokens from models with no listed price`;
 };
+
+// ---- The limits table: one row per account, one column per limit ---------
+
+/** An agent's limit columns, by label: the short windows first, then the weekly ones, each in the order first seen. */
+export const meterColumns = (list: Account[]): string[] => {
+  const seen: Array<{ label: string; window: string; i: number }> = [];
+  for (const a of list) for (const m of a.usage?.meters || []) {
+    if (!seen.some((x) => x.label === m.label)) seen.push({ label: m.label, window: m.window, i: seen.length });
+  }
+  const rank = (w: string) => (w === "5h" ? 0 : w === "week" ? 2 : 1);
+  return seen.sort((a, b) => rank(a.window) - rank(b.window) || a.i - b.i).map((x) => x.label);
+};
+
+/** A table header's label: "Claude and GPT 5-hour" → "C+G 5h", "Fable week" → "Fable wk". */
+export const shortLabel = (label: string): string =>
+  label.replace(/^Claude and GPT\b/, "C+G").replace(/\b5-hour\b/, "5h").replace(/\bweek\b/i, (w) => (w === "Week" ? "Week" : "wk"));
+
+/** A reset in a cell: "3:59p" today, "Tue" this week, "Dec 5" later; "" when unknown or passed. */
+export const shortReset = (at: number | null, now: number): string => {
+  if (!at || at <= now) return "";
+  const d = new Date(at);
+  if (at - now < 20 * 3600_000 && d.toDateString() === new Date(now).toDateString()) {
+    const h = d.getHours(), m = d.getMinutes();
+    return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""}${h < 12 ? "a" : "p"}`;
+  }
+  if (at - now < 6 * 86400_000) return d.toLocaleDateString("en-US", { weekday: "short" });
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+};

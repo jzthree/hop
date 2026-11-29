@@ -23,6 +23,12 @@ export const UsagePage = () => {
     if (mode === "light" || mode === "dark") document.documentElement.setAttribute("data-theme", mode);
     document.title = "hop · Usage";
   }, []);
+  // hop for Mac asks for a new reading each time its popover opens.
+  useEffect(() => {
+    const w = window as { __hopUsageRefresh?: () => void };
+    w.__hopUsageRefresh = () => { void usage.load(); };
+    return () => { delete w.__hopUsageRefresh; };
+  }, [usage.load]);
   return (
     <UsagePanel
       page

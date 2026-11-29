@@ -106,3 +106,22 @@ describe("costs", () => {
     expect(costLine(t(1, 990))).toBe("99% of these tokens are from models with no listed API price");
   });
 });
+
+describe("the limits table", () => {
+  it("columns: short windows first, then weekly, as first seen", async () => {
+    const { meterColumns, shortLabel } = await import("./usage");
+    const m = (label: string, window: string) => ({ id: label, label, window, percent: 1, resetsAt: null });
+    const list = [acct({ usage: { meters: [m("Week", "week"), m("Fable week", "week")] } }), acct({ usage: { meters: [m("5-hour", "5h"), m("Week", "week")] } })];
+    expect(meterColumns(list)).toEqual(["5-hour", "Week", "Fable week"]);
+    expect(["Claude and GPT 5-hour", "Fable week", "Week", "Gemini week"].map(shortLabel)).toEqual(["C+G 5h", "Fable wk", "Week", "Gemini wk"]);
+  });
+  it("short resets", async () => {
+    const { shortReset } = await import("./usage");
+    const base = new Date(2026, 10, 28, 9, 0).getTime();
+    expect(shortReset(new Date(2026, 10, 28, 15, 59).getTime(), base)).toBe("3:59p");
+    expect(shortReset(new Date(2026, 10, 28, 10, 0).getTime(), base)).toBe("10a");
+    expect(shortReset(new Date(2026, 11, 1, 8, 0).getTime(), base)).toBe("Tue");
+    expect(shortReset(new Date(2026, 11, 9, 8, 0).getTime(), base)).toBe("Dec 9");
+    expect(shortReset(base - 1, base)).toBe("");
+  });
+});

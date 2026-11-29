@@ -51,6 +51,7 @@ const { resolveCallerSession, sessionFromEnvLine, envFromLine, isPtyKeeper, agen
 const checkbacks = require('./lib/checkbacks');
 const claudeFirstRunLib = require('./lib/claude-firstrun');
 const standingAnswers = require('./lib/standing-answers');
+const pinnedAppsLib = require('./lib/pinned-apps');
 const agyHook = require('./scripts/antigravity-hook.js');
 const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
@@ -1732,8 +1733,27 @@ function setPortSessionConfig(name, port, displayName, folderId, opts = {}) {
         // exists only so that session's artifact link resolves, not as a room
         // of its own. GET /api/sessions excludes it from the main list on
         // that basis — the reverse proxy route still works either way.
-        attachedTo: opts.attachedTo !== undefined ? opts.attachedTo : (existing?.attachedTo || null)
+        attachedTo: opts.attachedTo !== undefined ? opts.attachedTo : (existing?.attachedTo || null),
+        // In the sidebar (`hop pin`, lib/pinned-apps.js): kept when the
+        // server is shown again under the same name.
+        ...(existing?.pin ? { pin: existing.pin } : {})
     });
+}
+/**
+ * Pin a server shown with `hop port` to the sidebar, or take it off
+ * (label null). `ref`: its name or its port. { ok, app } or { error }.
+ */
+function setPinnedApp(ref, label) {
+    const found = pinnedAppsLib.findPort(sessionStore.sessions, ref);
+    if (found.error) return { error: found.error };
+    const cfg = sessionStore.sessions[found.name];
+    const next = { ...cfg, updatedAt: new Date().toISOString() };
+    if (label === null) delete next.pin;
+    else next.pin = { label: pinnedAppsLib.cleanLabel(label, cfg.pin?.label || pinnedAppsLib.defaultLabel(found.name, cfg)), at: cfg.pin?.at || Date.now() };
+    setSessionConfig(found.name, next);
+    const app = pinnedAppsLib.pinnedApps({ [found.name]: next })[0] || null;
+    log(`[apps] ${cfg.displayName || found.name} (port ${cfg.port}): ${app ? `in the sidebar as "${app.label}"` : 'off the sidebar'}`, CYAN);
+    return { ok: true, app, name: found.name, shown: cfg.displayName || found.name };
 }
 
 function saveFolders() {
@@ -16692,7 +16712,9 @@ happens until someone clicks it.
                 aliases: sessionAliases,
                 runtimeAvailable: snapshot.runtimeAvailable,
                 // The newest word between sessions: the Messages badge.
-                messagesAt: (() => { const m = loadMessageLog().messages; return m.length ? Math.max(m[m.length - 1].at, m[m.length - 1].replyAt || 0) : 0; })()
+                messagesAt: (() => { const m = loadMessageLog().messages; return m.length ? Math.max(m[m.length - 1].at, m[m.length - 1].replyAt || 0) : 0; })(),
+                // Servers shown with hop port that have a place in the sidebar (hop pin).
+                apps: pinnedAppsLib.pinnedApps(sessionStore.sessions)
             }));
             return;
         }
@@ -18653,6 +18675,22 @@ happens until someone clicks it.
         }
         // API: the message log, for the Messages page. Read-only: agents
         // send with hop send; people read here.
+        // Apps in the sidebar (lib/pinned-apps.js): pin a server shown with
+        // hop port, or take it off. { name, label } / { name }.
+        if ((parsedUrl.pathname === '/api/apps/pin' || parsedUrl.pathname === '/api/apps/unpin') && req.method === 'POST') {
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
+            req.on('end', () => {
+                let input;
+                try { input = JSON.parse(body || '{}'); } catch (e) { input = null; }
+                const r = input && typeof input === 'object'
+                    ? setPinnedApp(input.name, parsedUrl.pathname.endsWith('/unpin') ? null : (typeof input.label === 'string' ? input.label : ''))
+                    : { error: 'Invalid request body' };
+                res.writeHead(r.error ? 400 : 200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(r));
+            });
+            return;
+        }
         if (parsedUrl.pathname === '/api/messages' && req.method === 'GET') {
             // What sessions say to each other is for their person, not for
             // another agent to read across sessions it may not enter.
@@ -21944,7 +21982,7 @@ async function attachToAllSessions(existingTunnel) {
 const KNOWN_COMMANDS = [
     'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
-    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'notify', 'whoami', 'new',
+    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'notify', 'whoami', 'new',
     'mail', 'registration', 'canonical', 'desktop'
 ];
 
@@ -22117,6 +22155,8 @@ const HELP_SECTIONS = [
         `                          Views auto-evict oldest past the budget (HOP_VIEWS_BUDGET_MB, default 2048)`,
         `hop whoami [--json]      Which session this shell is inside — the name hop view targets`,
         `hop port <port> [name]    Expose a local web server (live proxy, WebSocket-safe); --standalone to detach`,
+        `hop pin <name|port> [label]  Give a server shown with hop port its own place in the sidebar`,
+        `hop unpin <name|port>     Take it off the sidebar (it stays in its session's Views)`,
     ] },
     { title: 'Maintenance', lines: [
         `hop health [--restart]    Check tunnel health (--restart forces a tunnel restart)`,
@@ -24203,6 +24243,25 @@ async function main() {
         // Same one-bell convention as `hop view` — the human is usually
         // waiting on this, and the link scrolls away unannounced otherwise.
         process.stdout.write('\x07');
+        process.exit(0);
+    }
+
+    // `hop pin <name|port> [label]` / `hop unpin <name|port>`: a server shown
+    // with hop port gets a place of its own in the sidebar (lib/pinned-apps.js).
+    if (process.argv[2] === 'pin' || process.argv[2] === 'unpin') {
+        const unpin = process.argv[2] === 'unpin';
+        const positional = process.argv.slice(3).filter((a) => !a.startsWith('-'));
+        if (!positional[0]) {
+            log(unpin ? 'Usage: hop unpin <name|port>' : 'Usage: hop pin <name|port> [label]   (a server shown with hop port, into the sidebar)', YELLOW);
+            process.exit(1);
+        }
+        const state = isServerRunning();
+        if (!state) { printNotRunningError(); process.exit(1); }
+        let res;
+        try { res = await callLocalApi(state, unpin ? '/api/apps/unpin' : '/api/apps/pin', 'POST', { name: positional[0], label: positional.slice(1).join(' ') }); }
+        catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
+        if (!res || res.status !== 200 || !res.data?.ok) { log(res?.data?.error || 'Failed.', RED); process.exit(1); }
+        console.log(unpin ? `${res.data.shown} is off the sidebar (it is still in Views).` : `${res.data.shown} is in the sidebar as "${res.data.app.label}".`);
         process.exit(0);
     }
 

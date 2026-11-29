@@ -60,6 +60,7 @@ import { PulsePage } from "./components/PulsePage";
 import { UpdatePop, useUpdateInfo, type UpdateInfo } from "./components/UpdateNotice";
 import { SettingsPage } from "./components/SettingsPage";
 import { UsagePanel } from "./components/UsagePanel";
+import { AppPage, type PinnedApp } from "./components/AppPage";
 import { UsageMark } from "./components/UsageMark";
 import { useUsage } from "./components/useUsage";
 import { usageMarks } from "./utils/usage";
@@ -304,7 +305,9 @@ const UI_KEY = "hop_ui_v1";
 // the whole of it (session null) or one session's share.
 type SideFeed = { kind: "briefing" | "pulse" | "calendar" | "answers"; session: string | null };
 type SavedUi = {
-  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | null;
+  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | null;
+  /** The app open when the place is "app" (its port session's name). */
+  app?: string | null;
   views?: { session?: string; dock?: boolean; item?: string; page?: boolean; side?: boolean } | null;
   sideTab?: "calendar" | "briefing" | "pulse" | "answers" | null; calendar?: string | null;
   sideFeed?: SideFeed | null;
@@ -657,7 +660,16 @@ const App = () => {
   // The sidebar's own places beyond Sessions and Views: the briefing (with
   // the session it is narrowed to) and mybot's pulse; and the update panel.
   const [closedSessions, setClosedSessions] = useState<ClosedSession[]>([]);
-  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers">(() => savedUi().place ?? null);
+  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app">(() => {
+    const u = savedUi();
+    return u.place === "app" && !u.app ? null : (u.place ?? null);
+  });
+  // Apps in the sidebar: servers shown with hop port that were pinned (hop
+  // pin). The one open (place "app"), and those opened so far — their frames
+  // stay loaded, so coming back is where you left it.
+  const [apps, setApps] = useState<PinnedApp[] | null>(null);
+  const [appOpen, setAppOpen] = useState<string | null>(() => savedUi().app ?? null);
+  const [appsLoaded, setAppsLoaded] = useState<string[]>(() => (savedUi().place === "app" && savedUi().app ? [savedUi().app as string] : []));
   // Answers: one session's (from its header's pill), or every session's.
   const [answersScope, setAnswersScope] = useState<string | null>(null);
   // Messages between sessions: the newest one's time (from the session
@@ -1042,9 +1054,9 @@ const App = () => {
   // wall's filter, focus and scroll already are.
   useEffect(() => {
     try {
-      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, views: viewsOpen, sideTab, calendar: checkbacksOpen, sideFeed }));
+      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, app: place === "app" ? appOpen : null, views: viewsOpen, sideTab, calendar: checkbacksOpen, sideFeed }));
     } catch { /* private window */ }
-  }, [place, viewsOpen, sideTab, checkbacksOpen, sideFeed]);
+  }, [place, appOpen, viewsOpen, sideTab, checkbacksOpen, sideFeed]);
   const schedTab = sideTab === "calendar";
   const setSchedTab = (on: boolean) => setSideTab(on ? "calendar" : null);
   // The session header's height: a tab's page sits under it.
@@ -3938,6 +3950,10 @@ const App = () => {
       const res = await fetch("/api/sessions");
       const data = await res.json();
       if (Number.isFinite(data.messagesAt)) setMessagesAt(data.messagesAt);
+      if (Array.isArray(data.apps)) {
+        const next = data.apps as PinnedApp[];
+        setApps((cur) => (cur && JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
+      }
       const sessionMap = new Map<string, SessionInfo>();
 
       // Process sessions from the API
@@ -5010,7 +5026,7 @@ const App = () => {
   const openPicked = (next: SessionInfo) => {
     // From a place or Views, a session in the sidebar is that session on
     // the same kind of tab.
-    if (place === "settings" || place === "messages" || (place === "answers" && !placePage)) setPlace(null);
+    if (place === "settings" || place === "messages" || place === "app" || (place === "answers" && !placePage)) setPlace(null);
     else if (placePage && place) { openSessionTab(next.internalName || next.name, place); return; }
     if (viewsPage) { openSessionTab(next.internalName || next.name, "views"); return; }
     // Side by side, the column follows: switch, and show the new
@@ -5081,7 +5097,7 @@ const App = () => {
     sideUpRef.current = sideNow;
     if (toPageRef.current) { toPageRef.current = false; return; }
     if (!railDocked || !(wasUp || sideNow)) return;
-    const feedPlace = place === "settings" || place === "messages" ? null : place;
+    const feedPlace = place === "settings" || place === "messages" || place === "app" ? null : place;
     const kind = feedPlace ?? sideTab;
     if (kind) {
       setSideFeed({ kind, session: feedPlace ? null : (currentKey ?? null) });
@@ -5211,6 +5227,31 @@ const App = () => {
     setPlace(null);
     if (session && !switcherOpen) focusTerminalSoon();
   };
+  // An app in the sidebar (hop pin): a place like Messages, its frame kept
+  // loaded once opened.
+  const openApp = (name: string) => {
+    setDrawerOpen(false);
+    setSessionMenu(null);
+    if (viewsPage) setViewsOpen(null);
+    setAppsLoaded((list) => (list.includes(name) ? list : [...list, name]));
+    setAppOpen(name);
+    setPlace("app");
+  };
+  const closeApp = () => {
+    setPlace(null);
+    if (session && !switcherOpen) focusTerminalSoon();
+  };
+  const unpinApp = (name: string) => {
+    closeApp();
+    setAppsLoaded((list) => list.filter((n) => n !== name));
+    setApps((cur) => (cur ? cur.filter((a) => a.name !== name) : cur));
+    void fetch("/api/apps/unpin", { method: "POST", headers: { "Content-Type": "application/json", "x-hop-actor": "user" }, body: JSON.stringify({ name }) })
+      .then(() => fetchSessions({ showLoading: false })).catch(() => { /* the next list says what is pinned */ });
+  };
+  // The open app was taken off the sidebar (here or elsewhere): out of its page.
+  useEffect(() => {
+    if (place === "app" && apps && !apps.some((a) => a.name === appOpen)) setPlace(null);
+  }, [place, apps, appOpen]);
   // Answers: what each session said back to your questions, kept until read.
   const openAnswers = (scope: string | null = null) => {
     setDrawerOpen(false);
@@ -5451,6 +5492,11 @@ const App = () => {
     // What the agents say to each other (hop send): read here, sent there.
     { key: "messages", label: "Messages", icon: <RailIcon name="messages" />, active: place === "messages",
       fresh: messagesAt > messagesSeen, onClick: () => (place === "messages" ? closeMessages() : openMessages()) },
+    // Apps the person pinned (hop pin): each a place of its own.
+    ...(apps || []).map((a) => ({
+      key: `app:${a.name}`, label: a.label, icon: <RailIcon name="app" />, active: place === "app" && appOpen === a.name,
+      onClick: () => (place === "app" && appOpen === a.name ? closeApp() : openApp(a.name))
+    })),
     { key: "codex", label: "Codex app", icon: <RailIcon name="codex" />, onClick: () => setCodexAppOpen(true) },
     ...(desktopEnabled ? [{ key: "desktop", label: "Desktop", icon: <RailIcon name="desktop" />, onClick: () => setDesktopOpen(true) }] : []),
     (() => {
@@ -6113,6 +6159,13 @@ const App = () => {
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>
               Settings
             </button>
+            {/* The sidebar's pinned apps (hop pin), where there is no sidebar. */}
+            {(apps || []).map((a) => (
+              <button key={a.name} type="button" className="quick-btn drawer-settings-btn" onClick={() => openApp(a.name)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13ZM4 9h16M7 6.5h.01M9.5 6.5h.01" /></svg>
+                {a.label}
+              </button>
+            ))}
             {/* No ⌘⇧U on a phone: every account's usage from here. */}
             <button
               type="button"
@@ -6718,6 +6771,16 @@ const App = () => {
           onChanged={() => { void fetchSessions({ showLoading: false }); }}
         />
       )}
+      {(apps || []).filter((a) => appsLoaded.includes(a.name)).map((a) => (
+        <AppPage
+          key={a.name}
+          app={a}
+          shown={place === "app" && appOpen === a.name}
+          placement={railDocked ? "page" : "sheet"}
+          onClose={closeApp}
+          onUnpin={() => unpinApp(a.name)}
+        />
+      ))}
       {place === "messages" && (
         <MessagesPage
           placement={railDocked ? "page" : "sheet"}

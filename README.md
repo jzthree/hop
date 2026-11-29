@@ -469,6 +469,14 @@ server through the same auth (WebSocket-safe, so dev-server hot reload
 works), attached to the current session — `--standalone` makes it a room of
 its own instead.
 
+A server you use every day — a wiki, a dashboard, a notebook — can have a
+place of its own in the sidebar: `hop pin 5173 Wiki` (by its port or its
+name; the label is yours). It opens inside hop, beside Answers and Messages,
+and stays loaded while you are elsewhere, so you come back to where you
+were. `hop unpin`, or Unpin in its header, takes it off; it stays in its
+session's Views. The app remains its own program in its own folder: hop
+keeps only the port, the label and that it is pinned.
+
 Agents do this for you when the bundled skill is installed (`hop agent-skill
 install`): the convention is to hand over a titled view rather than describe
 a result in prose.

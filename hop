@@ -9082,6 +9082,10 @@ function runShellProbe(command, cwd) {
 // as a paste — the message sat there typed and never sent (the surf
 // session, 2026-10-01).
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+// When hop last restarted each session's agent in place, and how long its
+// screen is left alone after.
+const relaunchedAt = new Map(); // internalName → ms
+const RELAUNCH_SETTLE_MS = 12_000;
 // Is the message still sitting in the composer (the `›` line) — typed, not sent?
 /**
  * Is this session's agent up and showing its own UI — the only thing a
@@ -9090,6 +9094,10 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 async function agentScreenReady(entry) {
     if (!entry || entry.live !== true) return { ok: false, reason: 'waiting: the session is not running' };
+    // Just restarted in place: the screen still shows the agent that ended,
+    // and what is typed now goes to the one starting up — or into a question
+    // it opens with (a message typed 3 s after a restart was lost that way).
+    if (Date.now() - (relaunchedAt.get(entry.internalName) || 0) < RELAUNCH_SETTLE_MS) return { ok: false, reason: 'waiting: the agent was just restarted' };
     const verdict = await roomIsRedoable(entry);
     // roomIsRedoable says "not redoable, and here is whether the agent is
     // idle" exactly when an agent's UI owns the screen.
@@ -9706,6 +9714,8 @@ async function attemptQueuedNow(cb) {
         if (!checkbacks.mayDeliver(cb, { phase })) return;
         const ready = await agentScreenReady(entry);
         if (!ready.ok) { if (cb.lastError !== ready.reason) { cb.lastError = ready.reason; saveCheckbacks(); } return; }
+        const held = heldAtLimit(cb, entry, Date.now());
+        if (held) { if (cb.lastError !== held) { cb.lastError = held; saveCheckbacks(); } return; }
         const r = await deliverIntoAgent(cb, entry, phase);
         if (applyDelivery(cb, r, Date.now(), entry.displayName || cb.session)) saveCheckbacks();
     } catch (e) { /* the sweep tries again */ }
@@ -10971,6 +10981,7 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 : `\r\n\x1b[2m──── hop is restarting ${agentTitle} here — the same conversation carries on ────\x1b[0m\r\n`;
             const r = await relaunchExternalRoomInPlace(p.internalName, { command: p.command || undefined, cwd: p.cwd, shell: p.shell, env: p.env, banner });
             if (r.ok) {
+                relaunchedAt.set(p.internalName, Date.now());
                 log(`  ${p.displayName}: relaunched in its own terminal`, DIM);
             } else {
                 // Not in place (a host that predates it, or the old program

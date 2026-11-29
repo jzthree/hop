@@ -182,6 +182,20 @@ test("a message for a conversation stopped at a usage limit waits; hop's continu
   assert.equal(heldAtLimit({ session: 'shell' }, { agent: null }, now), null);
 });
 
+test('nothing is typed into an agent hop restarted a moment ago', async () => {
+  // Its screen still shows the agent that ended; a message typed 3 s after a
+  // restart went to the one starting up and was lost (2026-11-29).
+  const relaunchedAt = new Map([['fresh', Date.now() - 3000], ['settled', Date.now() - 60_000]]);
+  const ready = run(`${constSource('RELAUNCH_SETTLE_MS')} ${fnSource('agentScreenReady')}; agentScreenReady`, {
+    relaunchedAt, roomIsRedoable: async () => ({ ok: false, agentIdle: true }), isShellProcName: () => false
+  });
+  const fresh = await ready({ internalName: 'fresh', live: true });
+  assert.equal(fresh.ok, false);
+  assert.equal(fresh.reason, 'waiting: the agent was just restarted');
+  assert.equal((await ready({ internalName: 'settled', live: true })).ok, true);
+  assert.equal((await ready({ internalName: 'never', live: true })).ok, true);
+});
+
 test('whether it is still stopped: read from Claude and Codex conversations; Antigravity by a turn begun since', () => {
   const stops = { c_stopped: { at: 1, text: 'limit' }, x_stopped: { at: 1, text: 'limit' } };
   const kinds = { c_stopped: 'claude', c_going: 'claude', x_stopped: 'codex', x_going: 'codex', g: 'antigravity', g_typed: 'antigravity' };

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeCheckback } = require('../lib/checkbacks');
-const { envelope, typedText, stripEnvelope, presence, pairTraffic, mayAnswer, shellName, fromItsPerson, PAIR_MAX } = require('../lib/messages');
+const { envelope, typedText, stripEnvelope, presence, pairTraffic, mayAnswer, shellName, fromItsPerson, ownMessagesIn, PAIR_MAX } = require('../lib/messages');
 const answers = require('../lib/answers');
 
 const NOW = Date.parse('2026-11-10T18:00:00.000Z');
@@ -102,4 +102,24 @@ test('whoever wrote to you may be answered, for a day', () => {
   assert.equal(mayAnswer(items, 'a', 'b', NOW), false, 'a did not hear from b');
   assert.equal(mayAnswer(items, 'c', 'a', NOW), false);
   assert.equal(mayAnswer(items, 'b', 'a', NOW + 25 * 60 * M), false, 'not forever');
+});
+
+test("a box holding only hop's own messages, one or several run together, is told from a draft", () => {
+  const a = normalizeCheckback({ session: 's_b', message: 'Wave 4 is done: see results/wave4.md', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW);
+  const b = normalizeCheckback({ session: 's_b', message: 'The second handoff, with a longer note.', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW + M);
+  const c = normalizeCheckback({ session: 's_b', message: 'never typed', idle: true, queued: true, from: 'you' }, NOW);
+  const all = [a, b, c];
+  // As an app shows it: wrapped, a blank row first, nothing between the two.
+  const box = `\n${typedText(b).replace(/ /g, '\n  ')}${typedText(a)}`;
+  assert.deepEqual(ownMessagesIn(box, all).map((x) => x.id), [b.id, a.id], 'in the order they sit in the box');
+  assert.deepEqual(ownMessagesIn(typedText(a), all).map((x) => x.id), [a.id]);
+  // Anything else in it makes it someone's: typing after, before, or a draft alone.
+  assert.equal(ownMessagesIn(`${typedText(a)} and my own words`, all), null);
+  assert.equal(ownMessagesIn(`note to self ${typedText(a)}`, all), null);
+  assert.equal(ownMessagesIn('a draft', all), null);
+  assert.equal(ownMessagesIn('', all), null);
+  assert.equal(ownMessagesIn(typedText(a), []), null);
+  // A few characters are not a message of hop's.
+  const tiny = normalizeCheckback({ session: 's_b', message: 'ok', idle: true, queued: true, from: 'you' }, NOW);
+  assert.equal(ownMessagesIn('ok', [tiny]), null);
 });

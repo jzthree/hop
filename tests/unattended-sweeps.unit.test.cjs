@@ -177,3 +177,26 @@ test('a forced check-back keeps its own way into a working session', async () =>
   assert.deepEqual(t.delivered, ['cb_force:free']);
   assert.deepEqual(t.asked, []);
 });
+
+// ---- hop's own text left in a box ---------------------------------------------
+test("what may be hop's own unsent text: a message still waiting, or one with its sender line counted as sent in the last day", () => {
+  const messages = require('../lib/messages');
+  const now = Date.now();
+  const from = { fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' };
+  const waiting = { ...checkbacks.normalizeCheckback({ session: 's_b', message: 'first handoff, still waiting', idle: true, queued: true, ...from }, now - 3 * 3600_000), id: 'cb_wait' };
+  const sent = { ...checkbacks.normalizeCheckback({ session: 's_b', message: 'second handoff, counted as sent', idle: true, queued: true, ...from }, now - 3 * 3600_000), id: 'cb_sent', status: 'delivered', deliveredAt: now - 2 * 3600_000 };
+  const old = { ...sent, id: 'cb_old', message: 'a handoff from two days ago', deliveredAt: now - 48 * 3600_000 };
+  const theirs = { ...checkbacks.normalizeCheckback({ session: 's_b', message: 'continue with the plan', idle: true, queued: true, from: 'you' }, now - 3600_000), id: 'cb_theirs', status: 'delivered', deliveredAt: now - 1800_000 };
+  const other = { ...waiting, id: 'cb_other', session: 's_c', message: 'for another session entirely' };
+  const store = { items: [waiting, sent, old, theirs, other] };
+  const strandedOwnBox = vm.runInNewContext(`${fnSource('strandedOwnBox')}; strandedOwnBox`, { Date, Number, messages, loadCheckbacks: () => store });
+  const box = (text) => ({ found: true, text, collapsed: false });
+  const both = strandedOwnBox({ session: 's_b' }, box(messages.typedText(waiting) + messages.typedText(sent)));
+  assert.deepEqual(both.parts.map((c) => c.id), ['cb_wait', 'cb_sent']);
+  // The person's own words, sent already and in the box again, are a draft of theirs.
+  assert.equal(strandedOwnBox({ session: 's_b' }, box(messages.typedText(theirs))), null);
+  assert.equal(strandedOwnBox({ session: 's_b' }, box(messages.typedText(old))), null, 'long ago: not taken for hop\'s');
+  assert.equal(strandedOwnBox({ session: 's_b' }, box(messages.typedText(other))), null, "another session's message");
+  assert.equal(strandedOwnBox({ session: 's_b' }, { found: true, text: '[Pasted text #1 +40 lines]', collapsed: true }), null, 'a pasted block cannot be read');
+  assert.equal(strandedOwnBox({ session: 's_b' }, { found: false, text: '', collapsed: false }), null);
+});

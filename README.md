@@ -340,7 +340,9 @@ who it is from, Send now, Edit, Cancel. A briefing reply, another agent's
 `hopa send`, and your own **⌘⌥⏎** (Ctrl+Alt+⏎ off a Mac: Codex's Tab, for
 Claude too) all go this way. hop never types into a box that has your
 half-typed text in it, and if a message will not submit, hop takes it back
-out of the box rather than leave it there unsent.
+out of the box rather than leave it there unsent. Should its own messages be
+left there all the same (an agent restarting as hop typed), hop knows them
+for its own on its next visit and sends what is there.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that

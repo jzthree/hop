@@ -218,3 +218,31 @@ test("a list the agent asks its person to choose from is a question on screen, n
   assert.equal(d.state.menu, undefined);
   assert.equal(d.full.text, '1. rerun the eval\n2. then plot the loss');
 });
+
+test("a tall draft in Codex's box, which has no rules round it, is found from the cursor up — blank first row and all", async (t) => {
+  // Two of hop's own messages sat unsent in such a box, 23 rows of it: the
+  // scan up from the bottom stops short of its `›`, the box read as not on
+  // screen, and every message for the session waited behind them.
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const body = Array.from({ length: 22 }, (_, i) => `  row ${i} of a message hop typed and never sent, wrapped by the app at the box width`);
+  const rows = ['› an older prompt, echoed in the transcript', '', '• Ran ls results', '  └ a.csv', '', '• Working (20m 04s • esc to interrupt)', '',
+    '›', ...body, '', '  GPT-6 high · ~/project', '  tab to queue message'];
+  const last = 8 + body.length; // 1-based row of the draft's last line
+  const screen = rows.join('\r\n') + `\x1b[${last};${body[body.length - 1].length + 1}H`;
+  const r = await composer.readComposerFromSerialized(screen, 120, 50);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.isEmpty, false, 'a blank first row is not an empty box');
+  assert.match(r.state.text, /^row 0 of a message/);
+  assert.equal(r.full.rows, 23);
+  assert.match(r.full.text, /row 21 of a message hop typed and never sent, wrapped by the app at the box width$/);
+  // The cursor under transcript text, no `›` heading those rows: no box.
+  const none = ['› an older prompt, echoed in the transcript', '• Ran ls results', ...body, ''].join('\r\n') + '\x1b[20;5H';
+  const n = await composer.readComposerFromSerialized(none, 120, 50);
+  assert.equal(n.state.found, false);
+  // An ordinary one-line box, and an empty one, read as before.
+  const short = ['• Done.', '', '› fix the axis labels', '', '  GPT-6 high · ~/project'].join('\r\n') + '\x1b[3;22H';
+  const sh = await composer.readComposerFromSerialized(short, 120, 12, { cursorGhost: false });
+  assert.equal(sh.state.text, 'fix the axis labels');
+  assert.equal(sh.state.strategy, 'cursor-prompt');
+});

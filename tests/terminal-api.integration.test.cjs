@@ -2320,6 +2320,27 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   assert.equal((await got()).filter((l) => l === 'stranded copy').length, 1, 'sent once, not typed twice');
   assert.equal(await box(), '');
 
+  // 6b. Two of hop's own messages run together in the box, typed and never
+  //     sent (as after a restart, the Enter lost): not a draft to wait behind
+  //     or set aside — what is there is sent, once, and both are done.
+  await fs.writeFile(path.join(dir, 'BUSY'), '1');
+  await stamp('prompt', Date.now());
+  await delay(600);
+  assert.equal((await send('stranded one, never sent')).data.status, 'queued');
+  assert.equal((await send('stranded two, never sent')).data.status, 'queued');
+  await typeIn('stranded one, never sentstranded two, never sent');
+  await until(async () => (await box()) === 'stranded one, never sentstranded two, never sent', 5000, 'the stranded pair in the box');
+  await fs.rm(path.join(dir, 'BUSY'));
+  await stamp('turn', Date.now() + 1000);
+  await until(async () => (await got()).includes('stranded one, never sentstranded two, never sent'), 30000, 'the stranded pair to be sent as it sat');
+  await until(async () => (await queued()).length === 0, 10000, 'both to be done with');
+  await delay(4000);
+  const strandedLines = (await got()).filter((l) => l.includes('never sent'));
+  let strandedLog = '';
+  try { strandedLog = (await fs.readFile(path.join(hopHome, 'logs', 'hop-daemon.log'), 'utf8')).split('\n').filter((l) => /never sent|sat typed|sat unsent/.test(l)).slice(-12).join('\n'); } catch { /* no log */ }
+  assert.equal(strandedLines.length, 1, `sent once: neither was typed again — got ${JSON.stringify(strandedLines)}\n${strandedLog}`);
+  assert.equal(await box(), '');
+
   // 7. Tab (the page's, in a Claude or Antigravity session it sees working):
   //    mid-turn it queues; if the turn ended before hop got the key, what was
   //    typed goes now; an empty box gets a plain Tab.

@@ -32,6 +32,27 @@ let overview: [String: Any] = ["agents": [
     ]
 ]]
 
+// A login once: the folders signed in to it are one pie, with the latest of their readings.
+func week(_ percent: Double) -> [String: Any] { ["meters": [["id": "w", "label": "Week", "percent": percent, "resetsAt": ms + 40 * H]]] }
+let shared: [String: Any] = ["agents": [
+    "codex": [
+        ["isDefault": true, "label": "default", "plan": "pro", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": ms - 9 * 60_000, "usage": week(20)],
+        ["isDefault": false, "label": "b", "plan": "pro", "login": ["loggedIn": true, "email": "other@x.org"], "usageAt": fresh, "usage": week(100)],
+        ["isDefault": false, "label": "me", "plan": "pro", "login": ["loggedIn": true, "email": "Me@X.org"], "usageAt": fresh, "usage": week(26)],
+        // Not known to be the same: no login read, signed out, the login on another plan.
+        ["isDefault": false, "label": "unread", "login": NSNull(), "usageAt": fresh, "usage": week(1)],
+        ["isDefault": false, "label": "out", "login": ["loggedIn": false, "email": "me@x.org"], "usageAt": NSNull(), "usage": NSNull()],
+        ["isDefault": false, "label": "team", "plan": "team", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": fresh, "usage": week(3)]
+    ],
+    // The same login under another agent is that agent's own account.
+    "claude": [["isDefault": true, "label": "default", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": fresh, "usage": week(50)]]
+]]
+let once = UsageMark.from(overview: shared, now: now)
+check(once.map(\.name) == ["me@x.org", "other@x.org", "unread", "out", "me@x.org", "me@x.org"], "a login once, named by the login: \(once.map(\.name))")
+check(once[0].pies[0].percent == 26 && once[0].state == .ok, "the latest of its folders' readings")
+check(once[4].pies[0].percent == 3 && once[5].agent == "claude", "another plan, and another agent, are their own")
+check(once[0].line == "Codex me@x.org: Week 26%", "the hover line names the login: \(once[0].line)")
+
 let marks = UsageMark.from(overview: overview, now: now)
 check(marks.map(\.agent) == ["codex", "codex", "claude", "claude", "claude", "antigravity"], "provider order")
 check(marks[0].pies.count == 1 && marks[0].pies[0].percent == 92, "codex: its fullest window")

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { accountLine, actionText, meterNote, paidLine, resetsLine, waitingLine, type AccountsOverview, type AgentKind } from "../utils/accounts";
-import { accountMark, AGENT_ORDER, costLine, costText, folderName, meterColumns, shortLabel, shortReset, tokens, usageMarks, type TokenReport } from "../utils/usage";
+import { actionText, meterNote, paidLine, resetsLine, waitingLine, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { accountGroups, accountMark, accountOf, accountPlan, AGENT_ORDER, costLine, costText, folderLabel, meterColumns, shortLabel, shortReset, tokenAccounts, tokens, usageMarks, type TokenReport } from "../utils/usage";
 import { AccountPie, UsageMark } from "./UsageMark";
 
 // Usage, over whatever you are working on (⌘⇧U, or the pies in the sidebar
@@ -62,6 +62,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
   const checked = data ? Math.max(0, ...Object.values(data.agents).flat().map((a) => a.usageAt || 0)) : 0;
   const waiting = data ? waitingLine(data.waiting, now) : "";
   const period = report?.periods.find((p) => p.days === days) || null;
+  const spenders = useMemo(() => (period ? tokenAccounts(period.accounts, data) : []), [period, data]);
 
   return (
     <>
@@ -93,25 +94,36 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                   if (!list.length) return null;
                   const cols = meterColumns(list);
                   return (
-                    <section key={agent} className={`use-tbl use-${agent}`}
-                             style={{ gridTemplateColumns: `minmax(150px, 1.5fr) repeat(${Math.max(1, cols.length)}, minmax(72px, 1fr))` }}>
+                    <section key={agent} className={`use-tbl use-${agent}`} style={{ "--use-n": Math.max(1, cols.length) } as CSSProperties}>
                       <div className="use-th use-th-name">{TITLE[agent]}</div>
                       {cols.length ? cols.map((c) => <div key={c} className="use-th" title={c}>{shortLabel(c)}</div>) : <div className="use-th" />}
-                      {list.map((a) => {
+                      {accountGroups(list).map((g) => {
+                        // One row per login: the folders signed in to it share its limits.
+                        const a = g.account;
                         const mark = accountMark(a, now);
                         const out = mark.state === "out";
                         const resets = typeof a.usage?.resets === "number" ? a.usage.resets : 0;
                         const paid = paidLine(a.usage, now);
-                        const who = [accountLine(a), resetsLine(a.usage, now), paid, mark.state === "stale" && a.usageAt ? `last read ${relativeTime(a.usageAt, now)}` : ""].filter(Boolean).join("\n");
+                        const plan = out ? "" : accountPlan(a);
+                        const labels = g.folders.map(folderLabel).join(", ");
+                        // hop's own names for it (the rotation's lines below use them), unless that is all there is to show.
+                        const under = [labels !== g.name ? labels : "", plan].filter(Boolean).join(" · ");
+                        const who = [[g.name, plan].filter(Boolean).join(" · "), resetsLine(a.usage, now), paid,
+                          mark.state === "stale" && a.usageAt ? `last read ${relativeTime(a.usageAt, now)}` : "", ...g.folders.map((f) => f.dir)].filter(Boolean).join("\n");
                         return (
-                          <div key={a.dir} className={"use-tr" + (out ? " out" : "")}>
-                            <div className="use-td use-td-name" title={`${who}\n${a.dir}`}>
+                          <div key={g.folders[0].dir} className={"use-tr" + (out ? " out" : "")}>
+                            <div className="use-td use-td-name" title={who}>
                               <AccountPie mark={mark} size={18} />
-                              <span className="use-acct-name">{mark.name}</span>
-                              {a.sessions > 0 && <span className="use-chip" title="Sessions running on it">{a.sessions}</span>}
-                              {resets > 0 && <span className="use-chip resets" title={resetsLine(a.usage, now)}>↺{resets}</span>}
-                              {paid && <span className="use-chip paid" title={paid}>$</span>}
-                              {mark.state === "stale" && <span className="use-chip stale" title="The last reading: the new one has not come back">old</span>}
+                              <span className="use-acct-id">
+                                <span className="use-acct-name">{g.name}</span>
+                                <span className="use-acct-sub">
+                                  {under && <span className="use-acct-who">{under}</span>}
+                                  {g.sessions > 0 && <span className="use-chip" title={g.folders.length > 1 ? "Sessions running on it, in any of its folders" : "Sessions running on it"}>{g.sessions}</span>}
+                                  {resets > 0 && <span className="use-chip resets" title={resetsLine(a.usage, now)}>↺{resets}</span>}
+                                  {paid && <span className="use-chip paid" title={paid}>$</span>}
+                                  {mark.state === "stale" && <span className="use-chip stale" title="The last reading: the new one has not come back">old</span>}
+                                </span>
+                              </span>
                             </div>
                             {out ? (
                               <div className="use-td use-td-wide" style={{ gridColumn: `span ${Math.max(1, cols.length)}` }}>
@@ -190,15 +202,18 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                     </div>
                   ))}
                 </div>
-                {period.accounts.length > 1 && (
+                {spenders.length > 1 && (
                   <div className="use-table">
                     <div className="use-table-head"><span>Account</span><span>Tokens</span><span>At API prices</span><span>Sessions</span></div>
-                    {period.accounts.slice().sort((a, b) => (b.input + b.output) - (a.input + a.output)).map((a) => (
-                      <div key={a.provider + a.dir} className="use-table-row">
-                        <span><i className={`use-dot use-${a.provider}`} />{folderName(a.dir, data)} <span className="use-note">{TITLE[a.provider]}</span></span>
-                        <span>{tokens(a.input + a.output)}</span><span>{costText(a)}</span><span>{a.sessions}</span>
-                      </div>
-                    ))}
+                    {spenders.map((a) => {
+                      const labels = a.folders.join(", ");
+                      return (
+                        <div key={a.key} className="use-table-row">
+                          <span><i className={`use-dot use-${a.provider}`} />{a.name} <span className="use-note">{TITLE[a.provider]}{labels !== a.name ? ` · ${labels}` : ""}</span></span>
+                          <span>{tokens(a.input + a.output)}</span><span>{costText(a)}</span><span>{a.sessions}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="use-table use-sessions">
@@ -210,7 +225,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                       const open = s.hopSession && onOpenSession ? () => onOpenSession(s.hopSession!.internalName) : undefined;
                       return (
                         <div key={s.provider + s.id + s.dir} className={"use-table-row" + (open ? " link" : "") + (s.hopSession ? "" : " outside")} onClick={open}
-                             title={[s.cwd, s.models.join(", "), `${TITLE[s.provider]} · ${folderName(s.dir, data)}`].filter(Boolean).join(" · ")}>
+                             title={[s.cwd, s.models.join(", "), `${TITLE[s.provider]} · ${accountOf(s.dir, data)}`].filter(Boolean).join(" · ")}>
                           <span><i className={`use-dot use-${s.provider}`} />{name}</span>
                           <span>{tokens(s.input + s.output)}</span><span>{costText(s)}</span><span>{relativeTime(s.lastActive, now)}</span>
                         </div>

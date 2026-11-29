@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Account } from "./accounts";
-import { accountMark, costLine, costText, dollars, folderName, markGrid, tokens, usageMarks, wedgePath } from "./usage";
+import { accountGroups, accountMark, accountName, accountOf, costLine, costText, dollars, folderName, markGrid, tokenAccounts, tokens, usageMarks, wedgePath } from "./usage";
 
 const NOW = Date.parse("2026-11-28T17:00:00Z");
 const H = 3600_000;
@@ -23,11 +23,11 @@ describe("account marks", () => {
     ]);
     expect(m.full).toBe(true);
     expect(m.state).toBe("ok");
-    expect(m.title).toBe("claude2 · Team · 5-hour 27% · Week 25% · Fable week 100%");
+    expect(m.title).toBe("a@b.org · Team · 5-hour 27% · Week 25% · Fable week 100%");
   });
 
   it("a window that has reset is empty; one not started counts nothing", () => {
-    const m = accountMark(acct({ agent: "codex", isDefault: true, usage: { available: true, meters: [
+    const m = accountMark(acct({ agent: "codex", isDefault: true, login: null, usage: { available: true, meters: [
       { id: "codex:10080", label: "Week", window: "week", percent: 100, resetsAt: NOW - 1000 },
       { id: "s", label: "5-hour", window: "5h", percent: 40, resetsAt: null, idle: true }
     ] } }), NOW);
@@ -57,7 +57,7 @@ describe("account marks", () => {
     const data = {
       autoSwitch: true, waiting: [], actions: [],
       agents: {
-        claude: [acct({ dir: "c1" }), acct({ dir: "c2" })],
+        claude: [acct({ dir: "c1" }), acct({ dir: "c2", login: { loggedIn: true, email: "c@b.org" } })],
         codex: [acct({ agent: "codex", dir: "x1" })],
         antigravity: [acct({ agent: "antigravity", dir: "g1" })]
       }
@@ -65,6 +65,81 @@ describe("account marks", () => {
     expect(usageMarks(data, NOW).map((m) => m.dir)).toEqual(["x1", "c1", "c2", "g1"]);
     expect(usageMarks(data, NOW, 2).map((m) => m.dir)).toEqual(["x1", "c1"]);
     expect(usageMarks(null, NOW)).toEqual([]);
+  });
+});
+
+describe("an account is a login, whatever folders are signed in to it", () => {
+  const week = (percent: number) => ({ available: true, meters: [{ id: "week", label: "Week", window: "week", percent, resetsAt: NOW + H }] });
+  const who = (email: string | null) => ({ loggedIn: true, email });
+  const codex = (over: Partial<Account>) => acct({ agent: "codex", plan: "pro", ...over });
+
+  it("is named by its login; by its folder while that is unknown or it is signed out", () => {
+    expect(accountName(acct({}))).toBe("a@b.org");
+    expect(accountName(acct({ login: null }))).toBe("claude2");
+    expect(accountName(acct({ login: who(null), isDefault: true }))).toBe("default");
+    expect(accountName(acct({ login: { loggedIn: false, email: "a@b.org" } }))).toBe("claude2");
+  });
+
+  it("two folders on one login are one row: the latest reading, the sessions of both", () => {
+    const list = [
+      codex({ dir: "/u/.codex", label: "default", isDefault: true, login: who("me@x.org"), usage: week(20), usageAt: NOW - 9 * 60_000, sessions: 8 }),
+      codex({ dir: "/u/.codex_b", label: "b", login: who("other@x.org"), usage: week(100), sessions: 2 }),
+      codex({ dir: "/u/.codex_me", label: "me", login: who("Me@X.org"), usage: week(26), usageAt: NOW - 60_000, sessions: 1 })
+    ];
+    const groups = accountGroups(list);
+    expect(groups.map((g) => g.name)).toEqual(["me@x.org", "other@x.org"]);
+    expect(groups[0].folders.map((f) => f.label)).toEqual(["default", "me"]);
+    expect(groups[0].account.dir).toBe("/u/.codex_me"); // the newer of the two readings
+    expect(groups[0].sessions).toBe(9);
+    // The folder with a reading stands for the one whose reading has not come back.
+    expect(accountGroups([codex({ dir: "p", login: who("me@x.org"), usage: null, usageAt: null }), codex({ dir: "q", login: who("me@x.org"), usage: week(5) })])[0].account.dir).toBe("q");
+  });
+
+  it("keeps apart what is not known to be the same", () => {
+    const names = (list: Account[]) => accountGroups(list).map((g) => g.folders.length);
+    // No login known: each folder is its own account.
+    expect(names([codex({ dir: "p", login: null }), codex({ dir: "q", login: null })])).toEqual([1, 1]);
+    expect(names([codex({ dir: "p", login: who(null) }), codex({ dir: "q", login: who(null) })])).toEqual([1, 1]);
+    // Signed out of one of them.
+    expect(names([codex({ dir: "p" }), codex({ dir: "q", login: { loggedIn: false, email: "a@b.org" } })])).toEqual([1, 1]);
+    // One login, two plans: a person's own plan and their team's are two sets of limits.
+    expect(names([acct({ dir: "p", plan: "max_20x" }), acct({ dir: "q", plan: "team" })])).toEqual([1, 1]);
+    // A plan not read yet is no difference.
+    expect(names([acct({ dir: "p", plan: "max_20x" }), acct({ dir: "q", plan: null })])).toEqual([2]);
+  });
+
+  it("the marks show a login once", () => {
+    const data = {
+      autoSwitch: true, waiting: [], actions: [],
+      agents: {
+        claude: [acct({ dir: "c1" }), acct({ dir: "c2" })],
+        // The same login under another agent is that agent's own account.
+        codex: [acct({ agent: "codex", dir: "x1" })],
+        antigravity: []
+      }
+    };
+    expect(usageMarks(data, NOW).map((m) => m.dir)).toEqual(["x1", "c1"]);
+  });
+
+  it("what the folders of one login spent is summed", () => {
+    const data = {
+      autoSwitch: true, waiting: [], actions: [],
+      agents: {
+        claude: [acct({ dir: "/u/.claude_a", label: "a", login: who("me@x.org") }), acct({ dir: "/u/.claude_b", label: "b", login: who("me@x.org") }), acct({ dir: "/u/.claude2" })],
+        codex: [], antigravity: []
+      }
+    };
+    const row = (dir: string, n: number, provider: "claude" | "codex" = "claude") => ({ provider, dir, sessions: n, input: 100 * n, output: 10 * n, cached: n, written: n, cost: n, unpriced: n });
+    const rows = tokenAccounts([row("/u/.claude_a", 1), row("/u/.claude2", 5), row("/u/.claude_b", 2), row("/u/.claude_gone", 9), row("/u/.codex", 3, "codex")], data);
+    expect(rows.map((r) => [r.name, r.folders.join(", "), r.sessions, r.input + r.output])).toEqual([
+      ["gone", "gone", 9, 990],
+      ["a@b.org", "claude2", 5, 550],
+      ["me@x.org", "a, b", 3, 330],
+      ["default", "default", 3, 330]
+    ]);
+    expect(rows[2]).toMatchObject({ cached: 3, written: 3, cost: 3, unpriced: 3, provider: "claude" });
+    expect(accountOf("/u/.claude_b", data)).toBe("me@x.org");
+    expect(accountOf("/u/.claude_gone", data)).toBe("gone");
   });
 });
 

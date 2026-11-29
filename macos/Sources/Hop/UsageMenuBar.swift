@@ -36,13 +36,46 @@ struct UsageMark {
 
     static let staleAfter: TimeInterval = 15 * 60
 
+    /// An agent's accounts, a login once: two folders signed in to the same
+    /// login are the same limits, so they are one pie — the latest of their
+    /// readings — named by the login (the web panel's rule: accountGroups in
+    /// web/src/utils/usage.ts).
+    static func oneRowPerLogin(_ list: [[String: Any]]) -> [(account: [String: Any], name: String)] {
+        func login(_ a: [String: Any]) -> String {
+            let l = a["login"] as? [String: Any]
+            guard (l?["loggedIn"] as? Bool) != false, let email = l?["email"] as? String else { return "" }
+            return email.trimmingCharacters(in: .whitespaces)
+        }
+        func plan(_ a: [String: Any]) -> String { a["plan"] as? String ?? "" }
+        func label(_ a: [String: Any]) -> String { (a["isDefault"] as? Bool) == true ? "default" : (a["label"] as? String ?? "?") }
+        func read(_ a: [String: Any]) -> Bool { !(((a["usage"] as? [String: Any])?["meters"] as? [[String: Any]]) ?? []).isEmpty }
+        func at(_ a: [String: Any]) -> Double { a["usageAt"] as? Double ?? 0 }
+        var groups: [[[String: Any]]] = []
+        for a in list {
+            let who = login(a).lowercased()
+            // The same login on another plan is another set of limits (a person's own plan, and their team's).
+            if !who.isEmpty, let i = groups.firstIndex(where: { g in
+                login(g[0]).lowercased() == who && g.allSatisfy { plan(a).isEmpty || plan($0).isEmpty || plan(a) == plan($0) }
+            }) {
+                groups[i].append(a)
+            } else {
+                groups.append([a])
+            }
+        }
+        return groups.map { g in
+            var shown: [String: Any]? = nil
+            for a in g where read(a) && (shown == nil || at(a) > at(shown!)) { shown = a }
+            let who = login(g[0])
+            return (shown ?? g[0], who.isEmpty ? label(g[0]) : who)
+        }
+    }
+
     static func from(overview: [String: Any], now: Date = Date()) -> [UsageMark] {
         guard let agents = overview["agents"] as? [String: Any] else { return [] }
         let nowMs = now.timeIntervalSince1970 * 1000
         var out: [UsageMark] = []
         for agent in ["codex", "claude", "antigravity"] {
-            for a in (agents[agent] as? [[String: Any]]) ?? [] {
-                let name = (a["isDefault"] as? Bool) == true ? "default" : (a["label"] as? String ?? "?")
+            for (a, name) in oneRowPerLogin((agents[agent] as? [[String: Any]]) ?? []) {
                 let login = a["login"] as? [String: Any]
                 let signedOut = (login?["loggedIn"] as? Bool) == false
                 let usage = a["usage"] as? [String: Any]

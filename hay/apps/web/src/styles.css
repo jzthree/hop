@@ -7993,16 +7993,31 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 /* Limits as tables: an agent per table, an account per row, a limit per
    column, so every account fits on one screen. */
 .use-grid { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-start; }
-.use-tbl { display: grid; flex: 1 1 auto; min-width: 0; border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden; }
-.use-tbl.use-codex { flex-basis: 260px; } .use-tbl.use-claude { flex-basis: 420px; } .use-tbl.use-antigravity { flex-basis: 480px; }
+.use-tbl { display: grid; flex: 1 1 auto; min-width: 0; border: 1px solid var(--card-line); border-radius: 10px; overflow: hidden;
+  /* The name column as wide as its longest login (to a point); the limits share the rest. */
+  grid-template-columns: fit-content(240px) repeat(var(--use-n, 1), minmax(72px, 1fr)); }
+.use-tbl.use-codex { flex-basis: 260px; } .use-tbl.use-claude { flex-basis: 420px; flex-grow: 2; } .use-tbl.use-antigravity { flex-basis: 480px; }
 .use-tr { display: contents; }
 .use-th { font: 700 10.5px/1.2 var(--font-sans); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted);
   padding: 7px 8px 5px; border-bottom: 1px solid var(--card-line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--use-well); }
 .use-th-name { color: var(--ink); }
 .use-td { padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--card-line) 60%, transparent); min-width: 0; display: flex; align-items: center; }
 .use-tr:last-child .use-td { border-bottom: 0; }
-.use-td-name { gap: 6px; overflow: hidden; }
-.use-td-name .use-acct-name { overflow: hidden; text-overflow: ellipsis; }
+.use-td-name { gap: 7px; overflow: hidden; }
+/* The login on one line; under it hop's name for its folder (or folders), its plan and what is on it. */
+.use-acct-id { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.use-td-name .use-acct-name { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.use-acct-sub { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.use-acct-sub:empty { display: none; }
+.use-acct-sub .use-acct-who { flex: 0 1 auto; font-size: 11px; }
+@media (max-width: 640px) {
+  /* A phone: the login across the table, its limits under it, so no column falls off the side. */
+  .use-tbl { grid-template-columns: repeat(var(--use-n, 1), minmax(0, 1fr)); }
+  .use-th-name, .use-td-name { grid-column: 1 / -1; }
+  .use-th-name, .use-td-name { border-bottom: 0; padding-bottom: 0; }
+  .use-tr:last-child .use-td-name { padding-bottom: 0; }
+  .use-td-wide { padding-left: 33px; }
+}
 .use-tr.out .use-td { opacity: 0.7; }
 .use-chip { flex: none; font: 600 10px/1 var(--font-sans); color: var(--ink-muted); background: var(--btn-bg); border-radius: 999px; padding: 3px 6px; }
 .use-chip.resets { color: var(--ok); } .use-chip.paid { color: var(--warn); } .use-chip.stale { font-weight: 500; }

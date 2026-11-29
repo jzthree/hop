@@ -35,7 +35,41 @@ const fullest = (meters: UsageMeter[], now: number): { percent: number; meter: U
     return !best || p > best.percent ? { percent: p, meter: m } : best;
   }, null);
 
-export const accountName = (a: Account) => (a.isDefault ? "default" : a.label);
+/** hop's own name for an account's folder: "default", "claude2". */
+export const folderLabel = (a: Account) => (a.isDefault ? "default" : a.label);
+const loginOf = (a: Account) => (a.login?.loggedIn !== false && a.login?.email ? a.login.email.trim() : "");
+/** Who an account is: the login it is signed in to; its folder's name while that is not known. */
+export const accountName = (a: Account) => loginOf(a) || folderLabel(a);
+/** "Max 20x", "Team": the login's plan, or the one its usage reading names where the login says only "other". */
+export const accountPlan = (a: Account) => planName(a.plan && a.plan !== "other" ? a.plan : a.usage?.plan || a.plan);
+
+/**
+ * An account as the usage view lists it. Two folders signed in to the same
+ * login are the same limits, so they are one row: the latest of their
+ * readings, every session on either.
+ */
+export type AccountGroup = {
+  /** The folder whose reading is shown. */
+  account: Account;
+  folders: Account[];
+  name: string;
+  sessions: number;
+};
+
+export function accountGroups(list: Account[]): AccountGroup[] {
+  const groups: Account[][] = [];
+  for (const a of list) {
+    const login = loginOf(a).toLowerCase();
+    // The same login on another plan is another set of limits (a person's own plan, and their team's).
+    const g = login ? groups.find((x) => loginOf(x[0]).toLowerCase() === login && x.every((b) => !a.plan || !b.plan || a.plan === b.plan)) : undefined;
+    if (g) g.push(a); else groups.push([a]);
+  }
+  return groups.map((folders) => {
+    const account = folders.filter((a) => a.usage && a.usage.meters.length)
+      .reduce<Account | null>((best, a) => (!best || (a.usageAt || 0) > (best.usageAt || 0) ? a : best), null) || folders[0];
+    return { account, folders, name: accountName(folders[0]), sessions: folders.reduce((n, a) => n + (a.sessions || 0), 0) };
+  });
+}
 
 export function accountMark(a: Account, now: number, staleMs = STALE_MS): AccountMark {
   const name = accountName(a);
@@ -53,7 +87,7 @@ export function accountMark(a: Account, now: number, staleMs = STALE_MS): Accoun
   const out = a.login?.loggedIn === false;
   const state: MarkState = out ? "out" : !a.usage || !meters.length ? "unread"
     : !a.usageAt || now - a.usageAt > staleMs ? "stale" : "ok";
-  const plan = planName(a.usage?.plan || a.plan);
+  const plan = accountPlan(a);
   const parts = out ? ["signed out"] : meters.filter((m) => live(m, now) || m.idle).map((m) => `${m.label} ${m.idle ? "not started" : `${Math.round(used(m, now))}%`}`);
   return {
     dir: a.dir, agent: a.agent, name, pies, state,
@@ -62,11 +96,11 @@ export function accountMark(a: Account, now: number, staleMs = STALE_MS): Accoun
   };
 }
 
-/** Every account's mark in provider order; `limit` caps how many (one mark holds nine). */
+/** Every account's mark in provider order, a login once; `limit` caps how many (one mark holds nine). */
 export function usageMarks(data: AccountsOverview | null, now: number, limit = Infinity): AccountMark[] {
   if (!data) return [];
   const out: AccountMark[] = [];
-  for (const agent of AGENT_ORDER) for (const a of data.agents[agent] || []) out.push(accountMark(a, now));
+  for (const agent of AGENT_ORDER) for (const g of accountGroups(data.agents[agent] || [])) out.push(accountMark(g.account, now));
   return out.slice(0, limit);
 }
 
@@ -126,16 +160,41 @@ export const dollars = (n: number): string => {
   return `$${Math.round(v).toLocaleString("en-US")}`;
 };
 
-/** The account folder's short name: "~/.claude2" → "claude2", "~/.codex" → "default". */
-export const folderName = (dir: string, accounts?: AccountsOverview | null): string => {
-  for (const agent of AGENT_ORDER) {
-    const a = accounts?.agents[agent]?.find((x) => x.dir === dir);
-    if (a) return accountName(a);
-  }
+/** An account folder's short name from its path: "~/.claude2" → "claude2", "~/.codex" → "default". */
+export const folderName = (dir: string): string => {
   const base = dir.split("/").filter(Boolean).pop() || dir;
   const m = /^\.(claude|codex|gemini)(?:[_-](.+))?$/.exec(base);
   return m ? (m[2] || "default") : base.replace(/^\./, "");
 };
+
+const groupOf = (dir: string, accounts?: AccountsOverview | null): AccountGroup | null => {
+  for (const agent of AGENT_ORDER) {
+    const g = accountGroups(accounts?.agents[agent] || []).find((x) => x.folders.some((f) => f.dir === dir));
+    if (g) return g;
+  }
+  return null;
+};
+
+/** The account a folder is signed in to, by name; the folder's own name for one hop no longer has. */
+export const accountOf = (dir: string, accounts?: AccountsOverview | null): string => groupOf(dir, accounts)?.name || folderName(dir);
+
+export type TokenAccount = TokenTotals & { provider: "claude" | "codex"; key: string; name: string; folders: string[]; sessions: number };
+
+/** What each account spent, the most first: the folders signed in to one login summed as that one account. */
+export function tokenAccounts(rows: TokenPeriod["accounts"], accounts?: AccountsOverview | null): TokenAccount[] {
+  const out = new Map<string, TokenAccount>();
+  for (const r of rows) {
+    const g = groupOf(r.dir, accounts);
+    const key = `${r.provider}:${g ? g.folders[0].dir : r.dir}`;
+    const label = g ? folderLabel(g.folders.find((f) => f.dir === r.dir)!) : folderName(r.dir);
+    const t = out.get(key);
+    if (!t) { out.set(key, { provider: r.provider, key, name: g?.name || label, folders: [label], sessions: r.sessions, input: r.input, output: r.output, cached: r.cached, written: r.written, cost: r.cost, unpriced: r.unpriced || 0 }); continue; }
+    t.folders.push(label);
+    t.sessions += r.sessions; t.input += r.input; t.output += r.output; t.cached += r.cached; t.written += r.written;
+    t.cost += r.cost; t.unpriced = (t.unpriced || 0) + (r.unpriced || 0);
+  }
+  return [...out.values()].sort((a, b) => (b.input + b.output) - (a.input + a.output));
+}
 
 /**
  * A cost for a row: "$1,240"; "$1,240+" when some of its tokens have no

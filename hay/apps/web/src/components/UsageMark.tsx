@@ -35,7 +35,7 @@ export const AccountPie = ({ mark, size = 26 }: { mark: AccountMark; size?: numb
   </svg>
 );
 
-/** Every account at once, up to nine (the sidebar's icon and the top bar's button). */
+/** Every account at once, up to nine (the phone drawer's Usage row; hop for Mac draws its own in the menu bar). */
 export const UsageMark = ({ marks, size = 20 }: { marks: AccountMark[]; size?: number }) => {
   const shown = marks.slice(0, 9);
   if (!shown.length) {

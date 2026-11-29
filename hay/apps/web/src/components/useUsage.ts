@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountsOverview } from "../utils/accounts";
 
-// Every account's usage, for the usage mark (the sidebar's and the top
-// bar's pies) and the panel (⌘⇧U). The last reading is on show at once —
-// kept in this browser, and the daemon's own last one (?cached=1, however
-// old, with each account's age) — while a new one is read: opening the
-// panel asks for it. Read every three minutes while the mark is on screen,
-// every minute while the panel is open; the daemon keeps each reading a
+// Every account's usage, for the panel (⌘⇧U; hop for Mac's menu bar shows
+// the same page). The last reading is on show at once — kept in this
+// browser, and the daemon's own last one (?cached=1, however old, with each
+// account's age) — while a new one is read: opening the panel asks for it.
+// Read every minute while the panel is open (every three while a caller
+// keeps it enabled with the panel shut); the daemon keeps each reading a
 // minute and shares it, so the agents' CLIs are asked no more often than
 // Settings → Agent accounts asks them.
 

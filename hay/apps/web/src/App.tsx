@@ -5226,10 +5226,11 @@ const App = () => {
   const answersUnreadTotal = sessions.reduce((n, x) => n + (x.answersUnread || 0), 0);
   toggleSettingsRef.current = toggleSettings;
   // Usage: over whatever is on screen, never a place of its own — closing it
-  // gives the terminal its keys back.
-  const usage = useUsage({ enabled: usageOpen || (!isMobile && isEmbeddedInHop()), active: usageOpen });
+  // gives the terminal its keys back. No button for it in the sidebar or the
+  // top bar: hop for Mac has it in the menu bar, and ⌘⇧U opens it anywhere
+  // (a phone, with neither, has it in its drawer). Read only while it is open.
+  const usage = useUsage({ enabled: usageOpen, active: usageOpen });
   const usageMarkList = useMemo(() => usageMarks(usage.data, usage.now, 9), [usage.data, usage.now]);
-  const usageWaiting = usage.data?.autoSwitch ? usage.data.waiting.length : 0;
   const closeUsage = () => { setUsageOpen(false); if (session && !switcherOpen && place !== "settings") focusTerminalSoon(); };
   toggleUsageRef.current = () => { if (usageOpen) closeUsage(); else setUsageOpen(true); };
   // The session header's ⋯, under it: the sidebar's menu for this session.
@@ -5450,9 +5451,6 @@ const App = () => {
     // What the agents say to each other (hop send): read here, sent there.
     { key: "messages", label: "Messages", icon: <RailIcon name="messages" />, active: place === "messages",
       fresh: messagesAt > messagesSeen, onClick: () => (place === "messages" ? closeMessages() : openMessages()) },
-    // Every account's limits at a glance: the pies are the icon.
-    { key: "usage", label: "Usage", icon: <UsageMark marks={usageMarkList} />, active: usageOpen,
-      count: usageWaiting || undefined, fresh: usageWaiting > 0, onClick: () => toggleUsageRef.current() },
     { key: "codex", label: "Codex app", icon: <RailIcon name="codex" />, onClick: () => setCodexAppOpen(true) },
     ...(desktopEnabled ? [{ key: "desktop", label: "Desktop", icon: <RailIcon name="desktop" />, onClick: () => setDesktopOpen(true) }] : []),
     (() => {
@@ -5703,18 +5701,6 @@ const App = () => {
                   : n > 0 ? <span className="views-entry-count">{n}</span> : null;
               })()}
             </button>
-            )}
-            {/* Without the sidebar's strip, its usage pies are here. */}
-            {!railDocked && (
-              <button
-                type="button"
-                className={"topbar-sessions-btn topbar-usage-btn" + (usageOpen ? " active" : "")}
-                aria-label="Usage"
-                title={`Usage: every account's limits (${isMacPlatform ? "⌘⇧U" : "Ctrl+Shift+U"})`}
-                onClick={() => toggleUsageRef.current()}
-              >
-                <UsageMark marks={usageMarkList} size={18} />
-              </button>
             )}
             {/* The session's own menu — the sidebar's right-click menu for
                 it. How hop itself looks and behaves is Settings (⌘,). */}

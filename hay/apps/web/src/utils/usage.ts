@@ -62,7 +62,7 @@ export function accountMark(a: Account, now: number, staleMs = STALE_MS): Accoun
   };
 }
 
-/** Every account's mark in provider order; `limit` caps how many (the sidebar's mark holds nine). */
+/** Every account's mark in provider order; `limit` caps how many (one mark holds nine). */
 export function usageMarks(data: AccountsOverview | null, now: number, limit = Infinity): AccountMark[] {
   if (!data) return [];
   const out: AccountMark[] = [];

@@ -7973,7 +7973,6 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 .use-dot.use-claude { background: var(--use-claude); }
 .use-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--card-line); flex-wrap: wrap; }
 .use-foot .use-note { min-width: 0; }
-.topbar-usage-btn { padding: 4px 7px; }
 @media (max-width: 640px) {
   .use-panel { top: 8px; width: calc(100vw - 16px); max-height: calc(100vh - 16px); }
   .use-table { grid-template-columns: minmax(0, 1fr) max-content max-content; }

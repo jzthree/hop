@@ -195,6 +195,22 @@ test("a list the agent asks its person to choose from is a question on screen, n
   const claudeAsk = ['⏺ Bash(rm -rf build)', '', ' Do you want to proceed?', '   1. Yes', ' ❯ 2. Yes, and don\'t ask again for rm commands', '   3. No, and tell Claude what to do differently (esc)', '', ' Esc to cancel · Tab to amend'].join('\r\n');
   const c = await composer.readComposerFromSerialized(claudeAsk, 80, 12);
   assert.equal(c.state.menu, true);
+  // A list Codex draws over its transcript (its box still showing below,
+  // the cursor hidden): rows come back with index = column, so the list is
+  // read whatever else is on its rows — here a wide character before it.
+  const over = ['• 模 Interacted with `/root/plots`  Resume paused goal?', '',
+    '                                  › 1. Resume goal   Mark it active and continue when idle',
+    '• 模型 second run finished a litt   2. Leave paused  Keep it paused; use /goal resume later     ter than the first',
+    '  its output matches the first      enter select · esc back', '', '› Ask Codex to do anything'].join('\r\n') + '\x1b[?25l';
+  const o = await composer.readComposerFromSerialized(over, 120, 10);
+  assert.equal(o.cursorHidden, true);
+  assert.equal(o.state.found, true, 'the box below reads as an empty box: the list is what says not to type');
+  const standing = require('../lib/standing-answers');
+  assert.equal(standing.listOnScreen(o.screen), true);
+  assert.equal(o.screen[2].indexOf('›'), 34);
+  assert.equal(o.screen[3].indexOf('2.'), 36, 'the same column under a row with wide characters');
+  assert.equal(standing.standingStep(o.screen, 'codex', { goalStatus: 'usage_limited' }).ready, true);
+  assert.equal((await composer.readComposerFromSerialized(chooser, 146, 24)).cursorHidden, false);
   // A numbered list typed in Codex's own box is still a draft.
   const draft = ['• Done.', '', '› 1. rerun the eval', '  2. then plot the loss', '', '  GPT-6.2-Astra xhigh · ~/Code/project · Main [default]', '  ← for agents · ? for shortcuts'].join('\r\n') + '\x1b[4;25H';
   const d = await composer.readComposerFromSerialized(draft, 100, 12);

@@ -1,0 +1,129 @@
+'use strict';
+// lib/standing-answers.js: the questions hop answers by itself, read off
+// screens as Codex 0.172 and Claude Code 2.1 drew them on 2026-11-28 (folder
+// names changed), and the ones it must leave alone.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readMenus, standingStep, listOnScreen } = require('../lib/standing-answers');
+
+const UP = '\x1b[A', DOWN = '\x1b[B', ENTER = '\r';
+
+const FOLDER = (sel = 1) => [
+  '',
+  '  Working directory · resume',
+  '  Session = latest cwd recorded in the resumed session',
+  '  Current = your current working directory',
+  '',
+  ...['Use session directory (/Users/x/Code/plotter)', 'Use current directory (/Users/x)', 'Always use session directory', 'Always use current directory']
+    .map((o, i) => `${sel === i + 1 ? '›' : ' '} ${i + 1}. ${o}`),
+  '',
+  '  enter continue · esc use session · ⌃c quit'
+];
+
+// Drawn over the transcript: other text on the same rows, the box below.
+const GOAL = (sel = 1) => [
+  '• Ran rg -n plotter notes.html | cut -c1-240 | head -8',
+  '  └   -h, --help  show this help message and exit',
+  '      --publish                     Resume paused goal?',
+  '    + 10 lines (⌃t to expand)       Goal: Keep the plots up to date and a record of what',
+  '                                    changed. Report anything that looks wrong.',
+  '• Interacted with `/root/plots`',
+  `                                  ${sel === 1 ? '›' : ' '} 1. Resume goal   Mark it active and continue when idle`,
+  `• The second run was a little bit ${sel === 2 ? '›' : ' '} 2. Leave paused  Keep it paused; use /goal resume later               faster than the first, and`,
+  '  output matches the first run in                                                                         ery column but the last one.',
+  '  The summary table is in results   enter select · esc back                                               ld.',
+  '',
+  '■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 5th, 2026 1:15 AM.',
+  '',
+  '› Ask Codex to do anything',
+  '',
+  '  GPT-6.2-Astra xhigh · ~ · Main [default]'
+];
+
+test('a list is read by column, whatever else is on its rows', () => {
+  const [menu] = readMenus(GOAL(2));
+  assert.equal(menu.selected, 2);
+  assert.deepEqual(menu.options.map((o) => o.n), [1, 2]);
+  assert.match(menu.options[0].text, /^Resume goal\b/);
+  assert.match(menu.options[1].text, /^Leave paused\b/);
+  assert.equal(readMenus(FOLDER())[0].options.length, 4);
+  // Not a list: one numbered line, numbers out of order, a number in another column.
+  assert.deepEqual(readMenus(['› 1. only one', '  next line']), []);
+  assert.deepEqual(readMenus(['› 2. second first', '  1. then first']), []);
+  assert.deepEqual(readMenus(['› 1. one', '   2. shifted']), []);
+});
+
+test("Codex's which-folder question: the conversation's own folder, Enter only once it is selected", () => {
+  assert.deepEqual(standingStep(FOLDER(1), 'codex'), { kind: 'resume-folder', said: "Codex's which-folder question (Use session directory)", selected: 1, want: 1, keys: ENTER, ready: true });
+  const moved = standingStep(FOLDER(3), 'codex');
+  assert.equal(moved.ready, false);
+  assert.equal(moved.keys, UP + UP, 'two arrows up, no Enter yet');
+  // Codex's record of the folder is the account folder's own and can be an
+  // old one after a move: where the conversation's history says it last
+  // worked wins, when that is the folder hop started it in.
+  const here = standingStep(FOLDER(1), 'codex', { threadCwd: '/Users/x' });
+  assert.equal(here.want, 2);
+  assert.equal(here.keys, DOWN);
+  assert.match(here.said, /Use current directory/);
+  assert.equal(standingStep(FOLDER(2), 'codex', { threadCwd: '/Users/x/' }).keys, ENTER);
+  assert.equal(standingStep(FOLDER(1), 'codex', { threadCwd: '/Users/x/Code/plotter' }).want, 1);
+  assert.equal(standingStep(FOLDER(1), 'codex', { threadCwd: '/somewhere/else' }).want, 1, "neither: Codex's own default");
+  // The same words on a Claude screen are not Codex asking.
+  assert.equal(standingStep(FOLDER(1), 'claude'), null);
+  assert.equal(standingStep(FOLDER(1), 'antigravity'), null);
+});
+
+test("Codex's paused goal: resumed when Codex stopped it at a limit, left as it was when its person paused it", () => {
+  const limited = standingStep(GOAL(1), 'codex', { goalStatus: 'usage_limited' });
+  assert.equal(limited.kind, 'goal');
+  assert.equal(limited.ready, true);
+  assert.equal(limited.keys, ENTER);
+  assert.match(limited.said, /Resume goal/);
+  assert.equal(standingStep(GOAL(2), 'codex', { goalStatus: 'usage_limited' }).keys, UP);
+  for (const status of ['paused', 'blocked', 'budget_limited']) {
+    const left = standingStep(GOAL(1), 'codex', { goalStatus: status });
+    assert.equal(left.want, 2, status);
+    assert.equal(left.keys, DOWN, `${status}: down to Leave paused, no Enter yet`);
+    assert.match(left.said, /Leave paused/);
+  }
+  assert.equal(standingStep(GOAL(2), 'codex', { goalStatus: 'paused' }).keys, ENTER);
+  // Its status unknown: nobody's guess.
+  assert.equal(standingStep(GOAL(1), 'codex', {}), null);
+  assert.equal(standingStep(GOAL(1), 'codex', { goalStatus: 'active' }), null);
+});
+
+test("Codex's offers to update or change models: declined, as things are", () => {
+  const update = ['', '  ✨ Update available! 0.172.0 -> 0.173.0', '', '  Release notes: https://github.com/openai/codex/releases/latest', '',
+    '› 1. Update now (runs `npm install -g @openai/codex`)', '  2. Skip', '  3. Skip until next version', '', '  Press enter to continue'];
+  const u = standingStep(update, 'codex');
+  assert.equal(u.kind, 'update');
+  assert.equal(u.want, 2);
+  assert.equal(u.keys, DOWN);
+  assert.equal(u.ready, false);
+  const limits = ['  Approaching rate limits', '  Switch to gpt-mini for lower credit usage?', '',
+    '› 1. Switch to gpt-mini   Uses fewer credits for upcoming turns', '  2. Keep current model', '  3. Keep current model (never show again)   Hide future rate limit reminders about switching models', '',
+    '  Press enter to confirm or esc to go back'];
+  const l = standingStep(limits, 'codex');
+  assert.equal(l.kind, 'rate-limit-model');
+  assert.equal(l.want, 2, 'not "never show again": that changes a setting');
+  const model = ['  Codex just got an upgrade.', '', '› 1. Try new model', '  2. Use existing model', '', '  Press enter to continue'];
+  assert.equal(standingStep(model, 'codex').want, 2);
+});
+
+test('any other question gets no key: a permission, credits, feedback, a question the agent asks', () => {
+  const permission = ['  Would you like to run the following command?', '', '  $ rm -rf build', '', '› 1. Yes, proceed', "  2. Yes, and don't ask again for this command", '  3. No, and tell Codex what to do differently', '', '  Press enter to confirm or esc to cancel'];
+  assert.equal(standingStep(permission, 'codex'), null);
+  assert.equal(listOnScreen(permission), true, 'a list all the same: nothing is typed into it');
+  const credits = ["  You've reached your workspace credit limit", '', '› 1. Request increase', '  2. No (default)', '', '  enter confirm · esc cancel'];
+  assert.equal(standingStep(credits, 'codex'), null);
+  const claudeLimit = ['  ⎿  You’ve hit your Fable limit · resets Dec 4 at 8am', '', '  What do you want to do?', '  ❯ 1. Stop and wait for limit to reset', '    2. Wait here, then continue automatically at Dec 4 at 8am', '    3. Switch to usage credits', '  Enter to confirm · Esc to cancel'];
+  assert.equal(standingStep(claudeLimit, 'claude').want, 1, 'Stop and wait, never usage credits');
+  assert.equal(standingStep(claudeLimit, 'codex'), null);
+  // The folder question with its options changed: not the one hop knows.
+  const odd = FOLDER(1).map((l) => l.replace('Use session directory (', 'Open session directory ('));
+  assert.equal(standingStep(odd, 'codex'), null);
+  // A message in the transcript that reads like a list has no keys named under it.
+  const echo = ['› 1. run the tests', '  2. then report', '', '• Working on it', '', '› Ask Codex to do anything'];
+  assert.equal(listOnScreen(echo), false);
+  assert.equal(listOnScreen(GOAL(1)), true);
+});

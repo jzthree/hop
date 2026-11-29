@@ -72,7 +72,7 @@ test('a dialog answered long ago, scrolled up by the conversation, does not coun
 function continueEnv(items, { goals = {} } = {}) {
   const store = { items };
   let saved = 0;
-  const env = run(`${fnSource('continuePending')}; ${fnSource('continueMessageFor')}; ${fnSource('queueContinue')}; ({ continuePending, queueContinue })`, {
+  const env = run(`${fnSource('continuePending')}; ${fnSource('continueMessageFor')}; ${fnSource('codexGoalStatusFor')}; ${fnSource('queueContinue')}; ({ continuePending, queueContinue })`, {
     checkbacks, loadCheckbacks: () => store, saveCheckbacks: () => { saved++; },
     sessionAgentKind: (n) => (n.startsWith('x_') ? 'codex' : 'claude'),
     readTurnInfo: (n) => ({ sessionId: `thread-${n}` }),
@@ -116,7 +116,7 @@ test('the sweep asks about the continue for this very stop', () => {
 
 // ---- dropped at delivery when the conversation carried on -------------------
 
-function deliveryEnv({ items, stillStopped }) {
+function deliveryEnv({ items, stillStopped, held = null }) {
   const store = { items };
   const calls = { delivered: [], logs: [] };
   const env = run(`let shuttingDown = false; let checkbackSweepBusy = false, checkbackSweepStartedAt = 0, checkbackSweepGen = 0;
@@ -130,6 +130,7 @@ function deliveryEnv({ items, stillStopped }) {
     runShellProbe: async () => 0,
     agentScreenReady: async () => ({ ok: true }),
     sessionStillAtLimit: () => stillStopped,
+    heldAtLimit: (cb) => (cb.ifStopped ? null : held),
     deliverIntoAgent: async (cb) => { calls.delivered.push(cb.id); return { ok: true }; },
     applyDelivery: (cb, r) => { if (r.ok) cb.status = 'delivered'; return true; }
   });
@@ -153,6 +154,32 @@ test('carried on since (the person typed "continue"): it is dropped, not typed',
   assert.deepEqual(env.calls.delivered, [mine.id], 'only the message without the condition');
   assert.equal(cb.status, 'cancelled');
   assert.match(cb.lastError, /already carried on/);
+});
+
+test("a message for a conversation stopped at a usage limit waits; hop's continue goes first", async () => {
+  // Typed into a stopped conversation it is answered with the limit notice
+  // and nothing is done with it: eight went that way on 2026-11-29.
+  const mine = checkbacks.normalizeCheckback({ session: 'burrow', message: 'and then tidy the README', idle: true, queued: true, from: 'you', createdBy: 'user' }, Date.now() - 60_000);
+  const cb = hopContinue();
+  const env = deliveryEnv({ items: [mine, cb], stillStopped: true, held: 'waiting: the session is stopped at a usage limit' });
+  await env.sweep();
+  assert.deepEqual(env.calls.delivered, [cb.id], "hop's continue, not the message");
+  assert.equal(mine.status, 'pending');
+  assert.match(mine.lastError, /stopped at a usage limit/);
+
+  const stops = { burrow: { at: Date.now() - 3600_000, text: 'limit' }, old: { at: Date.now() - 8 * 86_400_000, text: 'limit' } };
+  const heldAtLimit = run(`${constSource('LIMIT_HOLD_MS')} ${fnSource('heldAtLimit')}; heldAtLimit`, {
+    readTurnInfo: (name) => (name === 'shell' ? null : { agent: 'codex' }),
+    sessionLimitStop: (name) => stops[name] || null
+  });
+  const now = Date.now();
+  assert.match(heldAtLimit({ session: 'burrow' }, { agent: 'codex' }, now), /stopped at a usage limit/);
+  assert.equal(heldAtLimit({ session: 'burrow', ifStopped: true }, { agent: 'codex' }, now), null, "hop's own continue");
+  assert.equal(heldAtLimit({ session: 'burrow', sendNow: true }, { agent: 'codex' }, now), null, 'send now means now');
+  assert.equal(heldAtLimit({ session: 'going' }, { agent: 'codex' }, now), null, 'a conversation that carried on');
+  assert.equal(heldAtLimit({ session: 'old' }, { agent: 'codex' }, now), null, 'a notice older than any usage window');
+  assert.equal(heldAtLimit({ session: 'burrow' }, { agent: 'antigravity' }, now), null);
+  assert.equal(heldAtLimit({ session: 'shell' }, { agent: null }, now), null);
 });
 
 test('whether it is still stopped: read from Claude and Codex conversations; Antigravity by a turn begun since', () => {

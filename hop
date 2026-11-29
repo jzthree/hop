@@ -50,6 +50,7 @@ const accountRemoval = require('./lib/account-removal');
 const { resolveCallerSession, sessionFromEnvLine, envFromLine, isPtyKeeper, agentInAncestry } = require('./lib/session-identity');
 const checkbacks = require('./lib/checkbacks');
 const claudeFirstRunLib = require('./lib/claude-firstrun');
+const standingAnswers = require('./lib/standing-answers');
 const agyHook = require('./scripts/antigravity-hook.js');
 const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
@@ -7398,6 +7399,22 @@ function readFileTail(file, bytes = 512 * 1024) {
         return buf.toString('utf8');
     } finally { fs.closeSync(fd); }
 }
+// A conversation stopped at a usage limit answers anything typed into it
+// with the limit notice: the message is used up and nothing is done with it
+// (eight went that way into one Codex session on 2026-11-29, once the
+// question that had held them was answered). So a message waits — the
+// reason to show beside it, or null — for hop's "continue" (after a move to
+// another account, or the reset) or the person's own. hop's continue itself
+// and "send now" go all the same; no usage window is longer than a week, so
+// an older notice holds nothing.
+const LIMIT_HOLD_MS = 7 * 86_400_000;
+function heldAtLimit(cb, entry, now) {
+    if (cb.ifStopped || cb.sendNow || cb.force) return null;
+    const kind = entry.agent === 'antigravity' ? null : (readTurnInfo(cb.session)?.agent || entry.agent);
+    const stop = kind === 'claude' || kind === 'codex' ? sessionLimitStop(cb.session, kind) : null;
+    if (!stop || now - (Number(stop.at) || now) >= LIMIT_HOLD_MS) return null;
+    return 'waiting: the session is stopped at a usage limit (it goes once hop moves it to another account, or the limit resets)';
+}
 /** { at, text } when the session's conversation ends on its agent's usage-limit notice. */
 function sessionLimitStop(internalName, agent) {
     try {
@@ -7466,13 +7483,23 @@ function continuePending(internalName, stopAt = 0) {
 // and leaves the goal stopped; /goal resume picks the goal up again.
 function continueMessageFor(internalName, message) {
     if (sessionAgentKind(internalName) !== 'codex') return message;
+    return codexGoalStatusFor(internalName) === 'usage_limited' ? '/goal resume' : message;
+}
+/** The folder a Codex session's conversation last worked in, by its history, or null. */
+function codexThreadCwdFor(internalName) {
+    try {
+        const turn = readTurnInfo(internalName);
+        return turn?.sessionId ? codexThreadCwd(codexRootThreadId(turn.sessionId)) : null;
+    } catch (e) { return null; }
+}
+/** The status of a Codex session's goal in the account folder it runs in ('active', 'paused', 'usage_limited', …), or null. */
+function codexGoalStatusFor(internalName) {
     try {
         const turn = readTurnInfo(internalName);
         const cfg = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName) || {};
         const home = cfg.env?.CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-        if (turn?.sessionId && accountMove.codexGoalStatus(path.join(home, 'goals_1.sqlite'), turn.sessionId) === 'usage_limited') return '/goal resume';
-    } catch (e) { /* no goal to read: the plain continue */ }
-    return message;
+        return turn?.sessionId ? accountMove.codexGoalStatus(path.join(home, 'goals_1.sqlite'), turn.sessionId) : null;
+    } catch (e) { return null; } // no goal to read
 }
 // The "continue" goes only to a conversation still stopped at the limit
 // (sessionStillAtLimit, checked just before it is typed).
@@ -9201,38 +9228,48 @@ async function answerClaudeTrust(internalName, displayName, trust) {
     log(`[account] ${name}: accepted ${trust.preapproval ? 'pre-approved permissions' : 'workspace trust'} for its own folder (${trust.how})`, CYAN);
     return { ok: false, reason: "waiting: hop answered Claude Code's trust question for this folder" };
 }
-// Claude Code's usage-limit question, up when its turn stopped at a limit,
-// holds every message for the session. Jian, 2026-11-28: "hop should deal
-// with this menu and my answer is always 1" — Stop and wait for the limit
-// to reset. The ❯ is brought to 1 if it is elsewhere, Enter only once a
-// fresh read shows it there; the message goes on the next pass. Not more
-// than once in 20 s for a session.
-const claudeLimitAnswers = new Map(); // internalName → at
-async function answerClaudeLimitMenu(internalName, displayName) {
+// A question with one standard answer (lib/standing-answers.js) holds every
+// message for its session, and a Codex session's own work: Claude Code's
+// usage-limit question (Jian, 2026-11-28: "my answer is always 1" — Stop and
+// wait), Codex asking which folder to resume in, whether to resume a goal it
+// stopped at a limit, whether to update or change models. Jian, 2026-11-28:
+// "hop should be able to handle these standard options ... automatically
+// from now and keep codex sessions running". The ›/❯ is brought to the
+// answer if it is elsewhere, Enter only once a fresh read shows it there;
+// the message goes on the next pass. Once in 20 s for a session, and four
+// times an hour: a question that keeps coming back is its person's.
+const standingAnswered = new Map(); // internalName → { at, said, times }
+async function answerStanding(internalName, displayName, agent) {
     const name = displayName || internalName;
     const now = Date.now();
-    if (now - (claudeLimitAnswers.get(internalName) || 0) < 20_000) return { ok: false, reason: "waiting: hop answered Claude Code's usage-limit question (1. Stop and wait)" };
-    claudeLimitAnswers.set(internalName, now);
-    let e2 = null, answered = false;
+    const seen = standingAnswered.get(internalName) || { at: 0, said: '', times: [] };
+    if (now - seen.at < 20_000) return { ok: false, reason: `waiting: hop answered ${seen.said || 'a question on screen'}` };
+    seen.times = seen.times.filter((t) => now - t < 3600_000);
+    if (seen.times.length >= 4) return { ok: false, reason: 'waiting: the agent keeps asking a question hop answered four times this hour — yours to answer' };
+    standingAnswered.set(internalName, { ...seen, at: now });
+    let e2 = null, answered = null, said = '';
     try {
-        for (let i = 0; i < 4 && !answered; i++) {
-            const c = await readRoomComposer(internalName, 'claude');
-            const step = c && c.claudeLimitMenu;
+        for (let i = 0; i < 6 && !answered; i++) {
+            const c = await readRoomComposer(internalName, agent);
+            const step = c && c.standing;
             if (!step) break;
+            said = step.said;
             if (!e2) {
-                e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'claude limit', typeOnly: true });
+                e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'standard answer', typeOnly: true });
                 try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
                 await sleepMs(300);
             }
-            for (const key of step.keys.match(/\x1b\[A|\r/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
-            if (step.selected === 1) answered = true;
+            for (const key of step.keys.match(/\x1b\[[AB]|\r/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
+            if (step.ready) answered = step;
             await sleepMs(800);
         }
     } finally {
         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
     }
-    if (answered) log(`[checkback] ${name}: answered Claude Code's usage-limit question with 1, Stop and wait for limit to reset (Jian's answer)`, CYAN);
-    return { ok: false, reason: "waiting: hop answered Claude Code's usage-limit question (1. Stop and wait)" };
+    // (Nothing was up after all: no wait is owed for it.)
+    standingAnswered.set(internalName, said ? { at: now, said, times: answered ? [...seen.times, now] : seen.times } : seen);
+    if (answered) log(`[standard-answer] ${name}: answered ${answered.said}`, CYAN);
+    return { ok: false, answered: !!answered, reason: said ? `waiting: hop answered ${said}` : 'waiting: the agent is asking a question on screen (a list to choose from)' };
 }
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
@@ -9257,10 +9294,21 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // suggestion in an empty box), so a first-run screen is never a box to type in.
         const claudeFirstRun = agent === 'claude' && !!r ? claudeFirstRunLib.firstRunStep(now, { theme: claudeThemePreference() }) : null;
         if (r && claudeFirstRun) return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun };
-        // Its usage-limit question ("❯ 1. Stop and wait for limit to reset"):
-        // Jian's answer is always 1 (lib/claude-firstrun.js limitMenuStep).
-        const claudeLimitMenu = agent === 'claude' && !!r ? claudeFirstRunLib.limitMenuStep(now) : null;
-        if (r && claudeLimitMenu) return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null, claudeLimitMenu };
+        // A question with a standard answer (lib/standing-answers.js): Claude
+        // Code's usage-limit question, Codex's which-folder and paused-goal
+        // questions. Read by column: Codex draws some over its transcript.
+        const standing = r && (agent === 'claude' || agent === 'codex')
+            ? standingAnswers.standingStep(r.screen, agent, agent === 'codex' ? {
+                goalStatus: /Resume paused goal\?/.test(now) ? codexGoalStatusFor(internalName) : null,
+                threadCwd: /Working directory · resume/.test(now) ? codexThreadCwdFor(internalName) : null
+            } : {})
+            : null;
+        if (standing) return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null, standing };
+        // Any other list Codex draws over its transcript, its box still
+        // showing below (the cursor is hidden while one is up): no typing.
+        if (agent === 'codex' && r && r.state.found && r.cursorHidden && standingAnswers.listOnScreen(r.screen)) {
+            return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null };
+        }
         // Its trust question looks the same way ("❯ No, exit"): no box either.
         // What it names, against the session's own folder, says whose it is.
         if (agent === 'claude' && r && TRUST_PROMPT_RE.test(now)) {
@@ -9515,9 +9563,9 @@ async function deliverIntoAgent(cb, entry, phase) {
                 if (a.agyWelcome && await stepPastAgyWelcome(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Antigravity's first-run welcome" };
                 if (a.claudeFirstRun && await stepPastClaudeFirstRun(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Claude Code's first-run setup" };
                 if (a.claudeTrust) return await answerClaudeTrust(cb.session, entry.displayName, a.claudeTrust);
-                if (a.claudeLimitMenu) return await answerClaudeLimitMenu(cb.session, entry.displayName);
-                // A list to choose from (Codex asking which folder to resume
-                // in, a permission prompt): its person's to answer. No key goes in.
+                if (a.standing) return await answerStanding(cb.session, entry.displayName, agent);
+                // Any other list to choose from (a permission prompt, a
+                // question the agent asks): its person's to answer. No key goes in.
                 if (a.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };
                 if (!a.state.found) return { ok: false, reason: "waiting: the agent's input box isn't on screen" };
                 // This very message, already sitting in the box typed and never
@@ -9750,6 +9798,12 @@ async function runCheckbackSweep() {
                     Object.assign(cb, { status: 'cancelled', cancelledAt: now, lastError: 'not needed: it had already carried on' });
                     log(`[checkback] ${cb.id} → ${entry.displayName || cb.session}: not sent — it had already carried on past the usage limit`, DIM);
                     dirty = true;
+                    continue;
+                }
+                // Not into a conversation stopped at a usage limit (heldAtLimit).
+                const held = heldAtLimit(cb, entry, now);
+                if (held) {
+                    if (cb.lastError !== held) { cb.lastError = held; dirty = true; }
                     continue;
                 }
                 const r = await deliverIntoAgent(cb, entry, phase);
@@ -13169,11 +13223,14 @@ function persistTagline(internalName, tagline) {
 // `hop resume-waiting` made automatic and continuous: same regex, same
 // resume_mode, same choice, but nobody has to remember to run it.
 let resumeSweepBusy = false;
+// The words of the questions lib/standing-answers.js answers for Codex: a
+// cheap look at each screen before the careful read.
+const STANDING_SCREEN_RE = /Working directory · resume|Resume paused goal\?|Update available|Approaching rate limits|Use existing model/;
+const standingSeen = new Map(); // internalName → when the sweep first saw its question
 async function sweepStuckResumePrompts() {
     if (shuttingDown || resumeSweepBusy) return;
     const mode = getResumeMode();
-    const key = resumeChoiceKey(mode);
-    if (!key) return; // resume_mode="ask": leave the prompt for a human
+    const key = resumeChoiceKey(mode); // none with resume_mode="ask": that prompt is left for a human
     resumeSweepBusy = true;
     try {
         const snapshot = await listAllSessionEntriesRuntimeFirst();
@@ -13184,7 +13241,24 @@ async function sweepStuckResumePrompts() {
                 const grid = await getRoomGridPreviewShared(s.internalName);
                 screen = String(grid?.text || '');
             } catch (e) { continue; } // host busy — try this session again next tick
-            if (!RESUME_PROMPT_RE.test(screen)) continue;
+            // A Codex session on a question with a standard answer
+            // (lib/standing-answers.js) with nothing queued for it: a goal
+            // it should be pursuing waits behind the question all the same.
+            // Its person gets a minute to answer it themselves first.
+            if (STANDING_SCREEN_RE.test(screen) && sessionAgentKind(s.internalName) === 'codex') {
+                const since = standingSeen.get(s.internalName) || Date.now();
+                standingSeen.set(s.internalName, since);
+                if (Date.now() - since >= 60_000) {
+                    try {
+                        // (The words alone may be the transcript's: the careful read says.)
+                        const c = await readRoomComposer(s.internalName, 'codex');
+                        if (c && c.standing) await answerStanding(s.internalName, s.displayName, 'codex');
+                    } catch (e) { log(`[standard-answer] ${s.internalName}: failed to answer (${e.message})`, YELLOW); }
+                }
+                continue;
+            }
+            standingSeen.delete(s.internalName);
+            if (!key || !RESUME_PROMPT_RE.test(screen)) continue;
             let entry;
             try {
                 entry = await attachTerminalApiClient(s.internalName, s.displayName, { actor: 'system', label: 'resume-sweep' });

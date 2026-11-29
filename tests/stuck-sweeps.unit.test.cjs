@@ -96,6 +96,7 @@ test('a sweep that never finishes is left behind and the next one delivers', asy
     checkbacks: { cmdDue: () => false, triggerFired: () => true, mayDeliver: () => true },
     runShellProbe: async () => 1,
     agentScreenReady: async () => ({ ok: true }),
+    heldAtLimit: () => null,
     deliverIntoAgent: async (cb) => { delivered.push(cb.id); return { ok: true }; },
     applyDelivery: (cb, r) => { if (r.ok) cb.status = 'delivered'; return true; },
     saveCheckbacks: () => {},

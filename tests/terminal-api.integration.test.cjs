@@ -1937,6 +1937,11 @@ process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.setEncodin
 const menuNow = () => fs.existsSync(path.join(dir, 'MENU'));
 const limitNow = () => fs.existsSync(path.join(dir, 'LIMIT'));
 let limitSel = 1;
+// Codex's questions with a standard answer: which folder (FOLDER), a paused
+// goal drawn over the transcript with the box still below (GOAL). The file
+// holds the option selected when it comes up.
+const pickNow = () => (fs.existsSync(path.join(dir, 'FOLDER')) ? 'FOLDER' : fs.existsSync(path.join(dir, 'GOAL')) ? 'GOAL' : null);
+let pickSel = 1, lastPick = null;
 let lastMenu = null;
 const draw = () => {
   const cols = process.stdout.columns || 80;
@@ -1950,9 +1955,31 @@ const draw = () => {
     fs.writeFileSync(path.join(dir, 'box.txt'), box);
     return;
   }
-  // Codex asking which folder to resume in: a list, not the box.
+  if (pickNow() === 'FOLDER') {
+    const opts = ['Use session directory (/tmp/a)', 'Use current directory (/tmp/b)', 'Always use session directory', 'Always use current directory'];
+    let out = '\\x1b[2J\\x1b[H\\x1b[?25l\\r\\n  Working directory \\u00b7 resume\\r\\n  Session = latest cwd recorded in the resumed session\\r\\n\\r\\n';
+    opts.forEach((o, i) => { out += (pickSel === i + 1 ? '\\u203a' : ' ') + ' ' + (i + 1) + '. ' + o + '\\r\\n'; });
+    process.stdout.write(out + '\\r\\n  enter continue \\u00b7 esc use session \\u00b7 \\u2303c quit');
+    fs.writeFileSync(path.join(dir, 'box.txt'), box);
+    return;
+  }
+  if (pickNow() === 'GOAL') {
+    // (Within 80 columns, as Codex lays it out: the list starts at column 30.)
+    const row = (left, right) => left.padEnd(30).slice(0, 30) + right + '\\r\\n';
+    let out = '\\x1b[2J\\x1b[H\\x1b[?25l';
+    out += row('\\u2022 Ran ls results | head', '  Resume paused goal?');
+    out += row('  \\u2514 run.sh', '  Goal: keep a verified record') + '\\r\\n';
+    out += row('\\u2022 Interacted with /root/plots', (pickSel === 1 ? '\\u203a' : ' ') + ' 1. Resume goal   Mark it active');
+    out += row('\\u2022 The second run finished a little', (pickSel === 2 ? '\\u203a' : ' ') + ' 2. Leave paused  Keep it paused      ter than');
+    out += '  its output matches the first\\r\\n';
+    out += row('  The summary table is in results', '  enter select \\u00b7 esc back') + '\\r\\n';
+    process.stdout.write(out + '\\u203a Ask Codex to do anything\\r\\n\\r\\n  GPT-6.2-Astra xhigh \\u00b7 ~ \\u00b7 Main [default]');
+    fs.writeFileSync(path.join(dir, 'box.txt'), box);
+    return;
+  }
+  // A question hop has no answer for: a list, not the box.
   if (lastMenu) {
-    process.stdout.write('\\x1b[2J\\x1b[H\\r\\n  Working directory \\u00b7 resume\\r\\n\\r\\n\\u203a 1. Use session directory (/tmp/a)\\r\\n  2. Use current directory (/tmp/b)\\r\\n\\r\\n  enter continue \\u00b7 esc use session \\u00b7 \\u2303c quit');
+    process.stdout.write('\\x1b[2J\\x1b[H\\r\\n  Which branch should this go to?\\r\\n\\r\\n\\u203a 1. main (/tmp/a)\\r\\n  2. a new branch (/tmp/b)\\r\\n\\r\\n  enter continue \\u00b7 esc cancel \\u00b7 \\u2303c quit');
     fs.writeFileSync(path.join(dir, 'box.txt'), box);
     return;
   }
@@ -1960,7 +1987,7 @@ const draw = () => {
   const busy = busyNow(); lastBusy = busy;
   const lines = box.split('\\n');
   const shown = log.slice(-6);
-  let out = '\\x1b[2J\\x1b[H';
+  let out = '\\x1b[2J\\x1b[H\\x1b[?25h';
   for (const l of shown) out += l + '\\r\\n';
   out += '\\r\\n' + rule + '\\r\\n';
   lines.forEach((l, i) => { out += (i === 0 ? '\\u276f ' : '  ') + l + '\\r\\n'; });
@@ -1973,6 +2000,17 @@ const draw = () => {
 // in it is a paste (Enter inside a paste is part of it, not a submit).
 process.stdin.on('data', (d) => {
   if (menuNow()) { fs.appendFileSync(path.join(dir, 'menu-keys.log'), JSON.stringify(d) + '\\n'); return; }
+  if (pickNow()) {
+    const which = pickNow(), n = which === 'FOLDER' ? 4 : 2;
+    for (let i = 0; i < d.length; i++) {
+      if (d.startsWith('\\x1b[A', i)) { pickSel = Math.max(1, pickSel - 1); i += 2; }
+      else if (d.startsWith('\\x1b[B', i)) { pickSel = Math.min(n, pickSel + 1); i += 2; }
+      else if (d[i] === '\\r') { fs.appendFileSync(path.join(dir, 'pick.log'), which.toLowerCase() + ':' + pickSel + '\\n'); fs.rmSync(path.join(dir, which)); break; }
+      else fs.appendFileSync(path.join(dir, 'pick.log'), 'stray:' + JSON.stringify(d[i]) + '\\n');
+    }
+    draw();
+    return;
+  }
   if (limitNow()) {
     for (let i = 0; i < d.length; i++) {
       if (d.startsWith('\\x1b[A', i)) { limitSel = Math.max(1, limitSel - 1); i += 2; }
@@ -2009,7 +2047,8 @@ process.stdin.on('data', (d) => {
 let lastLimit = null;
 setInterval(() => {
   if (limitNow() && !lastLimit) { const v = Number(fs.readFileSync(path.join(dir, 'LIMIT'), 'utf8')); if (v >= 1 && v <= 3) limitSel = v; }
-  if (busyNow() !== lastBusy || menuNow() !== lastMenu || limitNow() !== lastLimit) { lastLimit = limitNow(); draw(); }
+  if (pickNow() && !lastPick) { const v = Number(fs.readFileSync(path.join(dir, pickNow()), 'utf8')); if (v >= 1 && v <= 4) pickSel = v; }
+  if (busyNow() !== lastBusy || menuNow() !== lastMenu || limitNow() !== lastLimit || pickNow() !== lastPick) { lastLimit = limitNow(); lastPick = pickNow(); draw(); }
 }, 250);
 draw();
 `;
@@ -2130,8 +2169,9 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   await typeIn('\x15');
   await until(async () => (await box()) === '', 5000, 'the box cleared');
 
-  // 2d. The agent asks its person to choose (Codex's resume-folder list):
-  //     no draft to set aside — hop waits, and no key goes into the list.
+  // 2d. The agent asks its person to choose (a question hop has no standard
+  //     answer for): no draft to set aside — hop waits, and no key goes
+  //     into the list.
   await fs.writeFile(path.join(dir, 'MENU'), '1');
   await delay(800);
   const asked = await send('after the question');
@@ -2154,6 +2194,45 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   assert.deepEqual((await fs.readFile(path.join(dir, 'limit.log'), 'utf8')).split('\n').filter(Boolean), ['limit:1'], 'option 1, and no other key');
   await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
 
+  // 2f. Codex's questions with a standard answer (lib/standing-answers.js;
+  //     Jian: "hop should be able to handle these standard options ...
+  //     automatically"). Which folder to resume in: the conversation's own,
+  //     here brought up from option 3. A goal Codex stopped at a usage
+  //     limit, asked over the transcript with the box still showing below:
+  //     resumed — and nothing typed into the list first. One its person
+  //     paused: left paused. Each then lets the message through.
+  const pickLog = async () => { try { return (await fs.readFile(path.join(dir, 'pick.log'), 'utf8')).split('\n').filter(Boolean); } catch { return []; } };
+  await fs.writeFile(path.join(sessDir, `${internal}.turn`), JSON.stringify({ sessionId: 'fake-conv', agent: 'codex', at: new Date(Date.now() - 60_000).toISOString() }));
+  await fs.writeFile(path.join(dir, 'FOLDER'), '3');
+  await delay(800);
+  await send('after the folder question');
+  await until(async () => (await got()).includes('after the folder question'), 30000, 'the message once hop answered the folder question');
+  assert.deepEqual(await pickLog(), ['folder:1'], 'the session directory, and no other key');
+  await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
+  const { DatabaseSync } = require('node:sqlite');
+  await fs.mkdir(daemonEnv.CODEX_HOME, { recursive: true });
+  const goals = new DatabaseSync(path.join(daemonEnv.CODEX_HOME, 'goals_1.sqlite'));
+  goals.exec('CREATE TABLE IF NOT EXISTS thread_goals (thread_id TEXT PRIMARY KEY NOT NULL, goal_id TEXT NOT NULL, objective TEXT NOT NULL, status TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)');
+  const setGoal = (status) => goals.prepare('INSERT OR REPLACE INTO thread_goals (thread_id, goal_id, objective, status, updated_at_ms) VALUES (?, ?, ?, ?, ?)').run('fake-conv', 'g1', 'keep a verified record', status, Date.now());
+  try {
+    setGoal('usage_limited');
+    await delay(21000); // (not twice in 20 s for one session)
+    await fs.writeFile(path.join(dir, 'GOAL'), '1');
+    await delay(800);
+    await send('after the goal question');
+    await until(async () => (await got()).includes('after the goal question'), 30000, 'the message once hop resumed the goal');
+    assert.deepEqual(await pickLog(), ['folder:1', 'goal:1'], 'Resume goal, and no other key');
+    setGoal('paused');
+    await delay(21000);
+    await fs.writeFile(path.join(dir, 'GOAL'), '1');
+    await delay(800);
+    await send('after the paused goal');
+    await until(async () => (await got()).includes('after the paused goal'), 30000, 'the message once hop left the goal paused');
+    assert.deepEqual(await pickLog(), ['folder:1', 'goal:1', 'goal:2'], 'Leave paused: its person paused it');
+  } finally { goals.close(); }
+  await until(async () => (await queued()).length === 0, 8000, 'the queue to empty');
+  await stamp('turn', Date.now() - 60_000);
+
   // 3. A busy agent: queued, then typed when its turn ends.
   await fs.writeFile(path.join(dir, 'BUSY'), '1');
   await stamp('prompt', Date.now());
@@ -2161,7 +2240,7 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   const third = await send('after your turn');
   assert.equal(third.data.status, 'queued');
   await delay(5000);
-  assert.deepEqual(await got(), ['hello agent', 'second message', 'and another', 'behind a stuck draft', 'to codex', 'untangle me please', 'after the question', 'after the limit question'], 'not typed mid-turn');
+  assert.deepEqual(await got(), ['hello agent', 'second message', 'and another', 'behind a stuck draft', 'to codex', 'untangle me please', 'after the question', 'after the limit question', 'after the folder question', 'after the goal question', 'after the paused goal'], 'not typed mid-turn');
   assert.equal(await box(), '', 'nothing waiting inside the box');
   await fs.rm(path.join(dir, 'BUSY'));
   await stamp('turn', Date.now() + 1000);

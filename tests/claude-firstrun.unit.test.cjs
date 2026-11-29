@@ -47,6 +47,26 @@ test('theme picker: the person\'s own theme, chosen by moving the cursor onto it
 
 test('Chrome prompt: browser tools stay off', () => {
   assert.deepEqual(firstRunStep(CHROME), { kind: 'chrome', keys: ESC });
+  // The same question without "Esc to keep browser tools off" named: the ❯ goes to "No", then Enter.
+  const picker = CHROME.replace(' ❯ No, keep browser tools off\n Yes, use my browser', ' No, keep browser tools off\n ❯ Yes, use my browser').replace('Esc to keep browser tools off', 'Esc to cancel');
+  assert.deepEqual(firstRunStep(picker), { kind: 'chrome', keys: UP + ENTER });
+  // The notice Claude Code 2.1.332 shows once in a folder (as captured from a
+  // session hop moved to another account: it sat there for a day and a half).
+  const notice = `────────────────────────────────────────
+  Claude in Chrome
+
+  Claude can use Chrome through its extension: open sites, fill forms, take screenshots, record GIFs, and read console logs and network
+  requests.
+
+  Claude Code asks before Claude browses, clicks, or types on a site, unless your permission mode or a rule in /permissions answers for
+  you. Sites you approved in the extension don't carry over.
+
+  For more info, use /chrome or visit https://code.claude.com/docs/en/chrome
+
+  Enter to continue · Esc to close`;
+  assert.deepEqual(firstRunStep(notice), { kind: 'chrome-notice', keys: ESC });
+  // The words in a conversation are not the notice.
+  assert.equal(firstRunStep('⏺ Claude in Chrome lets Claude can use Chrome through its extension.\n❯ '), null);
 });
 
 test('security notes: Enter; terminal setup: No, never a change to the terminal', () => {

@@ -379,6 +379,10 @@ way: its colour-scheme welcome is confirmed as offered, and on Google's
 cleared before Done, so no interaction data is shared. The log says so
 (`[agy] … answered Antigravity's terms of service`). hop only ever clears
 that box; terms that come back three times in an hour are left to you.
+Antigravity keeps its trusted folders per account, so a session moved to
+another account is asked "Do you trust the contents of this project?" again:
+hop says yes for the session's own folder, as it does for Claude Code's
+trust question, and leaves any other folder to you.
 
 ### Sessions message each other (`hop send`, `hop who`)
 

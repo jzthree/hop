@@ -33,12 +33,12 @@ function constSource(name) {
 
 // ---- the question sweep -----------------------------------------------------
 const LIMIT_SCREEN = "  You've hit your 5-hour limit\n  What do you want to do?\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here\n    3. Switch to usage credits\n  Enter to confirm · Esc to cancel";
-function questionSweep({ sessions, screens, kinds, standing }) {
+function questionSweep({ sessions, screens, kinds, standing, firstRun = {} }) {
   const clock = { now: 1_000_000 };
-  const answered = [], typed = [], read = [];
+  const answered = [], typed = [], read = [], stepped = [];
   const sweep = vm.runInNewContext(`let shuttingDown = false; let resumeSweepBusy = false; const YELLOW = '', CYAN = '';
     const RESUME_PROMPT_RE = /Resume from summary/;
-    ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')}
+    ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')} ${constSource('AGY_WELCOME_RE')}
     const standingSeen = new Map();
     ${fnSource('sweepStuckResumePrompts')}; sweepStuckResumePrompts`, {
     Promise, Map, String,
@@ -49,14 +49,16 @@ function questionSweep({ sessions, screens, kinds, standing }) {
     listAllSessionEntriesRuntimeFirst: async () => ({ entries: sessions.map((n) => ({ internalName: n, displayName: n, live: true })) }),
     getRoomGridPreviewShared: async (n) => ({ text: screens[n] || '' }),
     sessionAgentKind: (n) => kinds[n],
-    readRoomComposer: async (n, agent) => { read.push(`${n}:${agent}`); return { standing: standing[n] ? { kind: 'limit' } : null }; },
+    agyFirstRun: require('../lib/agy-firstrun'),
+    readRoomComposer: async (n, agent) => { read.push(`${n}:${agent}`); return { standing: standing[n] ? { kind: 'limit' } : null, ...(firstRun[n] || {}) }; },
+    stepPastAgyFirstRun: async (n) => { stepped.push(n); delete firstRun[n]; return { welcome: 0, terms: true, keys: 4 }; },
     answerStanding: async (n, d, agent) => { answered.push(`${n}:${agent}`); standing[n] = false; return { ok: false, answered: true }; },
     attachTerminalApiClient: async (n) => ({ id: n }),
     sendTerminalInput: (e, text) => typed.push(`${e.id}:${JSON.stringify(text)}`),
     closeTerminalApiEntry: () => {},
     getSessionDisplayName: (n) => n
   });
-  return { sweep, clock, answered, typed, read };
+  return { sweep, clock, answered, typed, read, stepped };
 }
 
 test("Claude Code's usage-limit question with nothing queued is answered after a minute", async () => {
@@ -105,6 +107,32 @@ test("a Codex question still gets its minute and its answer; Claude's words do n
 });
 
 // ---- the message sweep ------------------------------------------------------
+test("Antigravity's first run with nothing queued: its person's for a minute, then hop's; other agents' screens never", async () => {
+  const TERMS = 'Terms of Service & Data Use\n  > [x] Yes, I agree to help improve Antigravity CLI by allowing\n    [Previous]      [Done]\n  ↑/↓ Navigate · enter Toggle';
+  const q = questionSweep({
+    sessions: ['agy-terms', 'agy-welcome', 'agy-talks', 'claude-talks'],
+    screens: { 'agy-terms': TERMS, 'agy-welcome': 'Welcome to Antigravity CLI!\nChoose your color scheme:\n[Next]  ↑/↓ Navigate · enter Confirm', 'agy-talks': `● The screen said: ${TERMS}\n> `, 'claude-talks': TERMS },
+    kinds: { 'agy-terms': 'antigravity', 'agy-welcome': 'antigravity', 'agy-talks': 'antigravity', 'claude-talks': 'claude' },
+    standing: {},
+    firstRun: { 'agy-terms': { agyTermsUp: true, agyTerms: { keys: '\r' } }, 'agy-welcome': { agyWelcome: true } }
+  });
+  await q.sweep();
+  assert.deepEqual(q.stepped, []);
+  // (Only agy's screens get the careful read; a Claude one saying the words does not.)
+  assert.deepEqual(q.read, ['agy-terms:antigravity', 'agy-welcome:antigravity', 'agy-talks:antigravity']);
+  q.clock.now += 30_000;
+  await q.sweep();
+  assert.deepEqual(q.stepped, []);
+  q.clock.now += 30_000;
+  await q.sweep();
+  assert.deepEqual(q.stepped, ['agy-terms', 'agy-welcome']);
+  // Gone from the screen as the sweep reads it next: nothing more.
+  q.clock.now += 120_000;
+  await q.sweep();
+  assert.deepEqual(q.stepped, ['agy-terms', 'agy-welcome']);
+  assert.deepEqual(q.typed, []);
+});
+
 function messageSweep({ items, phase, goalRun }) {
   const delivered = [], logs = [], asked = [];
   const store = { items };

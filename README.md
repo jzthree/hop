@@ -362,6 +362,13 @@ and its offers to update or switch models (declined). hop never answers a
 permission prompt, never picks anything that spends money, and never sends
 feedback.
 
+Antigravity's first run in an account folder is stepped through the same
+way: its colour-scheme welcome is confirmed as offered, and on Google's
+"Terms of Service & Data Use" the "help improve Antigravity CLI" box is
+cleared before Done, so no interaction data is shared. The log says so
+(`[agy] … answered Antigravity's terms of service`). hop only ever clears
+that box; terms that come back three times in an hour are left to you.
+
 ### Sessions message each other (`hop send`, `hop who`)
 
 The queue makes hop a messenger between agents. `hop who` is the contact

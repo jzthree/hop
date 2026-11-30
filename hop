@@ -44,6 +44,7 @@ const agyAccounts = require('./lib/agy-accounts');
 const agyArchive = require('./lib/agy-archive');
 const claudeProcs = require('./lib/claude-procs');
 const agyRecovery = require('./lib/agy-recovery');
+const agyFirstRun = require('./lib/agy-firstrun');
 const termInput = require('./lib/term-input');
 const agentSignin = require('./lib/agent-signin');
 const accountRemoval = require('./lib/account-removal');
@@ -9304,32 +9305,48 @@ const BOX_AGENTS = new Set(['claude', 'codex', 'antigravity']);
 // Choose your color scheme: … [Next] ↑/↓ Navigate · enter Confirm"), and the
 // session sat there with hop's "continue" waiting for an input box.
 const AGY_WELCOME_RE = /Welcome to Antigravity CLI!/;
+// After it, Google's "Terms of Service & Data Use" (lib/agy-firstrun.js), its
+// one box ticked as it comes. Jian, 2026-11-29: "antigravity restart need to
+// handle googles' term of service (choose do not help improve and then
+// done)". Every session moved to a folder that had not finished this sat on
+// it, the "continue" hop owed it waiting behind.
+const agyTermsDone = new Map(); // internalName → when hop pressed Done there
 /**
- * Step through it with Enter, as the person would: the colour scheme agy
- * offers first is kept. Only while that banner is up — never into another
- * of agy's pickers (a permission question is one too). → presses made.
+ * Step through both as the person would: Enter keeps the colour scheme agy
+ * offers first; on the terms the box is cleared, then Done. One key a read,
+ * and only on these two screens — never into another of agy's pickers (a
+ * permission question is one too). A session whose terms come back after
+ * hop pressed Done three times in an hour is left to its person.
+ * → { welcome, terms }: Enters on the welcome, whether Done was pressed.
  */
-async function stepPastAgyWelcome(internalName, displayName) {
-    let pressed = 0;
+async function stepPastAgyFirstRun(internalName, displayName) {
+    const out = { welcome: 0, terms: false, keys: 0 };
+    const name = displayName || internalName;
+    const now = Date.now();
+    const past = (agyTermsDone.get(internalName) || []).filter((t) => now - t < 3600_000);
     let e2 = null;
     try {
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 12; i++) {
             const c = await readRoomComposer(internalName, 'antigravity');
-            if (!c || !c.agyWelcome) break;
+            const keys = c && c.agyWelcome ? '\r' : c && c.agyTerms && past.length < 3 ? c.agyTerms.keys : null;
+            if (!keys) break;
             if (!e2) {
-                e2 = await attachTerminalApiClient(internalName, displayName || internalName, { actor: 'system', label: 'agy welcome', typeOnly: true });
+                e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'agy first run', typeOnly: true });
                 try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
                 await sleepMs(300);
             }
-            await sendTerminalInput(e2, '\r');
-            pressed++;
+            await sendTerminalInput(e2, keys);
+            out.keys++;
+            if (c.agyWelcome) out.welcome++;
+            else if (c.agyTerms.last) { out.terms = true; agyTermsDone.set(internalName, [...past, now]); await sleepMs(1500); break; }
             await sleepMs(1500);
         }
     } finally {
         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
     }
-    if (pressed) log(`[agy] ${displayName || internalName}: stepped past agy's first-run welcome (${pressed}× Enter)`, CYAN);
-    return pressed;
+    if (out.welcome) log(`[agy] ${name}: stepped past agy's first-run welcome (${out.welcome}× Enter)`, CYAN);
+    if (out.terms) log(`[agy] ${name}: answered ${agyFirstRun.SAID}`, CYAN);
+    return out;
 }
 // Claude Code's first run in an account folder it has not set up (hop moved
 // the session there at a limit): theme, security notes, terminal setup, the
@@ -9455,6 +9472,12 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // (Rows of the raw screen: stripped, each \r\n is two line breaks.)
         const now = stripAnsiForSearch(String(d.data).split('\n').slice(-Math.max(1, Number(d.rows) || 50)).join('\n'));
         const agyWelcome = agy && !!r && !r.state.found && AGY_WELCOME_RE.test(now) && /enter Confirm/.test(now);
+        // Its terms of service, after the welcome: the "> [x] Yes, I agree…"
+        // line reads like a box with a draft in it, so it is never one to
+        // type in. `agyTerms`: the next key, or null in a state hop does not know.
+        if (agy && r && agyFirstRun.termsScreen(r.screen)) {
+            return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome: false, agyTermsUp: true, agyTerms: agyFirstRun.termsStep(r.screen), claudeFirstRun: null };
+        }
         // Claude Code's own first run (a folder it had not set up): which screen, and its answer.
         // Its pickers' "❯ option" line reads like the prompt (the option as a
         // suggestion in an empty box), so a first-run screen is never a box to type in.
@@ -9762,8 +9785,13 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
             if (a) {
                 // A turn just started (the phase had not caught up): wait it out.
                 if (a.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
-                // Past agy's first-run welcome first; the message goes on the next pass.
-                if (a.agyWelcome && await stepPastAgyWelcome(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Antigravity's first-run welcome" };
+                // Past agy's first-run welcome and terms first; the message goes on the next pass.
+                if (a.agyWelcome || a.agyTerms) {
+                    const did = await stepPastAgyFirstRun(cb.session, entry.displayName);
+                    if (did.terms) return { ok: false, reason: `waiting: hop answered ${agyFirstRun.SAID}` };
+                    if (did.keys) return { ok: false, reason: "waiting: hop stepped past Antigravity's first-run welcome" };
+                }
+                if (a.agyTermsUp) return { ok: false, reason: "waiting: Antigravity's terms of service are on screen — yours to answer" };
                 if (a.claudeFirstRun && await stepPastClaudeFirstRun(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Claude Code's first-run setup" };
                 if (a.claudeTrust) return await answerClaudeTrust(cb.session, entry.displayName, a.claudeTrust);
                 if (a.standing) return await answerStanding(cb.session, entry.displayName, agent);
@@ -13507,6 +13535,23 @@ async function sweepStuckResumePrompts() {
                 // A Codex screen that only speaks of such a question is left
                 // as it was; a Claude one may yet be on its resume prompt.
                 if (standingKind === 'codex') { standingSeen.delete(s.internalName); continue; }
+            }
+            // agy's first run (its welcome, Google's terms of service) with
+            // nothing queued for the session — one put back after a restart
+            // of the Mac, say. The same minute for its person first.
+            if ((AGY_WELCOME_RE.test(screen) || agyFirstRun.TERMS_WORDS_RE.test(screen)) && sessionAgentKind(s.internalName) === 'antigravity') {
+                let c = null;
+                try { c = await readRoomComposer(s.internalName, 'antigravity'); } catch (e) { continue; }
+                if (c && (c.agyWelcome || c.agyTerms)) {
+                    const since = standingSeen.get(s.internalName) || Date.now();
+                    standingSeen.set(s.internalName, since);
+                    if (Date.now() - since >= 60_000) {
+                        try { await stepPastAgyFirstRun(s.internalName, s.displayName); }
+                        catch (e) { log(`[agy] ${s.internalName}: failed to step past its first run (${e.message})`, YELLOW); }
+                        standingSeen.delete(s.internalName);
+                    }
+                    continue;
+                }
             }
             standingSeen.delete(s.internalName);
             if (!key || !RESUME_PROMPT_RE.test(screen)) continue;

@@ -337,3 +337,68 @@ test("Codex: a line break at the start of its box leaves the `›` alone, and th
   const e = await composer.readComposerFromSerialized(empty, 100, 12);
   assert.equal(e.state.isEmpty, true);
 });
+
+// ---- Codex 0.172: its extra-thought list, and a box scrolled past its top ----
+// The list's shape is Codex's own (its snapshot of the "safety buffering"
+// prompt); the box's is read off a real screen (2026-11-30).
+test("Codex's extra-thought list names no keys, and is still a question on screen, not a draft", async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const standing = require('../lib/standing-answers');
+  const above = ['  The paired change was +0.00033.', '', '  Worked for 10m 59s • 1:11 AM', ''];
+  const withRetry = [...above, '  Giving this request a little extra thought', "  If you'd rather not wait, retry with a faster model. It may be less capable of handling complex requests.", '', '',
+    '› 1. Retry with a faster model', '  2. Dismiss and keep waiting', '  3. Learn more', '',
+    '  No action is required. Codex will keep waiting, and this menu will close when the response is ready.'];
+  const noRetry = [...above, '  Giving this request a little extra thought', '', '', '› 1. Dismiss and keep waiting', '  2. Learn more', '',
+    '  No action is required. Codex will keep waiting, and this menu will close when', '  the response is ready.'];
+  for (const [rows, glyphRow] of [[withRetry, 9], [noRetry, 8]]) {
+    for (const cursor of [`\x1b[${glyphRow};1H`, `\x1b[${glyphRow};3H`, '\x1b[24;1H', '\x1b[?25l']) {
+      const r = await composer.readComposerFromSerialized(rows.join('\r\n') + cursor, 120, 24);
+      assert.equal(r.state.found, false, 'no input box to type into');
+      assert.equal(r.state.menu, true);
+      assert.equal(r.full.found, false, 'so nothing reads as a draft to set aside');
+    }
+  }
+  // hop's answer is the one that changes nothing; never the faster model.
+  const read = async (rows) => (await composer.readComposerFromSerialized(rows.join('\r\n'), 120, 24)).screen;
+  const first = standing.standingStep(await read(withRetry), 'codex', {});
+  assert.deepEqual([first.kind, first.selected, first.want, first.keys, first.ready], ['extra-thought', 1, 2, '\x1b[B', false]);
+  const moved = withRetry.map((l) => (l.startsWith('› 1.') ? '  1.' + l.slice(4) : l.startsWith('  2.') ? '› 2.' + l.slice(4) : l));
+  const second = standing.standingStep(await read(moved), 'codex', {});
+  assert.deepEqual([second.keys, second.ready], ['\r', true], 'Enter only once the › is on Dismiss');
+  const only = standing.standingStep(await read(noRetry), 'codex', {});
+  assert.deepEqual([only.want, only.keys, only.ready], [1, '\r', true]);
+  // The same words in the conversation, an input box under them: nothing to answer.
+  const quoted = [...moved, '', '› ', '', '  GPT-6 high · ~/project'];
+  assert.equal(standing.standingStep(await read(quoted), 'codex', {}), null);
+  assert.equal(standing.standingStep(await read(withRetry), 'claude', {}), null);
+  // A numbered list typed in Codex's own box, with no such note under it, is still a draft.
+  const draft = ['• Done.', '', '› 1. rerun the eval', '  2. then plot the loss', '', '  GPT-6 high · ~/project'].join('\r\n') + '\x1b[4;25H';
+  const d = await composer.readComposerFromSerialized(draft, 100, 12);
+  assert.equal(d.state.found, true);
+  assert.equal(d.full.text, '1. rerun the eval\n2. then plot the loss');
+});
+
+test("Codex: a box scrolled past its top says so, by the dim ↑ that ends its first row", async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const W = 100, H = 40;
+  const body = Array.from({ length: 26 }, (_, i) => `  row ${i} of a long message hop typed, wrapped by the app at the width of the box`);
+  const firstText = '› the first row the box still shows, partway through the message';
+  const first = (mark) => firstText + ' '.repeat(W - 1 - firstText.length) + mark;
+  // Under the text a blank row with the cursor on it (the line break an early Enter left).
+  const screen = (mark) => ['  Worked for 10m 59s • 1:11 AM', '', '⚠ Heads up, you have less than 5% of your weekly limit left.', '', '', first(mark), ...body, '', ''].join('\r\n')
+    + `\x1b[${6 + body.length + 1};3H`;
+  const r = await composer.readComposerFromSerialized(screen('\x1b[2m↑\x1b[22m'), W, H);
+  assert.equal(r.state.found, true);
+  assert.equal(r.full.scrolled, true);
+  assert.match(r.full.text, /^the first row the box still shows, partway through the message\n?\s*row 0 of a long message/);
+  assert.doesNotMatch(r.full.text, /↑/, 'the mark is not text in the box');
+  assert.match(r.full.text, /row 25 of a long message hop typed, wrapped by the app at the width of the box$/);
+  // No mark: the box shows all it holds. A typed ↑ there (not dim) is text.
+  assert.equal((await composer.readComposerFromSerialized(screen(' '), W, H)).full.scrolled, false);
+  const typedArrow = await composer.readComposerFromSerialized(screen('↑'), W, H);
+  assert.equal(typedArrow.full.scrolled, false);
+  const short = ['• Done.', '', '› fix the axis labels', '', '  GPT-6 high · ~/project'].join('\r\n') + '\x1b[3;22H';
+  assert.equal((await composer.readComposerFromSerialized(short, 120, 12, { cursorGhost: false })).full.scrolled, false);
+});

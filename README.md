@@ -344,9 +344,11 @@ Claude too) all go this way. hop never types into a box that has your
 half-typed text in it, and if a message will not submit, hop takes it back
 out of the box rather than leave it there unsent. Should its own messages be
 left there all the same (an agent restarting as hop typed), hop knows them
-for its own on its next visit and sends what is there. Into Antigravity,
-which takes a long message in slowly and reads keys that arrive together as
-a paste, hop's Enter waits until the whole message shows in the box.
+for its own on its next visit and sends what is there. Into Antigravity and
+Codex, which take a long message in slowly and read keys that arrive
+together as a paste, hop's Enter waits until the whole message shows in the
+box. A long message scrolls inside Codex's box, so hop goes by its end
+there, both to tell it has gone and to know it again for its own.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that
@@ -363,9 +365,12 @@ folder to resume in, whether to resume a goal it stopped at a usage limit,
 and its offers to update or switch models (declined). When Codex says "This
 conversation is open in another app" (its desktop app shares the default
 account folder), hop forks the conversation there (`f`) so the session
-carries on; a goal stays with the conversation it was forked from. hop never
-answers a permission prompt, never picks anything that spends money, and
-never sends feedback.
+carries on; a goal stays with the conversation it was forked from. Codex's
+"Giving this request a little extra thought" list, which can stay up in
+place of the input box after the turn has ended, is dismissed ("Dismiss and
+keep waiting") when a message is waiting behind it; hop never picks its
+faster model. hop never answers a permission prompt, never picks anything
+that spends money, and never sends feedback.
 
 A Codex goal you have stopped stays stopped with `hop goal hold <session>`:
 hop then sends that session the plain "continue" after a usage limit, never

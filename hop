@@ -9599,14 +9599,27 @@ const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Image)[^\]]*\]/gi;
 // an app shows for a long paste.
 function boxIsOnly(full, message) {
     if (full.collapsed && !squash(full.text.replace(PLACEHOLDER_RE, ''))) return true;
-    return solid(full.text) === solid(message);
+    return solid(full.text) === solid(message) || boxShowsEndOf(full, message);
 }
-// The box still shows (the start of) the message.
+// A box taller than its room shows only the end of what is in it (Codex
+// scrolls it and marks the first row shown, see lib/composer.js): the end
+// of the message, a good length of it, is then all of it that can be read.
+const SCROLLED_OWN_MIN = 80;
+function boxShowsEndOf(full, message) {
+    if (!full.found || !full.scrolled || full.collapsed) return false;
+    const box = solid(full.text), msg = solid(message);
+    return box.length >= SCROLLED_OWN_MIN && box.length < msg.length && msg.endsWith(box);
+}
+// The box still shows the message: its start, or its end. (The start of a
+// long one scrolls out of a Codex box. Looked for alone, a 3,347-character
+// message whose Enter Codex had read as a line break counted as sent the
+// moment it was typed, and sat in the box 2 hours — 2026-11-30.)
 function boxStillHolds(full, message) {
     if (!full.found) return false;
     if (full.collapsed) return true;
-    const head = solid(message).slice(0, 32);
-    return !!head && solid(full.text).includes(head);
+    const msg = solid(message), box = solid(full.text);
+    const head = msg.slice(0, 32), tail = msg.slice(-32);
+    return !!head && (box.includes(head) || box.endsWith(tail));
 }
 // Someone typed on after the message landed: the box is the message plus more.
 function boxJoinedTyping(full, message) {
@@ -9631,7 +9644,7 @@ function strandedOwnBox(cb, full) {
     const now = Date.now();
     const mine = loadCheckbacks().items.filter((c) => c.session === cb.session && (c.status === 'pending'
         || (c.status === 'delivered' && now - (Number(c.deliveredAt) || 0) < 86_400_000 && messages.typedText(c) !== c.message)));
-    const parts = messages.ownMessagesIn(full.text, mine);
+    const parts = messages.ownMessagesIn(full.text, mine, { scrolled: full.scrolled === true });
     return parts ? { text: full.text, parts } : null;
 }
 // The box that held them has gone: each one still waiting is delivered. The
@@ -9841,10 +9854,27 @@ const deliveriesInFlight = new Set();
 // 2026-11-29; see boxLastRow in lib/composer.js for what followed.)
 const AGY_ENTER_GAP_MS = Number(process.env.HOP_AGY_ENTER_GAP_MS) > 0 ? Number(process.env.HOP_AGY_ENTER_GAP_MS) : 3000;
 const AGY_TYPED_IN_WAIT_MS = Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) > 0 ? Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) : 10_000;
-/** The box read once all of `typed` shows in it (or the wait is over): the last read. */
+// Codex too: it reads an Enter that follows the text closely as part of a
+// paste, a line break. A second after the last of a 3,347-character message
+// was written it had not taken it all in, so hop's Enter became a line
+// break (2026-11-30). Its Enter now waits for the end of the message to
+// show, and then the pause Codex needs between text and a key.
+const CODEX_KEY_AFTER_TEXT_MS = 1000;
+/**
+ * The box read once all of `typed` shows in it (or the wait is over): the
+ * last read. All of it: as many characters as were typed, or the message's
+ * end at the end of the box (the start of a long one scrolls out of a Codex
+ * box).
+ */
 async function whenAllTypedIn(session, agent, typed, first) {
-    const need = solid(typed).length;
-    const whole = (r) => !!r && r.full.found && (r.full.collapsed || solid(r.full.text).length >= need);
+    const msg = solid(typed);
+    const need = msg.length, tail = msg.slice(-32);
+    const whole = (r) => {
+        if (!r || !r.full.found) return false;
+        if (r.full.collapsed) return true;
+        const box = solid(r.full.text);
+        return box.length >= need || (!!tail && box.endsWith(tail));
+    };
     let r = first;
     const until = Date.now() + AGY_TYPED_IN_WAIT_MS;
     while (!whole(r) && Date.now() < until) {
@@ -9969,11 +9999,16 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                     await sendTerminalInput(e2, typed);
                     // Codex folds keys within ~half a second of the text into a
                     // paste (measured: 400ms failed, 1s submitted).
-                    await sleepMs(agent === 'codex' ? 1000 : 500);
+                    await sleepMs(agent === 'codex' ? CODEX_KEY_AFTER_TEXT_MS : 500);
                 }
                 if (gated && !alreadyTyped && !ownBox) {
                     let t = await readRoomComposer(cb.session, agent);
-                    if (agent === 'antigravity') t = await whenAllTypedIn(cb.session, agent, typed, t);
+                    if (agent === 'antigravity' || agent === 'codex') {
+                        const first = t;
+                        t = await whenAllTypedIn(cb.session, agent, typed, t);
+                        // (The text was still arriving: Codex's pause counts from its end.)
+                        if (agent === 'codex' && t !== first) await sleepMs(CODEX_KEY_AFTER_TEXT_MS);
+                    }
                     if (t && t.full.found) {
                         if (t.state.isEmpty) return { ok: false, reason: "the message didn't reach the input box; trying again" };
                         if (boxJoinedTyping(t.full, typed)) {

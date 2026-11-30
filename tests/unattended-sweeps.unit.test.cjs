@@ -312,7 +312,78 @@ test("agy: a second Enter waits three seconds for the first to be read alone", (
   const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
   assert.match(SRC, /^const AGY_ENTER_GAP_MS = .* : 3000;$/m);
   assert.match(body, /await sleepMs\(agent === 'antigravity' \? AGY_ENTER_GAP_MS : 1500\);/);
-  assert.match(body, /if \(agent === 'antigravity'\) t = await whenAllTypedIn\(cb\.session, agent, typed, t\);/);
+  assert.match(body, /if \(agent === 'antigravity' \|\| agent === 'codex'\) \{\s+const first = t;\s+t = await whenAllTypedIn\(cb\.session, agent, typed, t\);/);
+});
+
+// ---- Codex: a long message whose top has scrolled out of the box -----------
+// Codex shows a box taller than its room from the cursor up and marks the
+// first row shown with a dim "↑" (`full.scrolled`): only the end of what is
+// in it can be read. A 3,347-character message, its Enter read by Codex as a
+// line break, counted as sent because its start no longer showed, and then
+// read as someone's long draft: the session lost two hours (2026-11-30).
+const LONG_FROM = { fromSession: 's_a', fromName: 'leader', fromAgent: 'antigravity' };
+const longBody = Array.from({ length: 60 }, (_, i) => `step ${i}: fit the model on fold ${i % 5} and write the table`).join('\n') + '\nreply ending DONE-07.';
+const boxHelpers = () => vm.runInNewContext(`const squash = (t) => String(t || '').replace(/\\s+/g, ' ').trim();
+  ${constSource('solid')} ${constSource('PLACEHOLDER_RE')} ${constSource('SCROLLED_OWN_MIN')}
+  ${fnSource('boxShowsEndOf')} ${fnSource('boxIsOnly')} ${fnSource('boxStillHolds')}
+  ({ boxShowsEndOf, boxIsOnly, boxStillHolds })`, {});
+test("Codex: a message whose top has scrolled out of the box is still in the box", () => {
+  const messages = require('../lib/messages');
+  const cb = { ...checkbacks.normalizeCheckback({ session: 's_b', message: longBody, idle: true, queued: true, ...LONG_FROM }, Date.now()), id: 'cb_long' };
+  const typed = messages.typedText(cb);
+  const { boxStillHolds, boxIsOnly, boxShowsEndOf } = boxHelpers();
+  const shown = typed.slice(900); // what the box shows: the end
+  const box = (text, extra = {}) => ({ found: true, text, rows: 30, collapsed: false, scrolled: false, ...extra });
+  assert.equal(boxStillHolds(box(shown, { scrolled: true }), typed), true, 'its end is there: not sent');
+  assert.equal(boxStillHolds(box(shown + '\n', { scrolled: true }), typed), true, 'with the line break an early Enter left');
+  assert.equal(boxStillHolds(box(shown), typed), true, 'the mark is not needed to press Enter again');
+  assert.equal(boxStillHolds(box(typed), typed), true);
+  assert.equal(boxStillHolds(box(''), typed), false, 'gone: sent');
+  assert.equal(boxStillHolds(box('a draft of my own about step 3'), typed), false);
+  assert.equal(boxStillHolds({ found: false, text: '', collapsed: false }, typed), false);
+  // "Already typed, unsent": the whole message, or (in a scrolled box) a good length of its end.
+  assert.equal(boxIsOnly(box(typed), typed), true);
+  assert.equal(boxIsOnly(box(shown, { scrolled: true }), typed), true);
+  assert.equal(boxIsOnly(box(shown), typed), false, 'not scrolled: the box is all there is, and it is not the message');
+  assert.equal(boxShowsEndOf(box(typed.slice(-40), { scrolled: true }), typed), false, 'too little to tell');
+  assert.equal(boxShowsEndOf(box(shown + ' and my own words', { scrolled: true }), typed), false);
+  assert.equal(boxShowsEndOf(box(typed.slice(900, 1800), { scrolled: true }), typed), false, 'its middle is not its end');
+});
+
+test("Codex: hop's own message, only its end showing in a scrolled box, is sent as it sits", () => {
+  const messages = require('../lib/messages');
+  const now = Date.now();
+  const sent = { ...checkbacks.normalizeCheckback({ session: 's_b', message: longBody, idle: true, queued: true, ...LONG_FROM }, now - 2 * 3600_000), id: 'cb_long', status: 'delivered', deliveredAt: now - 2 * 3600_000 };
+  const next = { ...checkbacks.normalizeCheckback({ session: 's_b', message: 'Proceed with the task above and reply when done.', idle: true, queued: true, ...LONG_FROM }, now - 600_000), id: 'cb_next' };
+  const store = { items: [sent, next] };
+  const strandedOwnBox = vm.runInNewContext(`${fnSource('strandedOwnBox')}; strandedOwnBox`, { Date, Number, messages, loadCheckbacks: () => store });
+  const end = messages.typedText(sent).slice(900);
+  const box = (text, scrolled) => ({ found: true, text, rows: 30, collapsed: false, scrolled });
+  assert.deepEqual(strandedOwnBox({ session: 's_b', id: 'cb_next' }, box(end, true)).parts.map((c) => c.id), ['cb_long']);
+  assert.deepEqual(strandedOwnBox({ session: 's_b', id: 'cb_next' }, box(`${end}\n${messages.typedText(next)}`, true)).parts.map((c) => c.id), ['cb_long', 'cb_next'], 'and a whole one typed after it');
+  assert.equal(strandedOwnBox({ session: 's_b', id: 'cb_next' }, box(end, false)), null, 'a box that shows all it holds: this is not a message of hop\'s');
+  assert.equal(strandedOwnBox({ session: 's_b', id: 'cb_next' }, box(`${end} plus what I am typing`, true)), null);
+  assert.equal(strandedOwnBox({ session: 's_b', id: 'cb_next' }, box(end.slice(-60), true)), null, 'a few last words are not enough');
+});
+
+test("Codex: hop's Enter waits for the end of a long message to show, then Codex's pause again", async () => {
+  const message = '[hop message from session "a" (a Codex agent, not your user).] ' + longBody;
+  const clock = { now: 0, slept: 0, read: 1 };
+  const box = (text, extra = {}) => ({ state: { found: true, isEmpty: !text }, full: { found: true, text, collapsed: false, ...extra } });
+  // Arriving: the first 1,200 characters, then (scrolled) up to 2,400, then its end.
+  const reads = [box(message.slice(0, 1200)), box(message.slice(600, 2400), { scrolled: true }), box(message.slice(1500), { scrolled: true })];
+  const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000;
+    const solid = (t) => String(t || '').replace(/\\s+/g, '');
+    ${fnSource('whenAllTypedIn')}; whenAllTypedIn`, {
+    Date: { now: () => clock.now },
+    sleepMs: async (ms) => { clock.now += ms; clock.slept += ms; },
+    readRoomComposer: async () => { const r = reads[Math.min(clock.read, reads.length - 1)]; clock.read++; return r; }
+  });
+  const last = await whenAllTypedIn('s_x', 'codex', message, reads[0]);
+  assert.equal(last, reads[2], 'the read that shows its end');
+  assert.equal(clock.slept, 800);
+  const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
+  assert.match(body, /if \(agent === 'codex' && t !== first\) await sleepMs\(CODEX_KEY_AFTER_TEXT_MS\);/);
 });
 
 // ---- agy's folder-trust question after an account move ----------------------

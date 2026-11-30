@@ -104,6 +104,20 @@ test('whoever wrote to you may be answered, for a day', () => {
   assert.equal(mayAnswer(items, 'b', 'a', NOW + 25 * 60 * M), false, 'not forever');
 });
 
+test("a scrolled box shows only the end of hop's own message: enough of it is still told from a draft", () => {
+  const long = normalizeCheckback({ session: 's_b', message: Array.from({ length: 40 }, (_, i) => `step ${i}: run fold ${i % 5} and record the loss`).join('\n') + '\nreply ending DONE.', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW);
+  const after = normalizeCheckback({ session: 's_b', message: 'A second note, typed after the long one.', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW + M);
+  const all = [long, after];
+  const end = typedText(long).slice(700);
+  assert.equal(ownMessagesIn(end, all), null, 'a box that shows all it holds');
+  assert.deepEqual(ownMessagesIn(end, all, { scrolled: true }).map((x) => x.id), [long.id]);
+  assert.deepEqual(ownMessagesIn(`${end}\n${typedText(after)}`, all, { scrolled: true }).map((x) => x.id), [long.id, after.id]);
+  assert.deepEqual(ownMessagesIn(typedText(long), all, { scrolled: true }).map((x) => x.id), [long.id], 'whole ones as before');
+  assert.equal(ownMessagesIn(`${end} and my own words`, all, { scrolled: true }), null);
+  assert.equal(ownMessagesIn(typedText(long).slice(700, 1100), all, { scrolled: true }), null, 'its middle is not its end');
+  assert.equal(ownMessagesIn(typedText(long).slice(-50), all, { scrolled: true }), null, 'too little to tell');
+});
+
 test("a box holding only hop's own messages, one or several run together, is told from a draft", () => {
   const a = normalizeCheckback({ session: 's_b', message: 'Wave 4 is done: see results/wave4.md', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW);
   const b = normalizeCheckback({ session: 's_b', message: 'The second handoff, with a longer note.', idle: true, queued: true, fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' }, NOW + M);

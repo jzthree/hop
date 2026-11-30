@@ -170,9 +170,16 @@ test("a message for a conversation stopped at a usage limit waits; hop's continu
   const stops = { burrow: { at: Date.now() - 3600_000, text: 'limit' }, old: { at: Date.now() - 8 * 86_400_000, text: 'limit' } };
   const heldAtLimit = run(`${constSource('LIMIT_HOLD_MS')} ${fnSource('heldAtLimit')}; heldAtLimit`, {
     readTurnInfo: (name) => (name === 'shell' ? null : { agent: 'codex' }),
-    sessionLimitStop: (name) => stops[name] || null
+    sessionLimitStop: (name) => stops[name] || null,
+    // A Codex that lost its sign-in while running (runCodexSignInSweep): held
+    // while the sweep knows its process still sits on that ending.
+    sessionSignInStop: (name) => (name === 'unsigned' || name === 'unsigned-restarted-elsewhere' ? { at: 77, text: 'sign in again' } : null),
+    signInStale: new Map([['unsigned', 77]])
   });
   const now = Date.now();
+  assert.match(heldAtLimit({ session: 'unsigned' }, { agent: 'codex' }, now), /lost its sign-in/);
+  assert.equal(heldAtLimit({ session: 'unsigned', ifStopped: true }, { agent: 'codex' }, now), null, "hop's continue after the restart");
+  assert.equal(heldAtLimit({ session: 'unsigned-restarted-elsewhere' }, { agent: 'codex' }, now), null, 'an ending under a Codex started since holds nothing');
   assert.match(heldAtLimit({ session: 'burrow' }, { agent: 'codex' }, now), /stopped at a usage limit/);
   assert.equal(heldAtLimit({ session: 'burrow', ifStopped: true }, { agent: 'codex' }, now), null, "hop's own continue");
   assert.equal(heldAtLimit({ session: 'burrow', sendNow: true }, { agent: 'codex' }, now), null, 'send now means now');
@@ -204,8 +211,11 @@ test('whether it is still stopped: read from Claude and Codex conversations; Ant
   const still = run(`${fnSource('sessionStillAtLimit')}; sessionStillAtLimit`, {
     sessionAgentKind: (n) => kinds[n],
     sessionLimitStop: (n, agent) => { assert.equal(agent, kinds[n]); return stops[n] || null; },
+    sessionSignInStop: (n) => (n === 'x_unsigned' ? { at: 1, text: 'sign in again' } : null),
     readPromptAt: (n) => prompts[n] || 0
   });
+  kinds.x_unsigned = 'codex';
+  assert.equal(still('x_unsigned', 1000), true, 'a Codex that lost its sign-in still waits for its continue');
   assert.deepEqual(['c_stopped', 'c_going', 'x_stopped', 'x_going', 'g', 'g_typed'].map((n) => still(n, 1000)), [true, false, true, false, true, false]);
   assert.equal(still('g_typed'), true, 'with no time to go by, it is assumed to wait');
 });

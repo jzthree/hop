@@ -149,3 +149,144 @@ test('a healthy fleet costs one process listing and nothing else', async () => {
     assert.equal(env.calls.restores.length, 0);
     assert.equal(env.calls.logs.length, 0);
 });
+
+// ---- a Codex whose sign-in was replaced under it ------------------------------
+
+test('when a session’s codex started is read from ps, the newest if several', () => {
+    const now = Date.parse('2026-11-29T23:00:00Z');
+    assert.equal(h.parseEtime('05:07'), 307_000);
+    assert.equal(h.parseEtime('1:02:03'), 3_723_000);
+    assert.equal(h.parseEtime('2-03:04:05'), 183_845_000);
+    assert.equal(h.parseEtime('soon'), null);
+    const text = [
+        `  101 2-00:00:00 ${launch('s_a')}`,
+        `  102    30:00 ${launch('s_a')}`,
+        `  103    10:00 ${launch('s_b')}`,
+        `  104    01:00 node /opt/homebrew/bin/codex -c shell_environment_policy.set.HOP_SESSION=s_a`,
+        `  105    00:05 ${REPL}`
+    ].join('\n');
+    assert.equal(h.codexStartedAt(text, 's_a', now), now - 30 * 60_000);
+    assert.equal(h.codexStartedAt(text, 's_b', now), now - 10 * 60_000);
+    assert.equal(h.codexStartedAt(text, 's_c', now), null);
+});
+
+const u = require('../lib/agent-usage');
+const checkbacksLib = require('../lib/checkbacks');
+function signInEnv({ entries, stops, started, phase = 'idle', box = { working: false, state: { found: true, isEmpty: true } }, busy = false, history = [], loggedIn = true, authAt = 0, env = {}, restoreWorks = true }) {
+    const calls = { restores: [], records: [], logs: [], queued: [] };
+    const restarts = [...history];
+    const items = [];
+    const sandbox = {
+        codexHelpers: { codexStartedAt: (ps, session) => (session in started ? started[session] : null) },
+        agentUsage: u, checkbacks: checkbacksLib, Date, Promise, Map, Number, Math, process: { env },
+        log: (m) => calls.logs.push(m), DIM: '', CYAN: '', YELLOW: '',
+        psAgeSnapshot: async () => 'ps',
+        listAllSessionEntriesRuntimeFirst: async () => ({ runtimeAvailable: true, entries }),
+        agentPhaseFieldsForAll: async (list) => new Map(list.map((e) => [e.internalName, { agentPhase: phase }])),
+        sessionSignInStop: (n) => stops[n] || null,
+        continuePending: (n) => items.some((c) => c.session === n && c.status === 'pending'),
+        agentHomesLib: { defaultHome: () => '/home/.codex' }, os: { homedir: () => '/home' },
+        listAgentHomes: () => [{ dir: '/home/.codex' }], probeAgentLogin: async () => ({ loggedIn }),
+        fs: { statSync: () => ({ mtimeMs: authAt }) }, path,
+        readRoomComposer: async () => box,
+        loadCodexRestarts: () => restarts,
+        recordCodexRestart: (r) => { restarts.push(r); calls.records.push(r); },
+        loadCheckbacks: () => ({ items }), saveCheckbacks: () => {},
+        restoreSavedSessions: async (opts) => {
+            calls.restores.push(opts);
+            if (opts.dryRun) return { skipped: busy ? [{ name: 'x', reason: 'busy — mid-turn' }] : [] };
+            return { restored: restoreWorks ? opts.only : [] };
+        }
+    };
+    const code = `let shuttingDown = false; const CODEX_SIGNIN_SWEEP_STUCK_MS = 600000; const CODEX_SIGNIN_CONTINUES = 3;
+        let codexSignInSweepBusy = false, codexSignInSweepStartedAt = 0; let signInWaiting = [];
+        const signInStale = new Map(), signInContinues = new Map(), signInLogged = new Map();
+        ${fnSource('queueSignInContinue')}; ${fnSource('runCodexSignInSweep')};
+        ({ sweep: runCodexSignInSweep, stale: signInStale, waiting: () => signInWaiting })`;
+    return { ...vm.runInNewContext(code, sandbox), calls, items, stops, started };
+}
+
+test('a codex that lost its sign-in is restarted in place and told to continue, once', async () => {
+    const now = Date.now();
+    const env = signInEnv({
+        entries: [live('s_a'), live('s_ok')],
+        stops: { s_a: { at: now - 5 * 60_000, text: 'x' } },
+        started: { s_a: now - 8 * 3600_000, s_ok: now - 3600_000 }
+    });
+    await env.sweep();
+    const real = env.calls.restores.filter((r) => !r.dryRun);
+    assert.deepEqual(real.map((r) => Array.from(r.only)), [['s_a']]);
+    assert.equal(real[0].replaceIdleAgent, true);
+    assert.equal(env.calls.restores[0].dryRun, true, 'it checks first');
+    assert.equal(env.calls.records[0].why, 'sign-in');
+    assert.equal(env.items.length, 1);
+    assert.match(env.items[0].message, /^Continue where you left off/);
+    assert.equal(env.items[0].ifStopped, true, 'not typed into a conversation that carried on');
+    assert.equal(env.stale.get('s_a'), now - 5 * 60_000, 'other messages wait meanwhile');
+    // The new process is up, the continue not typed yet: nothing more is done.
+    env.started.s_a = Date.now();
+    await env.sweep();
+    await env.sweep();
+    assert.equal(env.calls.restores.filter((r) => !r.dryRun).length, 1);
+    assert.equal(env.items.length, 1);
+    // It was typed and the turn began: the ending is gone, and so is the hold.
+    env.items[0].status = 'delivered';
+    delete env.stops.s_a;
+    await env.sweep();
+    assert.equal(env.stale.size, 0);
+    assert.equal(env.calls.restores.filter((r) => !r.dryRun).length, 1);
+});
+
+test('an old ending under a codex somebody started since is left alone', async () => {
+    const now = Date.now();
+    const env = signInEnv({ entries: [live('s_a'), live('s_gone')], stops: { s_a: { at: now - 3 * 86_400_000, text: 'x' }, s_gone: { at: now - 60_000, text: 'x' } }, started: { s_a: now - 86_400_000 } });
+    await env.sweep();
+    assert.equal(env.calls.restores.length, 0);
+    assert.equal(env.items.length, 0);
+    assert.equal(env.stale.size, 0, 'and its messages are not held');
+});
+
+test('no restart while working, typed into or busy; none for a signed-out folder; none twice for a refused one', async () => {
+    const now = Date.now();
+    const base = { entries: [live('s_a')], stops: { s_a: { at: now - 60_000, text: 'x' } }, started: { s_a: now - 3600_000 } };
+    for (const extra of [{ phase: 'working' }, { box: { working: false, state: { found: true, isEmpty: false } } }, { box: null }, { busy: true }, { loggedIn: false }, { env: { HOP_CODEX_RESTART: '0' } }]) {
+        const env = signInEnv({ ...base, ...extra });
+        await env.sweep();
+        assert.equal(env.calls.restores.filter((r) => !r.dryRun).length, 0, JSON.stringify(extra));
+        assert.equal(env.items.length, 0, JSON.stringify(extra));
+    }
+    const signedOut = signInEnv({ ...base, loggedIn: false });
+    await signedOut.sweep();
+    assert.match(signedOut.waiting()[0].reason, /signed out/);
+    // Restarted five minutes ago, and the turn after that ended the same way.
+    const refused = signInEnv({ ...base, history: [{ at: now - 5 * 60_000, session: 's_a', why: 'sign-in', restarted: true }], started: { s_a: now - 5 * 60_000 }, authAt: now - 3600_000 });
+    await refused.sweep();
+    assert.equal(refused.calls.restores.length, 0);
+    assert.match(refused.waiting()[0].reason, /refuses the sign-in/);
+});
+
+test('a crowd that lost its sign-in together restarts one per sweep', async () => {
+    const now = Date.now();
+    const env = signInEnv({ entries: [live('s_a'), live('s_b')], stops: { s_a: { at: now - 60_000, text: 'x' }, s_b: { at: now - 50_000, text: 'x' } }, started: { s_a: now - 3600_000, s_b: now - 3600_000 } });
+    await env.sweep();
+    assert.equal(env.calls.restores.filter((r) => !r.dryRun).length, 1);
+    assert.equal(env.waiting()[0].reason, 'next in line');
+    env.started.s_a = Date.now();
+    await env.sweep();
+    assert.deepEqual(env.calls.restores.filter((r) => !r.dryRun).map((r) => Array.from(r.only)[0]), ['s_a', 's_b']);
+});
+
+test('a restart that did not happen queues nothing; a continue that starts no turn is not typed for ever', async () => {
+    const now = Date.now();
+    const failed = signInEnv({ entries: [live('s_a')], stops: { s_a: { at: now - 60_000, text: 'x' } }, started: { s_a: now - 3600_000 }, restoreWorks: false });
+    await failed.sweep();
+    assert.equal(failed.calls.records[0].restarted, false);
+    assert.equal(failed.items.length, 0);
+    const env = signInEnv({ entries: [live('s_a')], stops: { s_a: { at: now - 60_000, text: 'x' } }, started: { s_a: now - 3600_000 } });
+    await env.sweep();
+    env.started.s_a = Date.now();
+    env.items[0].status = 'delivered'; // typed, yet the conversation still ends where it did
+    for (let i = 0; i < 5; i++) await env.sweep();
+    assert.equal(env.items.length, 1, 'not again within the pause');
+    assert.equal(env.calls.restores.filter((r) => !r.dryRun).length, 1);
+});

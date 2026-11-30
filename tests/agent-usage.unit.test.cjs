@@ -135,6 +135,46 @@ test('Codex: a last turn that ended on the usage limit is stopped', () => {
   assert.equal(u.codexLimitStop(jsonl(done({ message: 'stream disconnected', codex_error_info: 'other' }))), null);
 });
 
+test('Codex: a last turn that ended on a replaced sign-in is told from a usage limit and from other refusals', () => {
+  const done = (error, timestamp = '2026-11-29T22:59:56Z') => ({ timestamp, type: 'event_msg', payload: { type: 'task_complete', last_agent_message: null, error } });
+  const replaced = { message: 'Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.', codex_error_info: 'unauthorized' };
+  const tail = jsonl({ type: 'event_msg', payload: { type: 'task_started' } }, { type: 'response_item', payload: { type: 'message', role: 'user' } }, done(replaced));
+  assert.deepEqual(u.codexSignInStop(tail), { at: Date.parse('2026-11-29T22:59:56Z'), text: replaced.message });
+  assert.equal(u.codexLimitStop(tail), null);
+  // A turn begun since, by anyone, means it has carried on.
+  assert.equal(u.codexSignInStop(jsonl(done(replaced), { type: 'event_msg', payload: { type: 'task_started' } })), null);
+  // Other endings are not this one: a usage limit, a refusal with other words, a clean end.
+  assert.equal(u.codexSignInStop(jsonl(done({ message: 'You’ve hit your usage limit.', codex_error_info: 'usage_limit_exceeded' }))), null);
+  assert.equal(u.codexSignInStop(jsonl(done({ message: 'Your account is not allowed to use this model.', codex_error_info: 'unauthorized' }))), null);
+  assert.equal(u.codexSignInStop(jsonl(done(null))), null);
+  // Quoted in a message (the keep-working notes quote it), it is not an ending.
+  assert.equal(u.codexSignInStop(jsonl({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: replaced.message }] } }, done(null))), null);
+});
+
+test('a replaced sign-in: restart once, then only tell it; a refused or signed-out folder is the person’s', () => {
+  const now = Date.parse('2026-11-29T23:05:00Z');
+  const stop = { at: now - 5 * 60_000, text: 'x' };
+  const home = { loggedIn: true, authAt: now - 80 * 60_000 };
+  assert.deepEqual(u.planForSignInStop({ stop, home, history: [], now }), { action: 'restart' });
+  // Signed out: starting Codex again would only meet the login screen.
+  assert.equal(u.planForSignInStop({ stop, home: { loggedIn: false, authAt: 0 }, history: [], now }).action, 'wait');
+  assert.equal(u.planForSignInStop({ stop, home: null, history: [], now }).action, 'wait');
+  // hop restarted it since that ending: it needs telling, not another restart.
+  assert.deepEqual(u.planForSignInStop({ stop, home, history: [{ at: now - 60_000 }], now }), { action: 'continue' });
+  // The restarted Codex was refused too, the sign-in unchanged: no loop.
+  const again = { at: now - 30_000, text: 'x' };
+  const refused = u.planForSignInStop({ stop: again, home, history: [{ at: now - 3 * 60_000 }], now });
+  assert.equal(refused.action, 'wait');
+  assert.match(refused.reason, /sign in again/);
+  // The folder was signed in again after hop's restart: the same thing, anew — after the pause.
+  const changed = { loggedIn: true, authAt: now - 60_000 };
+  assert.equal(u.planForSignInStop({ stop: again, home: changed, history: [{ at: now - 3 * 60_000 }], now }).action, 'wait');
+  assert.deepEqual(u.planForSignInStop({ stop: again, home: changed, history: [{ at: now - 11 * 60_000 }], now: now }), { action: 'restart' });
+  // A sign-in that keeps changing is left to the person.
+  const many = Array.from({ length: 6 }, (_, i) => ({ at: now - (i + 2) * 3600_000 }));
+  assert.equal(u.planForSignInStop({ stop: again, home: changed, history: many, now }).action, 'wait');
+});
+
 // ---- the decision ----------------------------------------------------------
 
 const account = (dir, rows, more = {}) => ({

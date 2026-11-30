@@ -7431,12 +7431,26 @@ const LIMIT_HOLD_MS = 7 * 86_400_000;
 function heldAtLimit(cb, entry, now) {
     if (cb.ifStopped || cb.sendNow || cb.force) return null;
     const kind = entry.agent === 'antigravity' ? null : (readTurnInfo(cb.session)?.agent || entry.agent);
+    // A Codex whose sign-in was replaced under it ends every turn at once,
+    // unanswered (runCodexSignInSweep): the message waits for the restart.
+    if (kind === 'codex') {
+        const signIn = sessionSignInStop(cb.session);
+        if (signIn && signInStale.get(cb.session) === signIn.at) return 'waiting: this Codex lost its sign-in while it was running and answers nothing (hop restarts it, then this goes)';
+    }
     const stop = kind === 'claude' || kind === 'codex' ? sessionLimitStop(cb.session, kind) : null;
     if (!stop || now - (Number(stop.at) || now) >= LIMIT_HOLD_MS) return null;
     return 'waiting: the session is stopped at a usage limit (it goes once hop moves it to another account, or the limit resets)';
 }
 /** { at, text } when the session's conversation ends on its agent's usage-limit notice. */
 function sessionLimitStop(internalName, agent) {
+    return sessionStops(internalName, agent)?.limit || null;
+}
+/** { at, text } when a Codex session's last turn ended on its sign-in having been replaced under it (agentUsage.codexSignInStop). */
+function sessionSignInStop(internalName) {
+    return sessionStops(internalName, 'codex')?.signIn || null;
+}
+/** How the session's conversation ends, read from its tail: { limit, signIn }, each { at, text } or null. */
+function sessionStops(internalName, agent) {
     try {
         let file = null;
         if (agent === 'claude') {
@@ -7451,7 +7465,8 @@ function sessionLimitStop(internalName, agent) {
         const hit = limitStopCache.get(file);
         if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.stop;
         const tail = readFileTail(file);
-        const stop = agent === 'claude' ? agentUsage.claudeLimitStop(tail) : agentUsage.codexLimitStop(tail);
+        const stop = agent === 'claude' ? { limit: agentUsage.claudeLimitStop(tail), signIn: null }
+            : { limit: agentUsage.codexLimitStop(tail), signIn: agentUsage.codexSignInStop(tail) };
         if (limitStopCache.size > 500) limitStopCache.clear();
         limitStopCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, stop });
         return stop;
@@ -7545,7 +7560,7 @@ function sessionStillAtLimit(internalName, since = 0) {
     const agent = sessionAgentKind(internalName);
     if (agent === 'antigravity') return !(since > 0 && readPromptAt(internalName) > since);
     if (agent !== 'claude' && agent !== 'codex') return true;
-    return !!sessionLimitStop(internalName, agent);
+    return !!sessionLimitStop(internalName, agent) || (agent === 'codex' && !!sessionSignInStop(internalName));
 }
 /**
  * Spend a banked reset on `plan.target` and, when `plan.move`, move the
@@ -7788,6 +7803,123 @@ async function runCodexHelperSweep() {
     }
 }
 
+// ---- A Codex whose sign-in was replaced under it ----------------------------
+// An account folder signed in to another account (or signed out) while a
+// Codex runs in it — the default folder is the Codex desktop app's too —
+// leaves that Codex with a sign-in it can no longer renew: every turn ends
+// in under a second on "Your access token could not be refreshed because you
+// have since logged out or signed in to another account", and the message
+// that began it is never answered. Nothing flags it: the turn is "done".
+// Every 30s hop looks for a live Codex whose conversation ends that way and
+// whose process is older than that ending, restarts it in place while its
+// input box is empty (the same conversation, the folder's sign-in as it is
+// now) and tells it to continue. One per sweep. Not when the folder is
+// signed out, nor again when the restarted Codex is refused too
+// (agentUsage.planForSignInStop): then it is listed as waiting for the
+// person. Off with HOP_CODEX_RESTART=0, as the helper restarts are.
+const CODEX_SIGNIN_SWEEP_MS = 30_000;
+const CODEX_SIGNIN_SWEEP_STUCK_MS = 10 * 60_000;
+const CODEX_SIGNIN_CONTINUES = 3;         // per stop: a continue that starts no turn is not typed for ever
+let codexSignInSweepBusy = false, codexSignInSweepStartedAt = 0;
+let signInWaiting = [];                   // for the Accounts page, beside accountWaiting
+const signInStale = new Map();            // session -> the stop (its at) its Codex still sits on: messages wait (heldAtLimit)
+const signInContinues = new Map();        // session -> { stopAt, count, lastAt }
+const signInLogged = new Map();           // session -> why it waits, logged when it changes
+function psAgeSnapshot() {
+    return new Promise((resolve) => {
+        execFile('/bin/ps', ['-axww', '-o', 'pid=,etime=,command='], { maxBuffer: 32 * 1024 * 1024, timeout: 15_000 },
+            (err, stdout) => resolve(err ? null : String(stdout || '')));
+    });
+}
+function queueSignInContinue(internalName, stopAt) {
+    const seen = signInContinues.get(internalName);
+    const now = Date.now();
+    const count = seen && seen.stopAt === stopAt ? seen.count : 0;
+    if (count >= CODEX_SIGNIN_CONTINUES || (count && now - seen.lastAt < agentUsage.SIGN_IN_RULES.cooldownMs)) return false;
+    signInContinues.set(internalName, { stopAt, count: count + 1, lastAt: now });
+    const cb = checkbacks.normalizeCheckback({
+        session: internalName, idle: true, queued: true, from: 'hop', createdBy: 'system',
+        message: 'Continue where you left off: your last turn was cut off before it could answer. (hop restarted Codex in this session, because the account folder it runs in was signed in to another account while it was running.)'
+    }, now);
+    cb.ifStopped = true;
+    loadCheckbacks().items.push(cb);
+    saveCheckbacks();
+    return true;
+}
+async function runCodexSignInSweep() {
+    if (shuttingDown || process.env.HOP_CODEX_RESTART === '0') return;
+    if (codexSignInSweepBusy && Date.now() - codexSignInSweepStartedAt < CODEX_SIGNIN_SWEEP_STUCK_MS) return;
+    codexSignInSweepBusy = true;
+    codexSignInSweepStartedAt = Date.now();
+    try {
+        const snapshot = await listAllSessionEntriesRuntimeFirst();
+        if (!snapshot.runtimeAvailable) return;
+        const stopped = (snapshot.entries || []).filter((e) => e.live === true && e.agent === 'codex')
+            .map((entry) => ({ entry, stop: sessionSignInStop(entry.internalName) })).filter((x) => x.stop);
+        for (const k of [...signInStale.keys()]) if (!stopped.some((x) => x.entry.internalName === k)) signInStale.delete(k);
+        for (const k of [...signInLogged.keys()]) if (!stopped.some((x) => x.entry.internalName === k)) signInLogged.delete(k);
+        if (!stopped.length) { signInWaiting = []; return; }
+        const ps = await psAgeSnapshot();
+        if (!ps) return;
+        const phases = await agentPhaseFieldsForAll(stopped.map((x) => x.entry));
+        const waiting = [];
+        const waits = (entry, name, reason, until = null) => {
+            waiting.push({ session: entry.internalName, name, agent: 'codex', reason, until });
+            if (signInLogged.get(entry.internalName) !== reason) log(`[codex-signin] ${name}: its Codex lost its sign-in — ${reason}`, DIM);
+            signInLogged.set(entry.internalName, reason);
+        };
+        let acted = false;
+        for (const { entry, stop } of stopped) {
+            const session = entry.internalName;
+            const name = entry.displayName || session;
+            const now = Date.now();
+            // Any restart of hop's own counts (a helper clean-up after that ending
+            // left a fresh Codex with the message still unanswered).
+            const history = loadCodexRestarts().filter((r) => r.session === session && r.restarted === true);
+            const last = history.reduce((m, r) => Math.max(m, r.at), 0);
+            const startedAt = codexHelpers.codexStartedAt(ps, session, now);
+            // No Codex running there, or one somebody started since (it has the
+            // folder's sign-in as it is now): that ending is history.
+            if (startedAt == null || (startedAt > stop.at && last < stop.at)) { signInStale.delete(session); signInLogged.delete(session); continue; }
+            signInStale.set(session, stop.at);
+            if (phases.get(session)?.agentPhase === 'working') continue;
+            if (continuePending(session, stop.at)) continue;
+            if (acted) { waiting.push({ session, name, agent: 'codex', reason: 'next in line', until: null }); continue; }
+            const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome('codex', os.homedir());
+            const home = listAgentHomes('codex').find((h) => h.dir === homeDir);
+            const login = home ? await probeAgentLogin('codex', home).catch(() => null) : null;
+            let authAt = 0;
+            try { authAt = fs.statSync(path.join(homeDir, 'auth.json')).mtimeMs; } catch (e) { /* signed out */ }
+            const plan = agentUsage.planForSignInStop({ stop, home: { loggedIn: login?.loggedIn === true, authAt }, history, now });
+            if (plan.action === 'wait') { waits(entry, name, plan.reason, plan.until || null); continue; }
+            if (plan.action === 'continue') {
+                if (queueSignInContinue(session, stop.at)) { log(`[codex-signin] ${name}: restarted already — told to continue`, CYAN); acted = true; }
+                continue;
+            }
+            // Whatever is typed in its box would be lost with the old process.
+            const box = await readRoomComposer(session, 'codex').catch(() => null);
+            if (!box || box.working || !box.state?.found || !box.state.isEmpty) { waits(entry, name, box?.working ? 'the restart waits: it is working' : 'the restart waits: its input box is not empty or not on screen'); continue; }
+            const probe = await restoreSavedSessions({ dryRun: true, includeAgents: true, only: [session], replaceIdleAgent: true });
+            const busy = (probe?.skipped || []).find((x) => /busy/.test(String(x.reason || '')));
+            if (busy) { waits(entry, name, `the restart waits (${busy.reason})`); continue; }
+            const result = await restoreSavedSessions({ includeAgents: true, only: [session], replaceIdleAgent: true });
+            const restarted = (result?.restored || []).length > 0;
+            recordCodexRestart({ at: Date.now(), session, name, why: 'sign-in', restarted });
+            if (restarted) {
+                signInLogged.delete(session);
+                queueSignInContinue(session, stop.at);
+                log(`[codex-signin] ${name}: its account folder was signed in again while it ran, and its last turn ended on that — restarted it in place and told it to continue`, CYAN);
+            } else log(`[codex-signin] ${name}: lost its sign-in, and the restart did not happen`, YELLOW);
+            acted = true;
+        }
+        signInWaiting = waiting;
+    } catch (e) {
+        log(`[codex-signin] sweep failed: ${e?.message || e}`, YELLOW);
+    } finally {
+        codexSignInSweepBusy = false;
+    }
+}
+
 /** What the Accounts page shows. */
 async function accountsOverview({ refresh = false, cached = false } = {}) {
     const state = loadAccountsState();
@@ -7796,7 +7928,7 @@ async function accountsOverview({ refresh = false, cached = false } = {}) {
     return {
         autoSwitch: state.autoSwitch,
         agents,
-        waiting: accountWaiting,
+        waiting: [...accountWaiting, ...signInWaiting],
         actions: state.actions.filter((a) => ['move', 'resume', 'reset'].includes(a.kind)).slice(-8).reverse()
             .map((a) => ({ at: a.at, kind: a.kind, name: a.name, agent: a.agent, from: label(a.agent, a.from), to: label(a.agent, a.to), why: a.why || null, paid: a.paid === true }))
     };
@@ -26419,6 +26551,8 @@ async function main() {
         // Codex sessions whose helper servers have piled up: restarted while idle.
         setTimeout(runCodexHelperSweep, 5 * 60_000).unref?.();
         setInterval(runCodexHelperSweep, CODEX_HELPER_SWEEP_MS).unref?.();
+        setTimeout(runCodexSignInSweep, 45_000).unref?.();
+        setInterval(runCodexSignInSweep, CODEX_SIGNIN_SWEEP_MS).unref?.();
         // hop's own copies of its sessions' agy conversations (agy deletes old ones).
         setTimeout(runAgyArchiveSweep, 60_000).unref?.();
         setInterval(runAgyArchiveSweep, AGY_ARCHIVE_SWEEP_MS).unref?.();

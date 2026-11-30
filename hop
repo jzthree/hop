@@ -3359,7 +3359,7 @@ const CLAUDE_UI_RE = /bypass permissions on|shift\+tab to cycle|Welcome back|esc
 const TRUST_PROMPT_RE = /Quick\s*safety\s*check|Yes,?\s*I\s*trust\s*this\s*folder|Is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust/i;
 const AGY_TRUST_RE = /Do you trust the contents of this project\?/;
 // Trust-dialog reading lives in lib/trust-dialog.js so it can be unit-tested.
-const { trustDialogWorkspace, trustDialogAnswer, samePath } = require('./lib/trust-dialog.js');
+const { trustDialogWorkspace, trustDialogAnswer, trustDialogUp, samePath } = require('./lib/trust-dialog.js');
 // Claude Code's input box at the foot of the screen, with no startup question
 // (workspace trust, the resume choice) open beneath it: a relaunched claude
 // with nothing left to answer. A dialog's text further up the screen is an old
@@ -9580,7 +9580,9 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         }
         // Its trust question looks the same way ("❯ No, exit"): no box either.
         // What it names, against the session's own folder, says whose it is.
-        if (agent === 'claude' && r && TRUST_PROMPT_RE.test(now)) {
+        // (A dialog's rows, not its words in a reply: an agent that quoted the
+        // options once had every message to it held as a trust question.)
+        if (agent === 'claude' && r && TRUST_PROMPT_RE.test(now) && trustDialogUp(now)) {
             const cwd = getEffectiveSessionConfig(internalName)?.cwd || null;
             return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun: null, claudeTrust: trustDialogAnswer(now, cwd) };
         }

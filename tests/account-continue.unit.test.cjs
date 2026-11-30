@@ -69,11 +69,12 @@ test('a dialog answered long ago, scrolled up by the conversation, does not coun
 
 // ---- queued once per stop, marked "only if still stopped" --------------------
 
-function continueEnv(items, { goals = {} } = {}) {
+function continueEnv(items, { goals = {}, held = [] } = {}) {
   const store = { items };
   let saved = 0;
   const env = run(`${fnSource('continuePending')}; ${fnSource('continueMessageFor')}; ${fnSource('codexGoalStatusFor')}; ${fnSource('queueContinue')}; ({ continuePending, queueContinue })`, {
     checkbacks, loadCheckbacks: () => store, saveCheckbacks: () => { saved++; },
+    goalHeld: (n) => held.includes(n),
     sessionAgentKind: (n) => (n.startsWith('x_') ? 'codex' : 'claude'),
     readTurnInfo: (n) => ({ sessionId: `thread-${n}` }),
     getSessionConfig: () => ({ env: { CODEX_HOME: '/h/.codex_b' } }), getEffectiveSessionConfig: () => null,
@@ -89,6 +90,66 @@ test("a Codex goal stopped at the limit is picked up again with /goal resume", (
   assert.equal(env.queueContinue('x_done', 'Continue where you left off.').message, 'Continue where you left off.');
   assert.equal(env.queueContinue('x_none', 'Continue where you left off.').message, 'Continue where you left off.');
   assert.equal(env.queueContinue('burrow', 'Continue where you left off.').message, 'Continue where you left off.', 'Claude has no goals file');
+});
+
+test("a goal its person put on hold is not picked up again: the plain continue goes", () => {
+  const env = continueEnv([], { goals: { 'thread-x_goal': 'usage_limited', 'thread-x_other': 'usage_limited' }, held: ['x_goal'] });
+  assert.equal(env.queueContinue('x_goal', 'Continue where you left off.').message, 'Continue where you left off.');
+  assert.equal(env.queueContinue('x_other', 'Continue where you left off.').message, '/goal resume', 'a hold is one session\'s');
+});
+
+// ---- the hold itself ---------------------------------------------------------
+function holdEnv({ sessions = ['x_goal', 's_abc'], names = { s_abc: 'puffin-codex' }, items = [] } = {}) {
+  const files = new Map();
+  const store = { items };
+  const logs = [];
+  let saved = 0;
+  const env = run(`const CYAN = ''; const GOAL_HOLDS_FILE = '/h/.hop2/goal-holds.json';
+    ${fnSource('loadGoalHolds')}; ${fnSource('goalHeld')}; ${fnSource('listGoalHolds')}; ${fnSource('setGoalHold')}; ({ goalHeld, listGoalHolds, setGoalHold })`, {
+    JSON, Array, String, Date,
+    fs: { readFileSync: (f) => { if (!files.has(f)) throw new Error('ENOENT'); return files.get(f); } },
+    writePrivateFile: (f, data) => files.set(f, data),
+    resolveSessionInternalName: (n) => (sessions.includes(n) ? n : Object.keys(names).find((k) => names[k] === n) || `s_${n}`),
+    getEffectiveSessionConfig: (n) => (sessions.includes(n) ? {} : null), hopSessionExists: () => false,
+    getSessionDisplayName: (n) => names[n] || null,
+    loadCheckbacks: () => store, saveCheckbacks: () => { saved++; },
+    log: (line) => logs.push(line)
+  });
+  return { ...env, files, store, logs, saved: () => saved };
+}
+
+test('hop goal hold: by either name, kept in a file, lifted again; an unknown session is refused', () => {
+  const env = holdEnv();
+  assert.equal(env.goalHeld('s_abc'), false);
+  const r = env.setGoalHold('puffin-codex', true, { note: 'stopped by its person', by: 'CEO' });
+  assert.deepEqual({ ok: r.ok, held: r.held, name: r.name, session: r.session, was: r.was }, { ok: true, held: true, name: 'puffin-codex', session: 's_abc', was: false });
+  assert.equal(env.goalHeld('s_abc'), true);
+  assert.equal(env.goalHeld('x_goal'), false);
+  assert.equal(env.setGoalHold('x_goal', true).ok, true);
+  assert.deepEqual(env.listGoalHolds().map((h) => [h.session, h.name, h.note, h.by]), [['s_abc', 'puffin-codex', 'stopped by its person', 'CEO'], ['x_goal', 'x_goal', '', '']]);
+  // Twice is once.
+  assert.equal(env.setGoalHold('s_abc', true).was, true);
+  assert.equal(env.listGoalHolds().length, 2);
+  assert.match(env.setGoalHold('nobody', true).error, /No session named "nobody"/);
+  const off = env.setGoalHold('s_abc', false);
+  assert.deepEqual({ held: off.held, was: off.was }, { held: false, was: true });
+  assert.equal(env.goalHeld('s_abc'), false);
+  assert.equal(env.goalHeld('x_goal'), true);
+  assert.equal(env.logs.length, 3, 'said once per change');
+});
+
+test('a "/goal resume" hop already owes the session goes when its goal is put on hold; nothing else does', () => {
+  const items = [
+    { id: 'a', session: 's_abc', status: 'pending', createdBy: 'system', from: 'hop', message: '/goal resume' },
+    { id: 'b', session: 's_abc', status: 'pending', createdBy: 'system', from: 'hop', message: 'Continue where you left off.' },
+    { id: 'c', session: 's_abc', status: 'pending', createdBy: 'user', from: 'you', message: '/goal resume' },
+    { id: 'd', session: 'x_goal', status: 'pending', createdBy: 'system', from: 'hop', message: '/goal resume' },
+    { id: 'e', session: 's_abc', status: 'delivered', createdBy: 'system', from: 'hop', message: '/goal resume' }
+  ];
+  const env = holdEnv({ items });
+  assert.equal(env.setGoalHold('s_abc', true).dropped, 1);
+  assert.deepEqual(items.map((c) => c.status), ['cancelled', 'pending', 'pending', 'pending', 'delivered']);
+  assert.equal(env.saved(), 1);
 });
 
 test('the continue is marked to go only to a conversation still stopped at the limit', () => {

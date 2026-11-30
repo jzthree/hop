@@ -362,6 +362,12 @@ and its offers to update or switch models (declined). hop never answers a
 permission prompt, never picks anything that spends money, and never sends
 feedback.
 
+A Codex goal you have stopped stays stopped with `hop goal hold <session>`:
+hop then sends that session the plain "continue" after a usage limit, never
+`/goal resume`, and answers "Leave paused" when Codex asks. Messages and
+check-backs still reach it, so it works in ordinary turns. `hop goal release
+<session>` lifts the hold and `hop goal` lists them.
+
 Antigravity's first run in an account folder is stepped through the same
 way: its colour-scheme welcome is confirmed as offered, and on Google's
 "Terms of Service & Data Use" the "help improve Antigravity CLI" box is

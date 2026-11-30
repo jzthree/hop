@@ -7519,7 +7519,55 @@ function continuePending(internalName, stopAt = 0) {
 // and leaves the goal stopped; /goal resume picks the goal up again.
 function continueMessageFor(internalName, message) {
     if (sessionAgentKind(internalName) !== 'codex') return message;
+    if (goalHeld(internalName)) return message; // its person stopped this goal: a plain turn, the goal stays stopped
     return codexGoalStatusFor(internalName) === 'usage_limited' ? '/goal resume' : message;
+}
+// ---- Goals hop leaves stopped (`hop goal hold`) ------------------------------
+// Jian, 2026-11-29, of two Codex goal runs: "lets stop both goals then - i
+// feel codex in goals mode generally perform poolry". Both had just stopped
+// at a usage limit, which is the one stop hop undoes by itself ("/goal
+// resume" after the move to an account with room, "Resume goal" when Codex
+// asks). A hold says this session's goal is its person's to restart: hop
+// sends the plain "continue" and answers "Leave paused". Messages and
+// check-backs go as ever, so the session works in ordinary turns.
+const GOAL_HOLDS_FILE = path.join(HOME_DIR, 'goal-holds.json');
+function loadGoalHolds() {
+    try { const j = JSON.parse(fs.readFileSync(GOAL_HOLDS_FILE, 'utf8')); return Array.isArray(j.items) ? j.items.filter((h) => h && typeof h.session === 'string') : []; }
+    catch (e) { return []; }
+}
+function goalHeld(internalName) {
+    return !!internalName && loadGoalHolds().some((h) => h.session === internalName);
+}
+/** The holds, each with its session's name as it is now. */
+function listGoalHolds() {
+    return loadGoalHolds().map((h) => ({ ...h, name: getSessionDisplayName(h.session) || h.name || h.session }));
+}
+/**
+ * Put a session's goal on hold, or lift the hold. `name`: a session by
+ * either of its names. → { ok, held, name, was } or { error }.
+ */
+function setGoalHold(name, hold, { note = '', by = '' } = {}) {
+    const session = resolveSessionInternalName(String(name || ''), String(name || ''));
+    if (!session || !(getEffectiveSessionConfig(session) || hopSessionExists(session))) return { error: `No session named "${String(name || '').slice(0, 80)}".` };
+    const items = loadGoalHolds();
+    const was = items.some((h) => h.session === session);
+    const shown = getSessionDisplayName(session) || session;
+    const rest = items.filter((h) => h.session !== session);
+    if (hold) rest.push({ session, name: shown, at: Date.now(), by: String(by || '').slice(0, 80), note: String(note || '').slice(0, 300) });
+    try { writePrivateFile(GOAL_HOLDS_FILE, JSON.stringify({ items: rest }, null, 2)); }
+    catch (e) { return { error: `Could not save it: ${e.message}` }; }
+    // A "/goal resume" hop already owes the session would undo the hold.
+    let dropped = 0;
+    if (hold) {
+        for (const cb of loadCheckbacks().items) {
+            if (cb.session === session && cb.status === 'pending' && cb.createdBy === 'system' && cb.from === 'hop' && String(cb.message || '').trim() === '/goal resume') {
+                cb.status = 'cancelled'; cb.lastError = "its goal is on hold (hop goal hold)"; dropped++;
+            }
+        }
+        if (dropped) saveCheckbacks();
+    }
+    if (was !== !!hold) log(`[goal] ${shown}: ${hold ? 'its goal is on hold — hop leaves it stopped' : 'the hold on its goal is lifted'}${by ? ` (${by})` : ''}`, CYAN);
+    return { ok: true, held: !!hold, name: shown, session, was, dropped };
 }
 /** The folder a Codex session's conversation last worked in, by its history, or null. */
 function codexThreadCwdFor(internalName) {
@@ -9489,6 +9537,7 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         const standing = r && (agent === 'claude' || agent === 'codex')
             ? standingAnswers.standingStep(r.screen, agent, agent === 'codex' ? {
                 goalStatus: /Resume paused goal\?/.test(now) ? codexGoalStatusFor(internalName) : null,
+                goalHeld: /Resume paused goal\?/.test(now) && goalHeld(internalName),
                 threadCwd: /Working directory · resume/.test(now) ? codexThreadCwdFor(internalName) : null
             } : {})
             : null;
@@ -18942,6 +18991,28 @@ happens until someone clicks it.
         // send with hop send; people read here.
         // Apps in the sidebar (lib/pinned-apps.js): pin a server shown with
         // hop port, or take it off. { name, label } / { name }.
+        // Goals hop leaves stopped (`hop goal hold`): the list, and
+        // { session, hold, note } to put one on hold or lift it.
+        if (parsedUrl.pathname === '/api/goal-holds' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ holds: listGoalHolds() }));
+            return;
+        }
+        if (parsedUrl.pathname === '/api/goal-holds' && req.method === 'POST') {
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
+            req.on('end', () => {
+                let input;
+                try { input = JSON.parse(body || '{}'); } catch (e) { input = null; }
+                const fromSession = input && input.fromSession ? resolveSessionInternalName(String(input.fromSession), String(input.fromSession)) : null;
+                const r = input && typeof input === 'object'
+                    ? setGoalHold(input.session, input.hold !== false, { note: typeof input.note === 'string' ? input.note : '', by: fromSession ? (getSessionDisplayName(fromSession) || fromSession) : (resolveActor(req) === 'agent' ? 'an agent' : 'you') })
+                    : { error: 'Invalid request body' };
+                res.writeHead(r.error ? 400 : 200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(r));
+            });
+            return;
+        }
         if ((parsedUrl.pathname === '/api/apps/pin' || parsedUrl.pathname === '/api/apps/unpin') && req.method === 'POST') {
             let body = '';
             req.on('data', (chunk) => { body += chunk; if (body.length > 4096) req.destroy(); });
@@ -22247,7 +22318,7 @@ async function attachToAllSessions(existingTunnel) {
 const KNOWN_COMMANDS = [
     'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
-    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'notify', 'whoami', 'new',
+    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
     'mail', 'registration', 'canonical', 'desktop'
 ];
 
@@ -22422,6 +22493,8 @@ const HELP_SECTIONS = [
         `hop port <port> [name]    Expose a local web server (live proxy, WebSocket-safe); --standalone to detach`,
         `hop pin <name|port> [label]  Give a server shown with hop port its own place in the sidebar`,
         `hop unpin <name|port>     Take it off the sidebar (it stays in its session's Views)`,
+        `hop goal hold <session>   Leave that session's Codex goal stopped: hop no longer resumes it after a usage limit`,
+        `hop goal release <session>  Lift the hold; hop goal lists the holds`,
     ] },
     { title: 'Maintenance', lines: [
         `hop health [--restart]    Check tunnel health (--restart forces a tunnel restart)`,
@@ -24527,6 +24600,35 @@ async function main() {
         catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
         if (!res || res.status !== 200 || !res.data?.ok) { log(res?.data?.error || 'Failed.', RED); process.exit(1); }
         console.log(unpin ? `${res.data.shown} is off the sidebar (it is still in Views).` : `${res.data.shown} is in the sidebar as "${res.data.app.label}".`);
+        process.exit(0);
+    }
+
+    // `hop goal hold <session> [why]` / `hop goal release <session>` / `hop
+    // goal`: a Codex goal hop leaves stopped (see GOAL_HOLDS_FILE).
+    if (process.argv[2] === 'goal') {
+        const sub = process.argv[3] || 'list';
+        const positional = process.argv.slice(4).filter((a) => !a.startsWith('-'));
+        const state = isServerRunning();
+        if (!state) { printNotRunningError(); process.exit(1); }
+        if (sub === 'list') {
+            let res;
+            try { res = await callLocalApi(state, '/api/goal-holds', 'GET'); } catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
+            const holds = res?.data?.holds || [];
+            if (!holds.length) console.log('No goal is on hold: hop resumes a Codex goal that stopped at a usage limit.');
+            for (const h of holds) console.log(`${h.name}  on hold since ${new Date(h.at).toLocaleString()}${h.by ? `  by ${h.by}` : ''}${h.note ? `  — ${h.note}` : ''}`);
+            process.exit(0);
+        }
+        if ((sub !== 'hold' && sub !== 'release') || !positional[0]) {
+            log('Usage: hop goal hold <session> [why]   (hop leaves its Codex goal stopped)\n       hop goal release <session>\n       hop goal                        (the holds)', YELLOW);
+            process.exit(1);
+        }
+        let res;
+        try { res = await callLocalApi(state, '/api/goal-holds', 'POST', { session: positional[0], hold: sub === 'hold', note: positional.slice(1).join(' '), fromSession: process.env.HOP_SESSION || '' }); }
+        catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
+        if (!res || res.status !== 200 || !res.data?.ok) { log(res?.data?.error || 'Failed.', RED); process.exit(1); }
+        console.log(res.data.held
+            ? `${res.data.name}: its goal is on hold. hop sends no "/goal resume" and answers "Leave paused"; messages still go.${res.data.dropped ? ` (${res.data.dropped} waiting "/goal resume" dropped.)` : ''}`
+            : res.data.was ? `${res.data.name}: the hold is lifted. hop resumes its goal after a usage limit again.` : `${res.data.name} had no hold.`);
         process.exit(0);
     }
 

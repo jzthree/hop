@@ -87,6 +87,14 @@ test("Codex's paused goal: resumed when Codex stopped it at a limit, left as it 
     assert.match(left.said, /Leave paused/);
   }
   assert.equal(standingStep(GOAL(2), 'codex', { goalStatus: 'paused' }).keys, ENTER);
+  // On hold (hop goal hold): left paused whatever Codex's own status says.
+  for (const status of ['usage_limited', 'paused', 'active', undefined]) {
+    const held = standingStep(GOAL(1), 'codex', { goalStatus: status, goalHeld: true });
+    assert.equal(held.want, 2, String(status));
+    assert.equal(held.keys, DOWN);
+    assert.match(held.said, /Leave paused: this session's goal is on hold/);
+  }
+  assert.equal(standingStep(GOAL(2), 'codex', { goalStatus: 'usage_limited', goalHeld: true }).keys, ENTER);
   // Its status unknown: nobody's guess.
   assert.equal(standingStep(GOAL(1), 'codex', {}), null);
   assert.equal(standingStep(GOAL(1), 'codex', { goalStatus: 'active' }), null);

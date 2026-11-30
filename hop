@@ -3360,6 +3360,11 @@ const TRUST_PROMPT_RE = /Quick\s*safety\s*check|Yes,?\s*I\s*trust\s*this\s*folde
 const AGY_TRUST_RE = /Do you trust the contents of this project\?/;
 // Trust-dialog reading lives in lib/trust-dialog.js so it can be unit-tested.
 const { trustDialogWorkspace, trustDialogAnswer, trustDialogUp, samePath } = require('./lib/trust-dialog.js');
+// Claude Code's trust dialog up on this screen — its rows, with no input
+// line under them — not its words in a conversation. hop answers a dialog,
+// and takes a session parked at one for restartable: a reply that quoted the
+// options must do neither.
+const claudeTrustDialogOn = (screen) => TRUST_PROMPT_RE.test(screen) && trustDialogUp(screen);
 // Claude Code's input box at the foot of the screen, with no startup question
 // (workspace trust, the resume choice) open beneath it: a relaunched claude
 // with nothing left to answer. A dialog's text further up the screen is an old
@@ -3369,7 +3374,7 @@ function claudeInputReady(screen) {
     const lines = String(screen || '').split('\n').map((l) => l.trim()).filter(Boolean);
     if (!lines.length) return false;
     const foot = lines.slice(-12).join('\n');
-    if (TRUST_PROMPT_RE.test(foot) || RESUME_PROMPT_RE.test(foot)) return false;
+    if (claudeTrustDialogOn(foot) || RESUME_PROMPT_RE.test(foot)) return false;
     return CLAUDE_FOOTER_RE.test(lines.slice(-4).join('\n')) && lines.slice(-8).some((l) => /^[❯>](\s|$)/.test(l));
 }
 // The transport cloudflared uses to reach Cloudflare's edge. Its default is
@@ -9552,7 +9557,8 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // Its folder-trust question, a list too: which folder it names says whose it is.
         if (agy && r) {
             const shown = r.screen.join('\n');
-            if (AGY_TRUST_RE.test(shown) && /Yes, I trust this folder/.test(shown)) {
+            // (Its rows, no input line under them: not a reply that speaks of it.)
+            if (AGY_TRUST_RE.test(shown) && /Yes, I trust this folder/.test(shown) && trustDialogUp(shown, '>')) {
                 const cwd = getEffectiveSessionConfig(internalName)?.cwd || null;
                 return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome: false, claudeFirstRun: null, agyTrust: trustDialogAnswer(shown, cwd) };
             }
@@ -9582,7 +9588,7 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // What it names, against the session's own folder, says whose it is.
         // (A dialog's rows, not its words in a reply: an agent that quoted the
         // options once had every message to it held as a trust question.)
-        if (agent === 'claude' && r && TRUST_PROMPT_RE.test(now) && trustDialogUp(now)) {
+        if (agent === 'claude' && r && claudeTrustDialogOn(now)) {
             const cwd = getEffectiveSessionConfig(internalName)?.cwd || null;
             return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun: null, claudeTrust: trustDialogAnswer(now, cwd) };
         }
@@ -10995,7 +11001,7 @@ async function sweepRestoreReconcile() {
             // process gone, a shell prompt under it — was "answered" every
             // tick, typing digits into the shell (motif, 2026-09-10).
             const settledMs = now - Math.max(exp.lastDriveAt || 0, exp.recordedAt || 0);
-            if (TRUST_PROMPT_RE.test(text) && alive && settledMs >= 6000) {
+            if (claudeTrustDialogOn(text) && alive && settledMs >= 6000) {
                 const trust = trustDialogAnswer(text, exp.cwd);
                 if (trust.ours) {
                     if (!exp.trustAnsweredAt || now - exp.trustAnsweredAt > 20_000) {
@@ -11118,7 +11124,7 @@ async function roomIsRedoable(entry) {
         const grid = await getRoomGridPreviewShared(entry.internalName);
         text = String(grid?.text || '');
     } catch (e) { return { ok: false, reason: 'screen unavailable' }; }
-    if (TRUST_PROMPT_RE.test(text)) return { ok: true, reason: 'parked at the workspace-trust dialog' };
+    if (claudeTrustDialogOn(text)) return { ok: true, reason: 'parked at the workspace-trust dialog' };
     if (RESUME_PROMPT_RE.test(text)) return { ok: true, reason: 'parked at the resume prompt' };
     // An agent at its prompt is not redoable for a repair restore, but it
     // IS safe to restart on purpose (an account switch): `agentIdle` says so
@@ -11564,7 +11570,7 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 // first seconds after launch, and an answer sent then reaches
                 // a claude that has not asked yet (the Enter lands on whatever
                 // it shows next — for this dialog, the default "No, exit").
-                const dialogLive = TRUST_PROMPT_RE.test(screen) && Date.now() - job.since >= 6000 && (() => {
+                const dialogLive = claudeTrustDialogOn(screen) && Date.now() - job.since >= 6000 && (() => {
                     const recId = readClaudeSessionRecord(job.plan.internalName)?.sessionId;
                     const fg = getRuntimeSessionMetadata(job.plan.internalName)?.foregroundProcess;
                     return (!!recId && claudeProcessRunning(recId)) || (!!fg && !isShellProcName(fg));

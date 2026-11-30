@@ -30,8 +30,8 @@ const run = (code, sandbox) => vm.runInNewContext(code, { Date, Math, JSON, Numb
 
 // ---- the relaunched claude is ready for it --------------------------------------
 
-const ready = run(`${['TRUST_PROMPT_RE', 'RESUME_PROMPT_RE', 'CLAUDE_FOOTER_RE'].map(constSource).join('\n')}
-  ${fnSource('claudeInputReady')}; claudeInputReady`, {});
+const ready = run(`${['TRUST_PROMPT_RE', 'RESUME_PROMPT_RE', 'CLAUDE_FOOTER_RE', 'claudeTrustDialogOn'].map(constSource).join('\n')}
+  ${fnSource('claudeInputReady')}; claudeInputReady`, { trustDialogUp: require('../lib/trust-dialog.js').trustDialogUp });
 
 test('the input box at the foot of the screen, nothing asked: ready', () => {
   const screen = [
@@ -58,6 +58,11 @@ test('a startup question open at the foot of the screen: not ready', () => {
   assert.equal(ready(resume), false);
   assert.equal(ready(''), false);
   assert.equal(ready('jian@mac ~ % '), false, 'a shell is not claude');
+});
+
+test("the dialog's words in the last lines of a reply, the input box under them: ready", () => {
+  const talk = ['⏺ Its options are:', '  1. Yes, I trust this folder', '  2. No, exit', '', '❯ ', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n');
+  assert.equal(ready(talk), true);
 });
 
 test('a dialog answered long ago, scrolled up by the conversation, does not count', () => {

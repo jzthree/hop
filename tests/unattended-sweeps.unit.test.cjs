@@ -435,3 +435,38 @@ test("the trust question is answered for the session's own folder only, and thre
   clock.now += 30_000;
   assert.match((await answer('s_a', 'a', ours, 'Antigravity')).reason, /still up after hop answered it three times — yours to answer/);
 });
+
+// ---- a trust dialog, or a conversation about one ----------------------------
+// hop answers a trust dialog and takes a session parked at one for
+// restartable. A reply that only quoted the dialog's options held every
+// message to its session (2026-11-30); by the same reading a named restart
+// would have taken that session, mid-turn, for one parked at the dialog.
+test("a session at work whose reply quotes the trust dialog is not one parked at it", async () => {
+  const { trustDialogUp } = require('../lib/trust-dialog.js');
+  const verdictFor = (text, fg) => vm.runInNewContext(`${constSource('TRUST_PROMPT_RE')} ${constSource('RESUME_PROMPT_RE')} ${constSource('CLAUDE_UI_RE')}
+    ${constSource('claudeTrustDialogOn')} ${fnSource('roomIsRedoable')}; roomIsRedoable`, {
+    trustDialogUp, String,
+    getRoomGridPreviewShared: async () => ({ text }),
+    screenSaysWorking: (t) => /esc to interrupt/.test(t),
+    isShellProcName: (p) => !p || /^-?(zsh|bash)$/.test(p)
+  })({ internalName: 's_x', foregroundProcess: fg });
+  const working = ['⏺ Its options are:', '  1. Yes, I trust this folder', '  2. No, exit', '', '✻ Working… (2m 10s · esc to interrupt)', '',
+    '────────────────────', '❯ ', '────────────────────', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'].join('\n');
+  const w = await verdictFor(working, 'claude');
+  assert.equal(w.ok, false, 'not restartable');
+  assert.equal(w.agentIdle, false, 'and mid-turn');
+  assert.match(w.reason, /claude is running/);
+  const dialog = [' Accessing workspace:', '', ' /Users/me/proj', '', ' Quick safety check: Is this a project you created or one you trust?', '',
+    ' ❯ 1. Yes, I trust this folder', '   2. No, exit', '', ' Enter to confirm · Esc to cancel'].join('\n');
+  const d = await verdictFor(dialog, 'claude');
+  assert.deepEqual([d.ok, d.reason], [true, 'parked at the workspace-trust dialog']);
+});
+
+test("every path that acts on a trust dialog asks for its rows, not its words", () => {
+  const uses = SRC.split('\n').filter((l) => /TRUST_PROMPT_RE\.test\(/.test(l));
+  // Its one definition, and two places that only ask whether anything of Claude's is on screen.
+  assert.equal(uses.length, 3);
+  assert.ok(uses.some((l) => /^const claudeTrustDialogOn = \(screen\) => TRUST_PROMPT_RE\.test\(screen\) && trustDialogUp\(screen\);$/.test(l)));
+  assert.equal(uses.filter((l) => /CLAUDE_UI_RE\.test\(text\) \|\| TRUST_PROMPT_RE\.test\(text\)/.test(l)).length, 2);
+  assert.match(SRC, /AGY_TRUST_RE\.test\(shown\) && \/Yes, I trust this folder\/\.test\(shown\) && trustDialogUp\(shown, '>'\)/);
+});

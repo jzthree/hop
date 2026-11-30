@@ -62,3 +62,33 @@ test('the dialog\'s words inside a reply are not a dialog (2026-11-30: a reply q
     assert.equal(trustDialogUp('     60 + * ("Quick safety check…", "❯ 1. Yes, I trust this folder", "  No, exit").'), false);
     assert.equal(trustDialogUp(''), false);
 });
+
+// A reply can begin a row with the dialog's words (a numbered list, a quoted
+// screen, a line that wraps there). What tells it from the dialog is what is
+// under it: a conversation has the app's input line there, a dialog has not.
+// hop types the answer into a dialog and takes a session parked at one for
+// restartable, so this is what keeps both away from a session at work.
+test('the dialog\'s rows with the input line under them are a conversation about it', () => {
+    const box = ['', '────────────────────────────────', '❯ ', '────────────────────────────────', '  ⏵⏵ bypass permissions on (shift+tab to cycle)'];
+    const list = ['⏺ Claude Code asks, for /Users/me/proj:', '', '  Quick safety check: Is this a project you created or one you trust?', '  1. Yes, I trust this folder', '  2. No, exit'];
+    assert.equal(trustDialogUp([...list, ...box].join('\n')), false);
+    // A quoted screen, highlight mark and all; and a draft in the box.
+    assert.equal(trustDialogUp([' ❯ 1. Yes, I trust this folder', '   2. No, exit', ' Enter to confirm · Esc to cancel', '', '❯ so which did it choose', '  ⏵⏵ bypass permissions on'].join('\n')), false);
+    // Above another question of Claude's (a permission prompt): not this dialog either.
+    assert.equal(trustDialogUp(['  2. No, exit', '', '⏺ Bash(rm -rf build)', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No, and tell Claude what to do differently (esc)'].join('\n')), false);
+    // The dialog itself: its own ❯ is on one of its rows, nothing under them but the key hint.
+    assert.equal(trustDialogUp(classic), true);
+    assert.equal(trustDialogUp(preapproval), true);
+    assert.equal(trustDialogUp([' Accessing workspace:', '', ' /Users/me/proj', '', ' Quick safety check: Is this a project you created or one you trust?', '', ' ❯ 1. Yes, I trust this folder', '   2. No, exit', '', ' Enter to confirm · Esc to cancel'].join('\n')), true);
+});
+
+test("agy's trust question is told the same way, by its own input line (>)", () => {
+    const dialog = ['Accessing workspace:', '', '/work/project-a', '', 'Do you trust the contents of this project?', '', '> Yes, I trust this folder', '  No, exit', '', '  ↑/↓ Navigate · enter Confirm'];
+    assert.equal(trustDialogUp(dialog.join('\n'), '>'), true);
+    assert.equal(trustDialogUp(dialog.slice(0, 7).join('\n'), '>'), true, 'half drawn');
+    const onNo = dialog.map((l) => (l === '> Yes, I trust this folder' ? '  Yes, I trust this folder' : l === '  No, exit' ? '> No, exit' : l));
+    assert.equal(trustDialogUp(onNo.join('\n'), '>'), true);
+    // A reply that lists the options, agy's box under it.
+    const talk = ['  After an account move agy asks "Do you trust the contents of this project?" with:', '  Yes, I trust this folder', '  No, exit', '', '─'.repeat(60), '> ', '─'.repeat(60), '  auto · high'];
+    assert.equal(trustDialogUp(talk.join('\n'), '>'), false);
+});

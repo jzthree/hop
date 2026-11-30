@@ -344,7 +344,9 @@ Claude too) all go this way. hop never types into a box that has your
 half-typed text in it, and if a message will not submit, hop takes it back
 out of the box rather than leave it there unsent. Should its own messages be
 left there all the same (an agent restarting as hop typed), hop knows them
-for its own on its next visit and sends what is there.
+for its own on its next visit and sends what is there. Into Antigravity,
+which takes a long message in slowly and reads keys that arrive together as
+a paste, hop's Enter waits until the whole message shows in the box.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that

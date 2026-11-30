@@ -246,3 +246,94 @@ test("a tall draft in Codex's box, which has no rules round it, is found from th
   assert.equal(sh.state.text, 'fix the axis labels');
   assert.equal(sh.state.strategy, 'cursor-prompt');
 });
+
+// ---- agy: a line break at the start of the box, and a box 18 rows tall -------
+// Shapes read off a real agy 1.5.20 screen (2026-11-30). agy shows what is
+// typed after a line break on the rows under its `>`, each indented two, and
+// echoes every prompt sent under a short rule in its transcript.
+const AGY_W = 120;
+const agyRule = '─'.repeat(AGY_W);
+const agyEcho = ['─'.repeat(60), '> [hop message from session "a" (a Codex agent, not your user).] an earlier message, sent', '  and wrapped under it', '', '  Noted; continuing to drain the queued messages.', ''];
+const agyStatus = [' '.repeat(90) + 'auto · Gemini 4 Carbon · high'];
+const AGY_OPTS = { cursorGhost: false, greyGhost: true };
+
+test("agy: text typed after a line break sits under the `>`, and the box is not empty", async (t) => {
+  // A line break got into an empty box (two of hop's Enters, read together
+  // as a paste). hop's next message went in after it, the box still read as
+  // empty ("the message didn't reach the input box"), so no Enter followed.
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const text = ['  [hop message from session "b" (a Codex agent, not your user).] Test 2 producer handoff: please hold the bulk', '  extraction until the scorer supplies its subset map.'];
+  const rows = [...agyEcho, agyRule, '>', ...text, agyRule, ...agyStatus];
+  const at = `\x1b[${agyEcho.length + 2 + text.length};${text[text.length - 1].length + 1}H`;
+  const r = await composer.readComposerFromSerialized(rows.join('\r\n') + at, AGY_W, 30, AGY_OPTS);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.isEmpty, false, 'the rows under the `>` are the box too');
+  assert.match(r.state.text, /^\[hop message from session "b".*subset map\.$/);
+  assert.match(r.full.text, /^\n\[hop message from session "b"/, 'the line break is still there to see');
+  assert.equal(r.full.text.replace(/\s+/g, ''), text.join('').replace(/\s+/g, ''));
+  // Only the line break in it: nothing typed. (What goes in next is read.)
+  const only = [...agyEcho, agyRule, '>', '', agyRule, ...agyStatus].join('\r\n') + `\x1b[${agyEcho.length + 3};3H`;
+  const o = await composer.readComposerFromSerialized(only, AGY_W, 30, AGY_OPTS);
+  assert.equal(o.state.found, true);
+  assert.equal(o.state.isEmpty, true);
+  assert.equal(o.full.text, '');
+  // An ordinary box reads as before, its text beside the `>`.
+  const plain = [...agyEcho, agyRule, '> continue with the next test', '  and report', agyRule, ...agyStatus].join('\r\n') + `\x1b[${agyEcho.length + 3};13H`;
+  const p = await composer.readComposerFromSerialized(plain, AGY_W, 30, AGY_OPTS);
+  assert.equal(p.state.text, 'continue with the next test and report');
+  assert.equal(p.full.text, 'continue with the next test\nand report');
+});
+
+test("agy: a box taller than the scan is found by the cursor in it; a prompt echoed in the transcript is not the box", async (t) => {
+  // Two of hop's messages, typed one after the other and never sent, made a
+  // box 18 rows tall with its `>` 21 rows from the bottom: "the agent's
+  // input box isn't on screen", and 17 messages waited behind it.
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const body = Array.from({ length: 17 }, (_, i) => `  row ${i} of two messages hop typed and never sent, wrapped by agy at the width of its box`);
+  const swarm = ['  ● Swarm(a board)  auditor: @coordinator · 164 posts · alt+s board · alt+x dismiss', agyRule];
+  const rows = [...agyEcho, ...agyEcho, agyRule, '>', ...body, agyRule, ...swarm, ...agyStatus];
+  const top = agyEcho.length * 2 + 2; // 1-based row of the `>`
+  // agy's cursor was mid-box, not at its end.
+  const r = await composer.readComposerFromSerialized(rows.join('\r\n') + `\x1b[${top + 9};51H`, AGY_W, 50, AGY_OPTS);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.isEmpty, false);
+  assert.equal(r.state.boxTop, top - 1);
+  assert.equal(r.full.rows, 18);
+  assert.match(r.full.text, /row 0 of two messages[\s\S]*row 16 of two messages hop typed and never sent, wrapped by agy at the width of its box$/);
+  assert.doesNotMatch(r.full.text, /Swarm|an earlier message/);
+  // The same rows with no cursor in them (the transcript's echoes, each under
+  // its rule, with indented rows after it): none of them is the box.
+  const echoes = [...agyEcho, ...agyEcho, ...agyEcho, ...Array.from({ length: 24 }, (_, i) => `▸ step ${i}`)];
+  const n = await composer.readComposerFromSerialized(echoes.join('\r\n') + '\x1b[40;3H', AGY_W, 50, AGY_OPTS);
+  assert.equal(n.state.found, false);
+});
+
+test("agy: its unnumbered pickers are a question on screen, not a box with a draft", async (t) => {
+  // "> Yes, I trust this folder" read as text typed in the box: a message
+  // due would have had that "draft" set aside and Enter pressed on the list.
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const trust = ['Accessing workspace:', '', '/tmp/project', '', 'Do you trust the contents of this project?', '',
+    'Antigravity CLI requires permission to read, edit, and execute files here.', '', '> Yes, I trust this folder', '  No, exit', '',
+    '  ↑/↓ Navigate · enter Confirm', ...agyStatus];
+  const r = await composer.readComposerFromSerialized(trust.join('\r\n') + '\x1b[13;100H', AGY_W, 30, AGY_OPTS);
+  assert.equal(r.state.found, false);
+  assert.equal(r.state.menu, true);
+  assert.equal(r.full.found, false);
+});
+
+test("Codex: a line break at the start of its box leaves the `›` alone, and the box is not empty", async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const rows = ['• Done.', '', '›', '  rerun the eval on the held-out set', '  then plot the loss', '', '  GPT-6 high · ~/project'];
+  const r = await composer.readComposerFromSerialized(rows.join('\r\n') + '\x1b[5;21H', 100, 12);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.isEmpty, false);
+  assert.equal(r.state.text, 'rerun the eval on the held-out set then plot the loss');
+  // Its status line under an empty box is not text in it.
+  const empty = ['• Done.', '', '›', '', '  GPT-6 high · ~/project'].join('\r\n') + '\x1b[3;3H';
+  const e = await composer.readComposerFromSerialized(empty, 100, 12);
+  assert.equal(e.state.isEmpty, true);
+});

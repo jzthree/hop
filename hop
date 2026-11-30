@@ -3357,6 +3357,7 @@ const CLAUDE_UI_RE = /bypass permissions on|shift\+tab to cycle|Welcome back|esc
 // sat at the dialog for two weeks (lightscope, Neptune). Whitespace-
 // tolerant because the grid text can run words together across wraps.
 const TRUST_PROMPT_RE = /Quick\s*safety\s*check|Yes,?\s*I\s*trust\s*this\s*folder|Is\s*this\s*a\s*project\s*you\s*created\s*or\s*one\s*you\s*trust/i;
+const AGY_TRUST_RE = /Do you trust the contents of this project\?/;
 // Trust-dialog reading lives in lib/trust-dialog.js so it can be unit-tested.
 const { trustDialogWorkspace, trustDialogAnswer, samePath } = require('./lib/trust-dialog.js');
 // Claude Code's input box at the foot of the screen, with no startup question
@@ -9440,17 +9441,21 @@ async function stepPastClaudeFirstRun(internalName, displayName) {
 // the restart's own answer from landing (its window is short). The same rule
 // as the restore reconciler: hop answers only for the session's own folder,
 // at most three times; any other folder is the person's.
-const claudeTrustAnswers = new Map(); // internalName → { n, at }
-async function answerClaudeTrust(internalName, displayName, trust) {
+// agy asks the same ("Do you trust the contents of this project?") in every
+// account folder that has not seen the session's folder: its list of
+// trusted folders is kept per account, so a session hop moved to another
+// account stopped there, its "continue" waiting (seen 2026-11-30).
+const trustAnswers = new Map(); // internalName → { n, at }
+async function answerTrustQuestion(internalName, displayName, trust, app = 'Claude Code') {
     const name = displayName || internalName;
-    if (!trust.ours) return { ok: false, reason: `waiting: Claude Code is asking to trust ${trust.asked || 'a folder'} — that one is yours to answer` };
+    if (!trust.ours) return { ok: false, reason: `waiting: ${app} is asking to trust ${trust.asked || 'a folder'} — that one is yours to answer` };
     const now = Date.now();
-    const seen = claudeTrustAnswers.get(internalName) || { n: 0, at: 0 };
-    if (now - seen.at < 20_000) return { ok: false, reason: 'waiting: hop answered Claude Code\'s trust question for this folder' };
-    if (seen.n >= 3) return { ok: false, reason: "waiting: Claude Code's trust question is still up after hop answered it three times — yours to answer" };
+    const seen = trustAnswers.get(internalName) || { n: 0, at: 0 };
+    if (now - seen.at < 20_000) return { ok: false, reason: `waiting: hop answered ${app}'s trust question for this folder` };
+    if (seen.n >= 3) return { ok: false, reason: `waiting: ${app}'s trust question is still up after hop answered it three times — yours to answer` };
     let e2 = null;
     try {
-        e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'claude trust', typeOnly: true });
+        e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'trust', typeOnly: true });
         try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
         await sleepMs(300);
         await sendTerminalInput(e2, trust.input);
@@ -9458,9 +9463,9 @@ async function answerClaudeTrust(internalName, displayName, trust) {
     } finally {
         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
     }
-    claudeTrustAnswers.set(internalName, { n: seen.n + 1, at: now });
+    trustAnswers.set(internalName, { n: seen.n + 1, at: now });
     log(`[account] ${name}: accepted ${trust.preapproval ? 'pre-approved permissions' : 'workspace trust'} for its own folder (${trust.how})`, CYAN);
-    return { ok: false, reason: "waiting: hop answered Claude Code's trust question for this folder" };
+    return { ok: false, reason: `waiting: hop answered ${app}'s trust question for this folder` };
 }
 // A question with one standard answer (lib/standing-answers.js) holds every
 // message for its session, and a Codex session's own work: Claude Code's
@@ -9543,6 +9548,14 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // type in. `agyTerms`: the next key, or null in a state hop does not know.
         if (agy && r && agyFirstRun.termsScreen(r.screen)) {
             return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome: false, agyTermsUp: true, agyTerms: agyFirstRun.termsStep(r.screen), claudeFirstRun: null };
+        }
+        // Its folder-trust question, a list too: which folder it names says whose it is.
+        if (agy && r) {
+            const shown = r.screen.join('\n');
+            if (AGY_TRUST_RE.test(shown) && /Yes, I trust this folder/.test(shown)) {
+                const cwd = getEffectiveSessionConfig(internalName)?.cwd || null;
+                return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome: false, claudeFirstRun: null, agyTrust: trustDialogAnswer(shown, cwd) };
+            }
         }
         // Claude Code's own first run (a folder it had not set up): which screen, and its answer.
         // Its pickers' "❯ option" line reads like the prompt (the option as a
@@ -9816,6 +9829,28 @@ async function putDraftBack(entry, session, agent, aside, { sent = false } = {})
     return ok;
 }
 const deliveriesInFlight = new Set();
+// agy reads keys that reach it together as one paste, in which an Enter is a
+// line break: two Enters in one write left a line break in an empty box and
+// sent nothing (measured, agy 1.5.20). And it takes a long message in
+// slowly: a second after 1,177 characters were typed, 774 had arrived. So
+// hop's Enter waits until the whole message shows in the box, and a second
+// Enter until the first has had time to be read alone. (An Enter pressed
+// again too soon left a line break in the box of a busy session on
+// 2026-11-29; see boxLastRow in lib/composer.js for what followed.)
+const AGY_ENTER_GAP_MS = Number(process.env.HOP_AGY_ENTER_GAP_MS) > 0 ? Number(process.env.HOP_AGY_ENTER_GAP_MS) : 3000;
+const AGY_TYPED_IN_WAIT_MS = Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) > 0 ? Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) : 10_000;
+/** The box read once all of `typed` shows in it (or the wait is over): the last read. */
+async function whenAllTypedIn(session, agent, typed, first) {
+    const need = solid(typed).length;
+    const whole = (r) => !!r && r.full.found && (r.full.collapsed || solid(r.full.text).length >= need);
+    let r = first;
+    const until = Date.now() + AGY_TYPED_IN_WAIT_MS;
+    while (!whole(r) && Date.now() < until) {
+        await sleepMs(400);
+        r = await readRoomComposer(session, agent) || r;
+    }
+    return r;
+}
 // Who a message is from, for the line typed before it (lib/messages.js): a
 // session, or an agent with none (outside hop). The person: nobody.
 function senderFields(fromSession, actor) {
@@ -9860,7 +9895,8 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 }
                 if (a.agyTermsUp) return { ok: false, reason: "waiting: Antigravity's terms of service are on screen — yours to answer" };
                 if (a.claudeFirstRun && await stepPastClaudeFirstRun(cb.session, entry.displayName)) return { ok: false, reason: "waiting: hop stepped past Claude Code's first-run setup" };
-                if (a.claudeTrust) return await answerClaudeTrust(cb.session, entry.displayName, a.claudeTrust);
+                if (a.claudeTrust) return await answerTrustQuestion(cb.session, entry.displayName, a.claudeTrust);
+                if (a.agyTrust) return await answerTrustQuestion(cb.session, entry.displayName, a.agyTrust, 'Antigravity');
                 if (a.standing) return await answerStanding(cb.session, entry.displayName, agent);
                 // Any other list to choose from (a permission prompt, a
                 // question the agent asks): its person's to answer. No key goes in.
@@ -9934,7 +9970,8 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                     await sleepMs(agent === 'codex' ? 1000 : 500);
                 }
                 if (gated && !alreadyTyped && !ownBox) {
-                    const t = await readRoomComposer(cb.session, agent);
+                    let t = await readRoomComposer(cb.session, agent);
+                    if (agent === 'antigravity') t = await whenAllTypedIn(cb.session, agent, typed, t);
                     if (t && t.full.found) {
                         if (t.state.isEmpty) return { ok: false, reason: "the message didn't reach the input box; trying again" };
                         if (boxJoinedTyping(t.full, typed)) {
@@ -9944,7 +9981,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 }
                 sendTerminalInput(e2, submitKey);
                 for (let attempt = 0; attempt < 3; attempt++) {
-                    await sleepMs(1500);
+                    await sleepMs(agent === 'antigravity' ? AGY_ENTER_GAP_MS : 1500);
                     const still = gated
                         ? await (async () => {
                             const r = await readRoomComposer(cb.session, agent);

@@ -270,3 +270,97 @@ test("what may be hop's own unsent text: a message still waiting, or one with it
   assert.equal(strandedOwnBox({ session: 's_b' }, { found: true, text: '[Pasted text #1 +40 lines]', collapsed: true }), null, 'a pasted block cannot be read');
   assert.equal(strandedOwnBox({ session: 's_b' }, { found: false, text: '', collapsed: false }), null);
 });
+
+// ---- agy: Enter waits for the whole message --------------------------------
+// agy takes a long message in slowly and reads keys that arrive together as
+// a paste, where Enter is a line break. An Enter sent while part of the
+// message was still unread, or pressed again before the first was read,
+// left a line break in the box instead of sending (2026-11-29).
+test("agy: hop's Enter waits until the whole message shows in the box", async () => {
+  const message = '[hop message from session "a" (a Codex agent, not your user).] ' + 'word '.repeat(200) + 'end.';
+  const run = async (reads) => {
+    const clock = { now: 0, slept: 0, read: 0 };
+    const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000;
+      const solid = (t) => String(t || '').replace(/\\s+/g, '');
+      ${fnSource('whenAllTypedIn')}; whenAllTypedIn`, {
+      Date: { now: () => clock.now },
+      sleepMs: async (ms) => { clock.now += ms; clock.slept += ms; },
+      readRoomComposer: async () => { const r = reads[Math.min(clock.read, reads.length - 1)]; clock.read++; return r; }
+    });
+    const first = reads[0]; clock.read = 1;
+    const last = await whenAllTypedIn('s_x', 'antigravity', message, first);
+    return { last, clock };
+  };
+  const box = (text, extra = {}) => ({ state: { found: true, isEmpty: !text }, full: { found: true, text, collapsed: false, ...extra } });
+  // Arriving in parts: the read that shows all of it is the one returned.
+  const parts = await run([box(message.slice(0, 300)), box(message.slice(0, 700)), box(message.slice(0, 900)), box(message)]);
+  assert.equal(parts.last.full.text, message);
+  assert.equal(parts.clock.slept, 1200, 'three more reads, 400 ms apart');
+  // Already whole (or re-flowed by the app's wrapping): no wait.
+  const whole = await run([box(message.replace(/ /g, '\n  '))]);
+  assert.equal(whole.clock.slept, 0);
+  // A placeholder for a long paste counts as all of it.
+  const collapsed = await run([box('[Pasted text #1 +12 lines]', { collapsed: true })]);
+  assert.equal(collapsed.clock.slept, 0);
+  // Never whole (a box that scrolls its text): the wait ends, and the last read is returned.
+  const never = await run([box(message.slice(0, 300))]);
+  assert.equal(never.last.full.text, message.slice(0, 300));
+  assert.ok(never.clock.slept >= 10000 && never.clock.slept <= 10400);
+});
+
+test("agy: a second Enter waits three seconds for the first to be read alone", () => {
+  const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
+  assert.match(SRC, /^const AGY_ENTER_GAP_MS = .* : 3000;$/m);
+  assert.match(body, /await sleepMs\(agent === 'antigravity' \? AGY_ENTER_GAP_MS : 1500\);/);
+  assert.match(body, /if \(agent === 'antigravity'\) t = await whenAllTypedIn\(cb\.session, agent, typed, t\);/);
+});
+
+// ---- agy's folder-trust question after an account move ----------------------
+// agy keeps its trusted folders per account folder. A session hop moved to
+// another account came up on "Do you trust the contents of this project?",
+// and its "continue" waited there (2026-11-30). hop's rule for Claude Code's
+// same question applies: yes for the session's own folder, three times at
+// most; any other folder is its person's.
+const AGY_TRUST_SCREEN = ['Accessing workspace:', '', '/work/project-a', '', 'Do you trust the contents of this project?', '',
+  'Antigravity CLI requires permission to read, edit, and execute files here.', '', '> Yes, I trust this folder', '  No, exit', '',
+  '  ↑/↓ Navigate · enter Confirm'];
+test("agy's trust question: Enter on the highlighted yes for the session's own folder, nothing for another", () => {
+  const { trustDialogAnswer } = require('../lib/trust-dialog.js');
+  const own = trustDialogAnswer(AGY_TRUST_SCREEN.join('\n'), '/work/project-a');
+  assert.equal(own.ours, true);
+  assert.equal(own.input, '\r');
+  assert.equal(trustDialogAnswer(AGY_TRUST_SCREEN.join('\n'), '/work/project-b').ours, false);
+  // The highlight on "No, exit": up to the yes first.
+  const onNo = AGY_TRUST_SCREEN.map((l) => (l === '> Yes, I trust this folder' ? '  Yes, I trust this folder' : l === '  No, exit' ? '> No, exit' : l));
+  assert.equal(trustDialogAnswer(onNo.join('\n'), '/work/project-a').input, '\x1b[A\r');
+});
+
+test("the trust question is answered for the session's own folder only, and three times at most", async () => {
+  const clock = { now: 1_000_000 };
+  const sent = [], logs = [];
+  const answer = vm.runInNewContext(`const CYAN = '';
+    const trustAnswers = new Map();
+    ${fnSource('answerTrustQuestion')}; answerTrustQuestion`, {
+    Map, Promise,
+    Date: { now: () => clock.now },
+    sleepMs: async () => {},
+    attachTerminalApiClient: async () => ({ id: 't', adapter: { ready: Promise.resolve() } }),
+    closeTerminalApiEntry: () => {},
+    sendTerminalInput: async (e, keys) => { sent.push(keys); },
+    log: (m) => logs.push(m)
+  });
+  const ours = { ours: true, input: '\r', how: 'Enter on the highlighted yes', asked: '/work/project-a' };
+  const other = await answer('s_a', 'a', { ours: false, asked: '/work/project-b', input: '\r' }, 'Antigravity');
+  assert.match(other.reason, /Antigravity is asking to trust \/work\/project-b — that one is yours to answer/);
+  assert.deepEqual(sent, []);
+  const first = await answer('s_a', 'a', ours, 'Antigravity');
+  assert.deepEqual(sent, ['\r']);
+  assert.match(first.reason, /hop answered Antigravity's trust question for this folder/);
+  assert.match(logs[0], /a: accepted workspace trust for its own folder/);
+  await answer('s_a', 'a', ours, 'Antigravity'); // the same sweep, seconds later: no second key
+  assert.equal(sent.length, 1);
+  for (let i = 0; i < 4; i++) { clock.now += 30_000; await answer('s_a', 'a', ours, 'Antigravity'); }
+  assert.equal(sent.length, 3, 'three answers, then it is the person\'s');
+  clock.now += 30_000;
+  assert.match((await answer('s_a', 'a', ours, 'Antigravity')).reason, /still up after hop answered it three times — yours to answer/);
+});

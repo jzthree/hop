@@ -7520,6 +7520,9 @@ function continuePending(internalName, stopAt = 0) {
 function continueMessageFor(internalName, message) {
     if (sessionAgentKind(internalName) !== 'codex') return message;
     if (goalHeld(internalName)) return message; // its person stopped this goal: a plain turn, the goal stays stopped
+    // Forked since its last turn: the goal on record is the earlier conversation's.
+    const forkedFrom = codexForkedFrom.get(internalName);
+    if (forkedFrom && forkedFrom === readTurnInfo(internalName)?.sessionId) return message;
     return codexGoalStatusFor(internalName) === 'usage_limited' ? '/goal resume' : message;
 }
 // ---- Goals hop leaves stopped (`hop goal hold`) ------------------------------
@@ -9470,6 +9473,19 @@ async function answerClaudeTrust(internalName, displayName, trust) {
 // the message goes on the next pass. Once in 20 s for a session, and four
 // times an hour: a question that keeps coming back is its person's.
 const standingAnswered = new Map(); // internalName → { at, said, times }
+// A conversation Codex's desktop app has open is forked (Jian, 2026-11-29:
+// "i would just choose the fork it (f). to keep it running"). The fork is a
+// new conversation: a goal stays with the one it came from, and hop's record
+// names that one until the fork's first turn. So what hop sends it next is
+// the plain "continue", never "/goal resume" for a goal it does not have.
+const codexForkedFrom = new Map(); // internalName → the conversation it was forked from
+function noteCodexFork(internalName, name) {
+    const from = readTurnInfo(internalName)?.sessionId || null;
+    if (!from) return;
+    codexForkedFrom.set(internalName, from);
+    const goal = codexGoalStatusFor(internalName);
+    if (goal && goal !== 'complete') log(`[goal] ${name}: forked — its goal (${goal}) stays with the earlier conversation; the fork has none`, YELLOW);
+}
 async function answerStanding(internalName, displayName, agent) {
     const name = displayName || internalName;
     const now = Date.now();
@@ -9490,7 +9506,9 @@ async function answerStanding(internalName, displayName, agent) {
                 try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
                 await sleepMs(300);
             }
-            for (const key of step.keys.match(/\x1b\[[AB]|\r/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
+            // (The conversation the fork leaves behind, for what hop owes this one next.)
+            if (step.kind === 'open-elsewhere') noteCodexFork(internalName, name);
+            for (const key of step.keys.match(/\x1b\[[A-D]|\r|[a-z]/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
             if (step.ready) answered = step;
             await sleepMs(800);
         }
@@ -13538,7 +13556,7 @@ function persistTagline(internalName, tagline) {
 let resumeSweepBusy = false;
 // The words of the questions lib/standing-answers.js answers for Codex: a
 // cheap look at each screen before the careful read.
-const STANDING_SCREEN_RE = /Working directory · resume|Resume paused goal\?|Update available|Approaching rate limits|Use existing model/;
+const STANDING_SCREEN_RE = /Working directory · resume|Resume paused goal\?|Update available|Approaching rate limits|Use existing model|This conversation is open in another app/;
 // Claude Code's usage-limit question (limitMenuStep). It can come up with no
 // limit notice in the conversation: a background helper met the limit after
 // the turn had ended, so nothing told hop the session had stopped, and no

@@ -358,9 +358,12 @@ answer, and hop gives it: at once when a message is waiting behind the
 question, otherwise after a minute, should you want to answer it yourself.
 They are Claude Code's usage-limit question ("Stop and wait"), Codex's which
 folder to resume in, whether to resume a goal it stopped at a usage limit,
-and its offers to update or switch models (declined). hop never answers a
-permission prompt, never picks anything that spends money, and never sends
-feedback.
+and its offers to update or switch models (declined). When Codex says "This
+conversation is open in another app" (its desktop app shares the default
+account folder), hop forks the conversation there (`f`) so the session
+carries on; a goal stays with the conversation it was forked from. hop never
+answers a permission prompt, never picks anything that spends money, and
+never sends feedback.
 
 A Codex goal you have stopped stays stopped with `hop goal hold <session>`:
 hop then sends that session the plain "continue" after a usage limit, never

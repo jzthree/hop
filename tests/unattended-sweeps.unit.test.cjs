@@ -133,6 +133,48 @@ test("Antigravity's first run with nothing queued: its person's for a minute, th
   assert.deepEqual(q.typed, []);
 });
 
+// ---- a conversation Codex's desktop app has open -----------------------------
+function forkAnswer({ goal = null } = {}) {
+  const state = { up: true, typed: [], logs: [], closed: 0 };
+  const forkedFrom = new Map();
+  const step = { kind: 'open-elsewhere', said: "Codex's notice that the conversation is open in another app (f: forked here)", keys: 'f', ready: true };
+  const env = vm.runInNewContext(`const CYAN = '', YELLOW = ''; const standingAnswered = new Map();
+    ${fnSource('noteCodexFork')}; ${fnSource('answerStanding')}; ({ answerStanding })`, {
+    Promise, Map, Date, codexForkedFrom: forkedFrom,
+    readRoomComposer: async () => (state.up ? { standing: step } : { standing: null, state: { found: true } }),
+    readTurnInfo: () => ({ sessionId: 'thread-before', agent: 'codex' }),
+    codexGoalStatusFor: () => goal,
+    attachTerminalApiClient: async () => ({ id: 'e', adapter: { ready: Promise.resolve() } }),
+    sendTerminalInput: async (e, key) => { state.typed.push(key); if (key === 'f') state.up = false; },
+    closeTerminalApiEntry: () => { state.closed++; },
+    sleepMs: async () => {},
+    log: (line) => state.logs.push(line)
+  });
+  return { ...env, state, forkedFrom };
+}
+
+test("Codex's open-in-another-app notice: one f, and the conversation it was forked from is kept for the continue", async () => {
+  const a = forkAnswer();
+  const r = await a.answerStanding('x_one', 'codex-one', 'codex');
+  assert.deepEqual(a.state.typed, ['f']);
+  assert.equal(r.answered, true);
+  assert.match(r.reason, /waiting: hop answered Codex's notice that the conversation is open in another app/);
+  assert.equal(a.forkedFrom.get('x_one'), 'thread-before');
+  assert.equal(a.state.closed, 1);
+  assert.deepEqual(a.state.logs, ["[standard-answer] codex-one: answered Codex's notice that the conversation is open in another app (f: forked here)"]);
+  // Asked again within 20 s: nothing more is pressed.
+  a.state.up = true;
+  await a.answerStanding('x_one', 'codex-one', 'codex');
+  assert.deepEqual(a.state.typed, ['f']);
+});
+
+test('a session with a goal that is forked: the log says the goal stays behind', async () => {
+  const a = forkAnswer({ goal: 'usage_limited' });
+  await a.answerStanding('x_goal', 'codex-goal', 'codex');
+  assert.equal(a.state.logs.length, 2);
+  assert.match(a.state.logs[0], /\[goal\] codex-goal: forked — its goal \(usage_limited\) stays with the earlier conversation/);
+});
+
 function messageSweep({ items, phase, goalRun }) {
   const delivered = [], logs = [], asked = [];
   const store = { items };

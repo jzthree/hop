@@ -4,7 +4,7 @@
 // names changed), and the ones it must leave alone.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readMenus, standingStep, listOnScreen } = require('../lib/standing-answers');
+const { readMenus, standingStep, openElsewhere, listOnScreen } = require('../lib/standing-answers');
 
 const UP = '\x1b[A', DOWN = '\x1b[B', ENTER = '\r';
 
@@ -98,6 +98,34 @@ test("Codex's paused goal: resumed when Codex stopped it at a limit, left as it 
   // Its status unknown: nobody's guess.
   assert.equal(standingStep(GOAL(1), 'codex', {}), null);
   assert.equal(standingStep(GOAL(1), 'codex', { goalStatus: 'active' }), null);
+});
+
+// As captured (Codex 0.172) from a session moved to the default account
+// folder, whose conversation the desktop app had open.
+const OPEN_ELSEWHERE = [
+  '  follow-up scheduled while work remains.', '', '',
+  '■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 6th, 2026 9:04 AM.', '', '',
+  `  □   This conversation is open in another app${' '.repeat(104)}r to retry`,
+  '      Close it there and press R to continue here.', '',
+  '   r retry   f fork   ←/esc command center   ⌃c/q exit   ⌃t transcript'
+];
+
+test("Codex's conversation open in its desktop app: forked (f), and only when the notice ends the screen", () => {
+  const step = standingStep(OPEN_ELSEWHERE, 'codex', {});
+  assert.deepEqual({ kind: step.kind, keys: step.keys, ready: step.ready }, { kind: 'open-elsewhere', keys: 'f', ready: true });
+  assert.match(step.said, /open in another app \(f: forked here\)/);
+  assert.equal(openElsewhere(OPEN_ELSEWHERE), true);
+  // (Before anyone pressed r: no "r to retry" at the right.)
+  assert.equal(standingStep(OPEN_ELSEWHERE.map((l) => l.replace(/\s+r to retry$/, '')), 'codex', {}).keys, 'f');
+  // A conversation about it: the words, then more text and a box.
+  const quoted = [...OPEN_ELSEWHERE, '', '• Fork created. You can continue here.', '', '› Ask Codex to do anything', '', '  ← for agents · ? for shortcuts'];
+  assert.equal(standingStep(quoted, 'codex', {}), null);
+  // The keys alone, or the words with other keys under them.
+  assert.equal(standingStep(OPEN_ELSEWHERE.slice(-1), 'codex', {}), null);
+  assert.equal(standingStep([...OPEN_ELSEWHERE.slice(0, -1), '   ? for shortcuts'], 'codex', {}), null);
+  // Not Codex: nobody's key.
+  assert.equal(standingStep(OPEN_ELSEWHERE, 'claude'), null);
+  assert.equal(standingStep(OPEN_ELSEWHERE, 'antigravity'), null);
 });
 
 test("Codex's offers to update or change models: declined, as things are", () => {

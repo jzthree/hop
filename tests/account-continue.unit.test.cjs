@@ -69,12 +69,13 @@ test('a dialog answered long ago, scrolled up by the conversation, does not coun
 
 // ---- queued once per stop, marked "only if still stopped" --------------------
 
-function continueEnv(items, { goals = {}, held = [] } = {}) {
+function continueEnv(items, { goals = {}, held = [], forkedFrom = {} } = {}) {
   const store = { items };
   let saved = 0;
   const env = run(`${fnSource('continuePending')}; ${fnSource('continueMessageFor')}; ${fnSource('codexGoalStatusFor')}; ${fnSource('queueContinue')}; ({ continuePending, queueContinue })`, {
     checkbacks, loadCheckbacks: () => store, saveCheckbacks: () => { saved++; },
     goalHeld: (n) => held.includes(n),
+    codexForkedFrom: new Map(Object.entries(forkedFrom)),
     sessionAgentKind: (n) => (n.startsWith('x_') ? 'codex' : 'claude'),
     readTurnInfo: (n) => ({ sessionId: `thread-${n}` }),
     getSessionConfig: () => ({ env: { CODEX_HOME: '/h/.codex_b' } }), getEffectiveSessionConfig: () => null,
@@ -96,6 +97,15 @@ test("a goal its person put on hold is not picked up again: the plain continue g
   const env = continueEnv([], { goals: { 'thread-x_goal': 'usage_limited', 'thread-x_other': 'usage_limited' }, held: ['x_goal'] });
   assert.equal(env.queueContinue('x_goal', 'Continue where you left off.').message, 'Continue where you left off.');
   assert.equal(env.queueContinue('x_other', 'Continue where you left off.').message, '/goal resume', 'a hold is one session\'s');
+});
+
+test("a session hop forked since its last turn gets the plain continue: the goal on record is the earlier conversation's", () => {
+  const goals = { 'thread-x_goal': 'usage_limited', 'thread-x_later': 'usage_limited' };
+  // (hop's record still names the conversation it was forked from.)
+  const env = continueEnv([], { goals, forkedFrom: { x_goal: 'thread-x_goal', x_later: 'an-older-thread' } });
+  assert.equal(env.queueContinue('x_goal', 'Continue where you left off.').message, 'Continue where you left off.');
+  // A fork from before the record moved on: the goal on record is this conversation's own.
+  assert.equal(env.queueContinue('x_later', 'Continue where you left off.').message, '/goal resume');
 });
 
 // ---- the hold itself ---------------------------------------------------------

@@ -6883,8 +6883,17 @@ function loadAccountsState() {
         excluded: Array.isArray(s?.excluded) ? s.excluded.filter((d) => typeof d === 'string') : [],
         // Accounts whose usage and banked resets go first (a plan about to end).
         spendFirst: Array.isArray(s?.spendFirst) ? s.spendFirst.filter((d) => typeof d === 'string') : [],
+        // Banked resets are spent at most one every this many hours (0 = as needed).
+        resetGapHours: Number.isFinite(s?.resetGapHours) && s.resetGapHours > 0 ? Math.min(168, s.resetGapHours) : 0,
+        // hop's last spend of a banked reset per account folder: kept apart
+        // from `actions`, which holds only the newest 200 of everything.
+        lastResets: s?.lastResets && typeof s.lastResets === 'object' && !Array.isArray(s.lastResets)
+            ? Object.fromEntries(Object.entries(s.lastResets).filter(([, at]) => Number.isFinite(at))) : {},
         actions: Array.isArray(s?.actions) ? s.actions.filter((a) => a && Number.isFinite(a.at)).slice(-200) : []
     };
+    for (const a of accountsState.actions) {
+        if (a.kind === 'reset' && typeof a.to === 'string' && !(accountsState.lastResets[a.to] >= a.at)) accountsState.lastResets[a.to] = a.at;
+    }
     return accountsState;
 }
 function saveAccountsState() {
@@ -7500,6 +7509,7 @@ async function agySessionLimitStop(internalName) {
 function recordAccountAction(action) {
     const state = loadAccountsState();
     state.actions.push(action);
+    if (action.kind === 'reset' && typeof action.to === 'string') state.lastResets = { ...(state.lastResets || {}), [action.to]: action.at };
     if (state.actions.length > 200) state.actions = state.actions.slice(-200);
     saveAccountsState();
 }
@@ -7689,7 +7699,9 @@ async function runAccountSweep() {
         const waiting = [];
         const accountsBy = {};
         // hop's last reset on an account: the reading after it may not show it yet.
-        const lastResetAt = (dir) => loadAccountsState().actions.reduce((m, a) => (a.kind === 'reset' && a.to === dir ? Math.max(m, a.at) : m), 0) || null;
+        const lastResetAt = (dir) => loadAccountsState().actions.reduce((m, a) => (a.kind === 'reset' && a.to === dir ? Math.max(m, a.at) : m), Number(loadAccountsState().lastResets?.[dir]) || 0) || null;
+        // The person's own pace for banked resets (Settings → Agent accounts).
+        const rules = { ...agentUsage.DEFAULT_RULES, resetMinGapMs: (Number(loadAccountsState().resetGapHours) || 0) * 3600_000 };
         const accountsFor = async (agent, maxAgeMs) => {
             if (!accountsBy[agent]) {
                 const list = (await listAccounts({ agents: [agent], maxAgeMs }))[agent];
@@ -7712,7 +7724,7 @@ async function runAccountSweep() {
             }
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome(agent, os.homedir());
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            const plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now() });
+            const plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
             if (plan.action === 'resume') {
                 queueContinue(entry.internalName, 'Continue where you left off. (hop: the usage limit this session stopped at has reset.)');
                 recordAccountAction({ at: Date.now(), kind: 'resume', session: entry.internalName, name, agent, from: homeDir, to: homeDir, why: stop.text });
@@ -7732,7 +7744,7 @@ async function runAccountSweep() {
                 await carryOutReset({ entry, name, agent, homeDir, plan, why: stop.text, stopped: true });
                 acted = true;
             } else if (plan.action === 'wait') {
-                waiting.push({ session: entry.internalName, name, agent, reason: plan.reason, until: plan.until || null });
+                waiting.push({ session: entry.internalName, name, agent, reason: plan.reason, until: plan.until || null, held: plan.held || null });
             }
         }
         // Idle on an account past its limit that carries on with paid usage
@@ -7748,7 +7760,7 @@ async function runAccountSweep() {
             if (known && Date.now() - known.at < 5 * 60_000 && !agentUsage.onPaidUsage(known.usage, entry.agentModel || null)) continue;
             const accounts = await accountsFor(agent, 5 * 60_000);
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            const plan = agentUsage.planForPaid({ session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now() });
+            const plan = agentUsage.planForPaid({ session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules });
             if (plan.action !== 'move' && plan.action !== 'reset') continue;
             if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) continue;
             const box = await readRoomComposer(entry.internalName, agent);
@@ -7985,6 +7997,7 @@ async function accountsOverview({ refresh = false, cached = false } = {}) {
     const label = (agent, dir) => (agents[agent] || []).find((a) => a.dir === dir)?.label || path.basename(dir || '');
     return {
         autoSwitch: state.autoSwitch,
+        resetGapHours: state.resetGapHours || 0,
         agents,
         waiting: [...accountWaiting, ...signInWaiting],
         actions: state.actions.filter((a) => ['move', 'resume', 'reset'].includes(a.kind)).slice(-8).reverse()
@@ -18608,11 +18621,20 @@ happens until someone clicks it.
                         if (state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
                         else accountWaiting = [];
                     }
+                    if (Number.isFinite(input.resetGapHours) && input.resetGapHours >= 0 && input.resetGapHours <= 168) {
+                        const hours = Math.round(input.resetGapHours);
+                        if (hours !== (state.resetGapHours || 0)) {
+                            state.resetGapHours = hours;
+                            log(`[account] banked resets: ${hours ? `at most one every ${hours} hours` : 'spent as soon as they are needed'}`, CYAN);
+                        }
+                    }
                     if (typeof input.dir === 'string' && typeof input.pooled === 'boolean') {
                         const known = ['claude', 'codex', 'antigravity'].some((agent) => listAgentHomes(agent).some((h) => h.dir === input.dir));
                         if (!known) return reply(400, { error: 'No such account' });
+                        const was = !state.excluded.includes(input.dir);
                         state.excluded = state.excluded.filter((d) => d !== input.dir);
                         if (!input.pooled) state.excluded.push(input.dir);
+                        if (was !== input.pooled) log(`[account] ${tildePath(input.dir)}: ${input.pooled ? 'back in the rotation' : 'taken out of the rotation'}`, CYAN);
                     }
                     if (typeof input.dir === 'string' && typeof input.spendFirst === 'boolean') {
                         const known = ['claude', 'codex', 'antigravity'].some((agent) => listAgentHomes(agent).some((h) => h.dir === input.dir));
@@ -18622,7 +18644,7 @@ happens until someone clicks it.
                         log(`[account] ${tildePath(input.dir)}: ${input.spendFirst ? 'used up first' : 'no longer used up first'}`, CYAN);
                     }
                     saveAccountsState();
-                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst });
+                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0 });
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }

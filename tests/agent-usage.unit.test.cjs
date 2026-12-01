@@ -254,3 +254,65 @@ test('Claude: background-task notices a relaunch appends are not a turn — stil
   // Words of a person or agent after it still mean someone has it in hand.
   assert.equal(u.claudeLimitStop(jsonl(limitNotice(), notice('a1'), { type: 'user', message: { content: 'carry on' } })), null);
 });
+
+// ---- banked resets, paced ----------------------------------------------------
+
+const codexFull = (dir, resets, more = {}) => ({
+  dir, loggedIn: true, email: `${dir}@example.org`, pooled: true, usageAt: NOW - 60_000,
+  usage: { plan: 'pro', available: true, resets, resetsExpire: resets ? [NOW + 20 * 86400_000] : [],
+    meters: [{ id: 'week', label: 'Week', window: 'week', percent: 100, resetsAt: NOW + 3 * 86400_000 }] },
+  ...more
+});
+const HOUR = 3600_000;
+const paced = { ...u.DEFAULT_RULES, resetMinGapMs: 36 * HOUR };
+const codexStop = (accounts, rules) => u.planForStop({ stop: STOP, session: { model: 'gpt-5.5', homeDir: 'a' }, now: NOW, accounts, rules });
+
+test('with no pace set, a banked reset is spent as soon as nothing has room', () => {
+  const plan = codexStop([codexFull('a', 1, { lastResetAt: NOW - 2 * HOUR }), codexFull('b', 1)]);
+  assert.equal(plan.action, 'reset');
+  assert.equal(plan.target.dir, 'a');
+});
+
+test('paced: after a reset anywhere, the others are held until the gap has passed', () => {
+  // Spent on `b` two hours ago: neither `a`'s own nor `b`'s next goes yet.
+  const accounts = [codexFull('a', 1), codexFull('b', 1, { lastResetAt: NOW - 2 * HOUR })];
+  const plan = codexStop(accounts, paced);
+  assert.equal(plan.action, 'wait');
+  assert.equal(plan.until, NOW + 34 * HOUR, 'the hold lifts before the week resets');
+  assert.match(plan.reason, /at most one every 36 hours/);
+  assert.equal(u.resetsHeldUntil(accounts, NOW, paced), NOW + 34 * HOUR);
+  // Once the gap has passed it is spent as before.
+  const later = [codexFull('a', 1), codexFull('b', 1, { lastResetAt: NOW - 37 * HOUR })];
+  assert.equal(codexStop(later, paced).action, 'reset');
+  assert.equal(u.resetsHeldUntil(later, NOW, paced), null);
+});
+
+test('paced: free room on another account is still used; only the resets wait', () => {
+  const roomy = { ...codexFull('b', 0), usage: { ...codexFull('b', 0).usage, meters: [{ id: 'week', label: 'Week', window: 'week', percent: 20, resetsAt: NOW + 3 * 86400_000 }] } };
+  const plan = codexStop([codexFull('a', 1, { lastResetAt: NOW - HOUR }), roomy], paced);
+  assert.equal(plan.action, 'move');
+  assert.equal(plan.target.dir, 'b');
+});
+
+test('paced: a reset that would expire before the hold lifts is spent all the same', () => {
+  const expiring = codexFull('a', 1, { lastResetAt: NOW - 2 * HOUR });
+  expiring.usage.resetsExpire = [NOW + 10 * HOUR];
+  // (Its own 30-minute cooldown has passed; the hold would last 34 more hours.)
+  assert.equal(codexStop([expiring], paced).action, 'reset');
+});
+
+test('paced: with no reset left the wait names only the limits', () => {
+  const plan = codexStop([codexFull('a', 0, { lastResetAt: NOW - HOUR })], paced);
+  assert.equal(plan.action, 'wait');
+  assert.equal(plan.reason, 'no account in the rotation has room');
+});
+
+test('paced: a session on paid credits is not moved onto a held reset either', () => {
+  const paying = codexFull('a', 0, { usage: { ...codexFull('a', 0).usage, credits: { has: true, unlimited: false, balance: 5 } } });
+  const banked = codexFull('b', 1, { lastResetAt: NOW - 10 * 60_000 });
+  const plan = (rules) => u.planForPaid({ session: { model: 'gpt-5.5', homeDir: 'a' }, accounts: [paying, banked], now: NOW, rules });
+  assert.equal(plan(u.DEFAULT_RULES).action, 'none', 'its own 30-minute cooldown');
+  banked.lastResetAt = NOW - 3 * HOUR;
+  assert.equal(plan(u.DEFAULT_RULES).action, 'reset');
+  assert.equal(plan(paced).action, 'none');
+});

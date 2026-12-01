@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { accountLine, actionText, meterNote, paidLine, resetsLine, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { accountLine, actionText, meterNote, paidLine, RESET_GAPS, resetGapLabel, resetsLine, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
 import { RemoveAccountAsk, RemoveAccountButton } from "./AccountRemove";
 import { AccountSetup } from "./AccountSetup";
 
@@ -63,6 +63,12 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     if (!r.ok) onNotice("That didn't work");
     void load();
   };
+  const setResetGap = async (hours: number) => {
+    setData((d) => (d ? { ...d, resetGapHours: hours } : d));
+    const r = await post("/api/accounts/settings", { resetGapHours: hours });
+    if (!r.ok) onNotice("That didn't work");
+    void load();
+  };
   const setPooled = async (a: Account, pooled: boolean) => {
     setData((d) => (d ? { ...d, agents: { ...d.agents, [a.agent]: d.agents[a.agent].map((x) => (x.dir === a.dir ? { ...x, pooled } : x)) } } : d));
     const r = await post("/api/accounts/settings", { dir: a.dir, pooled });
@@ -105,6 +111,31 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
             </span>
           </div>
         </div>
+
+        {data?.autoSwitch && (data.agents.codex || []).length > 0 && (
+          <div className="set-row">
+            <div className="set-label">
+              <span className="set-title">Spend banked resets</span>
+              <span className="set-note">
+                How often hop may spend one of Codex's banked resets when no account has room. With a pace set, a
+                stopped session waits for the next one or for a limit to reset, whichever comes first. A reset about
+                to expire is spent all the same.
+              </span>
+            </div>
+            <div className="set-control">
+              <span className="set-seg" role="radiogroup" aria-label="Spend banked resets">
+                {[...new Set<number>([...RESET_GAPS, data.resetGapHours || 0])].sort((x, y) => x - y).map((h) => {
+                  const on = (data.resetGapHours || 0) === h;
+                  return (
+                    <button key={h} type="button" role="radio" aria-checked={on} className={on ? "on" : ""}
+                            title={h > 0 ? `At most one every ${h} hours` : "As soon as one is needed"}
+                            onClick={() => { if (!on) void setResetGap(h); }}>{resetGapLabel(h)}</button>
+                  );
+                })}
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className="set-row">
           <div className="set-label">

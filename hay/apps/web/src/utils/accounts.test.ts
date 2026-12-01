@@ -34,6 +34,9 @@ describe("the Accounts page's words", () => {
     expect(waitingLine([one], NOW)).toMatch(/^angler is stopped at a limit with no account to move to — the first limit resets 3:00/);
     expect(waitingLine([one, { ...one, session: "s_2", until: null }], NOW)).toMatch(/^2 sessions are stopped/);
     expect(waitingLine([{ ...one, until: null }], NOW)).toBe("angler is stopped at a limit with no account to move to.");
+    // A banked reset kept back by the pace rule is the earliest way out.
+    expect(waitingLine([{ ...one, held: one.until }], NOW)).toMatch(/no account to move to — the next banked reset is spent 3:00/);
+    expect(waitingLine([{ ...one, held: (one.until || 0) + 3600_000 }], NOW)).toMatch(/the first limit resets 3:00/);
   });
 
   it("puts a short usage reading beside an account in a menu", () => {

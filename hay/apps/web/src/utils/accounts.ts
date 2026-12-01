@@ -27,7 +27,11 @@ export type Account = {
   spendFirst?: boolean;
   sessions: number;
 };
-export type AccountWaiting = { session: string; name: string; agent: string; reason: string; until: number | null };
+export type AccountWaiting = {
+  session: string; name: string; agent: string; reason: string; until: number | null;
+  /** When the pace set for banked resets lets hop spend the next one (then `until` is no later). */
+  held?: number | null;
+};
 export type AccountAction = {
   at: number; kind: "move" | "resume" | "reset"; name: string; agent: string; from: string; to: string; why: string | null;
   /** Moved off an account that was spending paid usage (not stopped). */
@@ -35,6 +39,8 @@ export type AccountAction = {
 };
 export type AccountsOverview = {
   autoSwitch: boolean;
+  /** Banked resets are spent at most one every this many hours; 0 = as soon as needed. */
+  resetGapHours?: number;
   agents: Record<AgentKind, Account[]>;
   waiting: AccountWaiting[];
   actions: AccountAction[];
@@ -75,8 +81,15 @@ export const waitingLine = (waiting: AccountWaiting[], now: number): string => {
   const who = n === 1 ? `${waiting[0].name} is` : `${n} sessions are`;
   const untils = waiting.map((w) => w.until || 0).filter((t) => t > now);
   const first = untils.length ? Math.min(...untils) : 0;
-  return `${who} stopped at a limit with no account to move to${first ? ` — the first limit resets ${resetTime(first, now)}` : ""}.`;
+  // The earliest way out is a banked reset the pace rule is keeping back.
+  const held = first > 0 && waiting.some((w) => w.held === first);
+  const next = !first ? "" : held ? ` — the next banked reset is spent ${resetTime(first, now)}` : ` — the first limit resets ${resetTime(first, now)}`;
+  return `${who} stopped at a limit with no account to move to${next}.`;
 };
+
+/** The paces offered for banked resets, in hours; 0 = as soon as one is needed. */
+export const RESET_GAPS = [0, 12, 24, 36, 48, 72] as const;
+export const resetGapLabel = (hours: number): string => (hours > 0 ? `${hours} h` : "As needed");
 
 /** "3 banked resets · the first expires Nov 30"; "" with none. */
 export const resetsLine = (usage: AccountUsage | null | undefined, now: number): string => {

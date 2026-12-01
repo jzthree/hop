@@ -408,3 +408,25 @@ test('the sweep finishes without a failure in every one of these', async () => {
   await env.sweep();
   assert.deepEqual(env.calls.logs.filter((l) => /sweep failed/.test(l)), []);
 });
+
+// ---- banked resets, paced (Settings → Agent accounts → Spend banked resets) --
+
+test('paced: a second banked reset is not spent until the gap has passed; the session waits', async () => {
+  const accounts = () => codexAccounts([account('default', codexUsage(100, { resets: 1 })), account('other', codexUsage(100, { resets: 1 }))]);
+  const env = sweepEnv({ entries: [cx('s_1')], stops: { s_1: stopAt(1) }, byAgent: accounts() });
+  env.state.resetGapHours = 36;
+  env.state.lastResets = { other: Date.now() - 2 * 3600_000 };
+  await env.sweep();
+  assert.deepEqual(env.calls.resets, [], 'held: one went two hours ago');
+  assert.deepEqual(env.calls.continues, []);
+  const [w] = env.waiting();
+  assert.match(w.reason, /at most one every 36 hours/);
+  assert.ok(w.held > Date.now() + 33 * 3600_000 && w.held <= Date.now() + 34 * 3600_000, 'the hold lifts 36 hours after the last spend');
+  assert.equal(w.until, w.held, 'sooner than the weekly reset');
+  // The same stop with the gap behind it: spent, as before.
+  const later = sweepEnv({ entries: [cx('s_1')], stops: { s_1: stopAt(1) }, byAgent: accounts() });
+  later.state.resetGapHours = 36;
+  later.state.lastResets = { other: Date.now() - 37 * 3600_000 };
+  await later.sweep();
+  assert.deepEqual(later.calls.resets, ['default']);
+});

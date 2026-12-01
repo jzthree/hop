@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useFrameHistory } from "../utils/frameHistory";
 
 // An app in the sidebar: a local web server shown through hop (`hop port`)
 // that its person pinned (`hop pin`, lib/pinned-apps.js) — a wiki, a
@@ -21,6 +22,7 @@ export const AppPage = ({ app, shown, placement, onClose, onUnpin }: Props) => {
   const [reloadN, setReloadN] = useState(0);
   const [confirmUnpin, setConfirmUnpin] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const trail = useFrameHistory(frameRef);
   // Shown: the keys go to the app. Hidden again: the question is forgotten.
   useEffect(() => {
     if (shown) frameRef.current?.focus({ preventScroll: true });
@@ -40,6 +42,8 @@ export const AppPage = ({ app, shown, placement, onClose, onUnpin }: Props) => {
           </>
         ) : (
           <>
+            <button type="button" className="views-act" title="Back in this app" aria-label={`Back in ${app.label}`} disabled={!trail.back} onClick={() => trail.go(-1)}>‹</button>
+            <button type="button" className="views-act" title="Forward in this app" aria-label={`Forward in ${app.label}`} disabled={!trail.forward} onClick={() => trail.go(1)}>›</button>
             <button type="button" className="views-act" title="Load it again" aria-label={`Reload ${app.label}`} onClick={() => setReloadN((n) => n + 1)}>↻</button>
             <a className="views-act" href={app.target} target="_blank" rel="noreferrer" title="Open in its own tab" aria-label={`Open ${app.label} in its own tab`}>↗</a>
             <button type="button" className="views-act" title="Take it off the sidebar" onClick={() => setConfirmUnpin(true)}>Unpin</button>
@@ -53,6 +57,7 @@ export const AppPage = ({ app, shown, placement, onClose, onUnpin }: Props) => {
         className="app-page-frame"
         src={app.target}
         title={app.label}
+        onLoad={trail.onLoad}
         // As Views frames a live server: its own scripts, forms and downloads.
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
         allow="clipboard-read; clipboard-write"

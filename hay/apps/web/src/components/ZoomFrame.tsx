@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { attachZoomGestures, clampWithin, stepWithin, typingIn, zoomKey, type ZoomCommand, type ZoomPoint } from "../utils/zoom";
 import { ZoomTools } from "./ZoomTools";
+import { useFrameHistory } from "../utils/frameHistory";
 
 /**
  * A document in Views (a write-up, a page, a notebook, a live server),
@@ -36,12 +37,15 @@ type Props = {
   /** Bare + − 0 inside the page zoom it (a document); an app keeps its own keys and gets only ⌘/Ctrl ones. */
   bareKeys?: boolean;
   commandRef?: MutableRefObject<((c: ZoomCommand) => void) | null>;
+  /** Back and forward through the links followed inside the page: always there (a website), or once there is somewhere to go (a document). */
+  nav?: "always" | "auto";
 };
 
-export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = true, commandRef }: Props) => {
+export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = true, commandRef, nav = "auto" }: Props) => {
   const [zoom, setZoom] = useState(() => (remember ? loadDocZoom() : 1));
   const zoomRef = useRef(zoom);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const trail = useFrameHistory(frameRef);
   // What is under the fingers, to put back there once the page has rewrapped:
   // the element and where in it (or, over blank margin, where in the whole
   // page), and the spot on screen (sx, sy: frame pixels at zoom 1).
@@ -118,6 +122,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
   // Again on every load: a link followed inside the frame is a new page.
   const detachRef = useRef<(() => void) | null>(null);
   const onLoad = () => {
+    trail.onLoad();
     detachRef.current?.();
     detachRef.current = null;
     const w = frameWindow();
@@ -151,6 +156,12 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
            style={scaled ? { width: `${100 / zoom}%`, height: `${100 / zoom}%`, transform: `scale(${zoom})` } : undefined}>
         <iframe ref={frameRef} className="views-frame" src={src} title={title} sandbox={sandbox} onLoad={onLoad} />
       </div>
+      {trail.seen && (nav === "always" || trail.back || trail.forward) && (
+        <div className="zoom-tools frame-nav" role="toolbar" aria-label="This page's history">
+          <button type="button" aria-label="Back in this page" title="Back in this page" disabled={!trail.back} onClick={() => trail.go(-1)}>‹</button>
+          <button type="button" aria-label="Forward in this page" title="Forward in this page" disabled={!trail.forward} onClick={() => trail.go(1)}>›</button>
+        </div>
+      )}
       <ZoomTools zoom={zoom} min={DOC_MIN_ZOOM} max={DOC_MAX_ZOOM}
                  onStep={(d) => command(d > 0 ? "in" : "out")} onReset={() => command("reset")} resetTitle="Actual size (⌘0)" />
     </div>

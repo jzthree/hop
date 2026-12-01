@@ -7878,6 +7878,9 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 /* Documents and images in Views zoom (ZoomFrame.tsx, ZoomImage.tsx); the
    tools sit in the corner, off a write-up's centred column. */
 .zoom-tools { left: auto; right: 12px; transform: none; z-index: 2; }
+/* Back and forward through the links followed inside a framed page: the other corner. */
+.zoom-tools.frame-nav { left: 12px; right: auto; }
+.zoom-tools.frame-nav button { font-size: 18px; line-height: 1; }
 .zoom-frame {
   position: relative; flex: 1; min-height: 0; overflow: hidden;
   border-radius: 8px; background: #fff;   /* pages assume a paper ground before they load */

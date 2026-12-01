@@ -858,6 +858,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
           : undefined}
         remember={open.kind !== "server"}
         bareKeys={open.kind !== "server"}
+        nav={open.kind === "server" ? "always" : "auto"}
         commandRef={zoomCmdRef}
       />
     )

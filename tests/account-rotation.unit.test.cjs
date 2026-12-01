@@ -772,3 +772,67 @@ test('the forced model comes off an Antigravity record too, only when it is the 
   assert.equal(env.clearSessionLaunchModel('s_1', 'claude-opus-5-5-high'), true);
   assert.equal(env.record().launchCmd, AGY_REC.launchCmd);
 });
+
+// ---- an Antigravity session's model, changed where it runs ---------------------
+// agy takes `/model <id>` at its prompt, mid-turn too, and saves it as the
+// login's default: hop types it itself, as its own message, for a Gemini model.
+
+function liveModelEnv({ entries, screens = {}, records = {}, bridged = {}, pending = [] }) {
+  const calls = { queued: [], tried: [], writes: [], logs: [] };
+  const store = { items: [...pending] };
+  const re = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
+  assert.ok(re, 'hop defines AGY_LIVE_MODEL_RE');
+  const env = run(`const CYAN = ''; const CLAUDE_SESSIONS_DIR = '/s'; ${re[0]}
+    ${fnSource('queueAgyModel')}
+    ${fnSource('switchAgySessionsModel')}; ({ switchAgySessionsModel })`, {
+    path, agentUsage, checkbacks: require('../lib/checkbacks'), accountMove: require('../lib/account-move'),
+    listAllSessionEntriesRuntimeFirst: async () => ({ entries }),
+    loadAccountsState: () => ({ bridged }),
+    readRoomComposer: async (name) => (screens[name] === null ? null : { screen: ['> ', `? for shortcuts      auto · ${screens[name] || 'Gemini 4 Carbon · high'}`] }),
+    loadCheckbacks: () => store, saveCheckbacks: () => {},
+    readAgyRecord: (name) => records[name] || null,
+    writePrivateFile: (file, data) => calls.writes.push([file, JSON.parse(data).launchCmd]),
+    attemptQueuedNow: async (cb) => { calls.tried.push(cb.session); },
+    log: (m) => calls.logs.push(m)
+  });
+  return { ...env, calls, store };
+}
+const agyLive = (name, more = {}) => live(name, { agent: 'antigravity', agentModel: 'gemini-4-carbon-high', ...more });
+
+test('every running Antigravity session is asked to change model, as hop\'s own message, typed into a turn too', async () => {
+  const env = liveModelEnv({
+    entries: [agyLive('s_1'), agyLive('s_2'), agyLive('s_3'), agyLive('s_4'), live('s_claude'), agyLive('s_down', { live: false })],
+    screens: { s_2: 'Gemini 4 Neon · high', s_4: null },
+    bridged: { s_3: { agent: 'antigravity', from: 'gemini-4-carbon-high', to: 'claude-opus-5-5-high', at: 1 } }
+  });
+  const r = await env.switchAgySessionsModel('gemini-4-neon-high');
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.body.switched)), ['s_1', 's_4'], 's_4: its screen could not be read, so it is asked all the same');
+  assert.deepEqual(JSON.parse(JSON.stringify(r.body.skipped)), [{ name: 's_2', why: 'already on it' }, { name: 's_3', why: 'on claude-opus-5-5-high until its own model has room' }]);
+  const cb = env.store.items[0];
+  assert.deepEqual([cb.session, cb.message, cb.from, cb.createdBy, cb.force, cb.queued], ['s_1', '/model gemini-4-neon-high', 'hop', 'system', true, true]);
+  assert.equal(require('../lib/messages').typedText(cb), '/model gemini-4-neon-high', 'nothing before the slash: agy must read it as its own command');
+  assert.deepEqual(env.calls.tried, ['s_1', 's_4']);
+  // Asked again before it was typed: not twice.
+  const again = await env.switchAgySessionsModel('gemini-4-neon-high');
+  assert.deepEqual(JSON.parse(JSON.stringify(again.body.switched)), []);
+  assert.equal(env.store.items.length, 2);
+});
+
+test('only a Gemini model: `/model` saves what it is given as the login\'s default', async () => {
+  const env = liveModelEnv({ entries: [agyLive('s_1')] });
+  for (const bad of ['claude-opus-5-5-high', 'gemini-pro-orchestrator', 'gemini-4-neon-high; rm -rf x', '', 'Gemini 4 Neon (High)']) {
+    assert.equal((await env.switchAgySessionsModel(bad)).status, 400, bad);
+  }
+  assert.equal(env.store.items.length, 0);
+});
+
+test('one session by name; a session launched with a model named has its record follow', async () => {
+  const env = liveModelEnv({
+    entries: [agyLive('s_1'), agyLive('s_2')],
+    records: { s_2: { sessionId: 'abc', launchCmd: 'agy --conversation abc --dangerously-skip-permissions --model gemini-4-hydrogen-low' } }
+  });
+  const r = await env.switchAgySessionsModel('gemini-4-neon-high', { only: 's_2' });
+  assert.deepEqual(JSON.parse(JSON.stringify(r.body.switched)), ['s_2']);
+  assert.deepEqual(env.calls.writes, [['/s/s_2.agy', 'agy --conversation abc --dangerously-skip-permissions --model gemini-4-neon-high']]);
+});

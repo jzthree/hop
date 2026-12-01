@@ -369,3 +369,14 @@ test('fallback: counted with the moves — not passed around all day', () => {
   const plan = u.planForStop({ stop: STOP, session: fable, now: NOW, rules: withFallback, accounts: [fableOut('a', 60)], history: twelve });
   assert.equal(plan.action, 'wait');
 });
+
+test('Antigravity: the model on a screen\'s status line, as agy\'s id for it', () => {
+  assert.equal(u.agyShownModel(['  done', '────', '> ', '────', '? for shortcuts                         auto · Gemini 4 Neon · high']), 'gemini-4-neon-high');
+  assert.equal(u.agyShownModel('esc to cancel        plan · Claude Opus 5.5 · high\n\n'), 'claude-opus-5-5-high');
+  assert.equal(u.agyShownModel(['> a draft · with dots · high hopes']), null);
+  assert.equal(u.agyShownModel(['$ ls', 'file.txt']), null);
+  assert.equal(u.agyShownModel(null), null);
+  assert.equal(u.agyModelId('Gemini 4 Neon (High)'), 'gemini-4-neon-high');
+  assert.equal(u.agyModelId('Claude Opus 5.5 (High)'), 'claude-opus-5-5-high');
+  assert.equal(u.agyModelId(''), null);
+});

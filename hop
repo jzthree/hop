@@ -6577,9 +6577,13 @@ function agyResumeFlags(launchCmd) {
     const keep = [...AGY_ALLOW_ALL];
     const withValue = new Set(['--mode', '--model', '--effort', '--agent', '--project']);
     const alone = new Set(['--dangerously-skip-permissions', '--sandbox']);
+    // What follows one of these is the prompt: its words are not flags (a
+    // recover's `-i '<handoff…>'` could name one).
+    const prompt = new Set(['-i', '--prompt-interactive', '-p', '--print', '--prompt']);
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         const [flag, inline] = a.split('=');
+        if (prompt.has(flag)) break;
         // Once each: an `agy()` shell wrapper adds --dangerously-skip-
         // permissions to every launch, recorded launches included, so a
         // kept copy grew by one on every restore (claude's did the same).
@@ -6587,7 +6591,12 @@ function agyResumeFlags(launchCmd) {
         else if (withValue.has(flag)) {
             const v = inline ?? argv[i + 1];
             if (inline === undefined) i += 1;
-            if (v && /^[\w.:@/-]+$/.test(v)) keep.push(`${flag} ${v}`);
+            if (v && /^[\w.:@/-]+$/.test(v)) {
+                // Named twice, the later one stands, as agy reads it.
+                const had = keep.findIndex((k) => k.startsWith(`${flag} `));
+                if (had >= 0) keep.splice(had, 1);
+                keep.push(`${flag} ${v}`);
+            }
         }
     }
     return keep;
@@ -6888,6 +6897,8 @@ function loadAccountsState() {
         // A Claude Code session whose model has no room on any account goes
         // on with another that has (agentUsage.CLAUDE_MODEL_FALLBACKS)…
         modelFallback: s?.modelFallback === true,
+        // …and an Antigravity session on Gemini with no Gemini usage on any login, on Opus 5.5 in the same agy.
+        agyModelFallback: s?.agyModelFallback === true,
         // …and these are on one now: internal name → { from, flag, to, at }
         // (`flag`: the --model it was launched with, null = none).
         bridged: s?.bridged && typeof s.bridged === 'object' && !Array.isArray(s.bridged)
@@ -7513,6 +7524,21 @@ async function agySessionLimitStop(internalName) {
     agyStopSeen.set(internalName, { text: stop.text, at });
     return { at, text: stop.text, screen: true };
 }
+// An Antigravity session hop put on another model (state.bridged), whose turn
+// there ended in an error agy gave up on — a conversation that model cannot
+// take, say: { at, text, error: true }, else null. Such a session is left as
+// it is and goes back on its own model when that has room.
+const agyBridgeErrorLogged = new Map(); // internalName -> the error's time
+function agyBridgeErrorStop(internalName) {
+    const bridge = (loadAccountsState().bridged || {})[internalName];
+    if (!bridge || bridge.agent !== 'antigravity') return null;
+    try {
+        const rec = readAgyRecord(internalName);
+        const file = rec ? trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR }) : null;
+        const stop = file ? agentUsage.agyErrorStop(readFileTail(file, 64 * 1024)) : null;
+        return stop && stop.at > bridge.at ? { at: stop.at, text: stop.text, error: true } : null;
+    } catch (e) { return null; }
+}
 function recordAccountAction(action) {
     const state = loadAccountsState();
     state.actions.push(action);
@@ -7694,7 +7720,8 @@ async function runAccountSweep() {
         const idle = [];
         for (const entry of entries) {
             if (phases.get(entry.internalName)?.agentPhase === 'working') continue;
-            const stop = entry.agent === 'antigravity' ? await agySessionLimitStop(entry.internalName) : sessionLimitStop(entry.internalName, entry.agent);
+            let stop = entry.agent === 'antigravity' ? await agySessionLimitStop(entry.internalName) : sessionLimitStop(entry.internalName, entry.agent);
+            if (!stop && entry.agent === 'antigravity') stop = agyBridgeErrorStop(entry.internalName);
             // However long ago it stopped: a session is kept running as long as
             // any account can run it (Jian, 2026-11-22). A conversation that
             // has carried on since does not end on the notice, so is not here.
@@ -7708,10 +7735,13 @@ async function runAccountSweep() {
         // hop's last reset on an account: the reading after it may not show it yet.
         const lastResetAt = (dir) => loadAccountsState().actions.reduce((m, a) => (a.kind === 'reset' && a.to === dir ? Math.max(m, a.at) : m), Number(loadAccountsState().lastResets?.[dir]) || 0) || null;
         // The person's own pace for banked resets (Settings → Agent accounts).
-        const rules = {
-            ...agentUsage.DEFAULT_RULES,
-            resetMinGapMs: (Number(loadAccountsState().resetGapHours) || 0) * 3600_000,
-            modelFallbacks: loadAccountsState().modelFallback === true ? agentUsage.CLAUDE_MODEL_FALLBACKS : []
+        const baseRules = { ...agentUsage.DEFAULT_RULES, resetMinGapMs: (Number(loadAccountsState().resetGapHours) || 0) * 3600_000 };
+        // Each agent's own way on when its model has no room anywhere, where the person has turned it on.
+        const rulesFor = (agent) => {
+            const st = loadAccountsState();
+            const modelFallbacks = agent === 'claude' && st.modelFallback === true ? agentUsage.CLAUDE_MODEL_FALLBACKS
+                : agent === 'antigravity' && st.agyModelFallback === true ? agentUsage.AGY_MODEL_FALLBACKS : [];
+            return { ...baseRules, modelFallbacks };
         };
         // Sessions hop put on another model for want of room. One whose model
         // has been changed since by hand is the person's again: its own
@@ -7756,29 +7786,47 @@ async function runAccountSweep() {
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome(agent, os.homedir());
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
             // On another model for want of room: back on its own wherever that has room again.
-            const bridge = agent === 'claude' ? (loadAccountsState().bridged || {})[entry.internalName] || null : null;
-            let plan = null;
+            const rules = rulesFor(agent);
+            const bridge = agent === 'claude' || agent === 'antigravity' ? (loadAccountsState().bridged || {})[entry.internalName] || null : null;
+            let plan = null, back = null;
+            if (stop.error && !bridge) continue; // no longer hop's to put back
             if (bridge) {
-                const back = agentUsage.planForStop({ stop, session: { model: bridge.from, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules: { ...rules, modelFallbacks: [] } });
+                back = agentUsage.planForStop({ stop, session: { model: bridge.from, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules: { ...rules, modelFallbacks: [] } });
                 const own = accountsBy[agent].find((a) => a.dir === homeDir) || null;
-                if (back.action === 'move') plan = { action: 'model', back: true, model: bridge.flag || bridge.from, move: true, target: back.target, reason: back.reason };
-                else if (back.action === 'resume' && own) plan = { action: 'model', back: true, model: bridge.flag || bridge.from, move: false, target: own, reason: back.reason };
+                // Back as it was launched. An agy with no model named runs its
+                // folder's default: the flag comes off, and it is on whatever
+                // that default is by then.
+                const base = { action: 'model', back: true, model: bridge.flag || bridge.from, launchModel: agent === 'antigravity' ? bridge.flag || null : bridge.flag || bridge.from };
+                if (back.action === 'move') plan = { ...base, move: true, target: back.target, reason: back.reason };
+                else if (back.action === 'resume' && own) plan = { ...base, move: false, target: own, reason: back.reason };
+            }
+            const from = bridge ? bridge.from : (entry.agentModel || null);
+            // What the agent is told: agy's models are a family with one limit.
+            const fromName = agent === 'antigravity' && /gemini/i.test(String(from || '')) ? 'Gemini' : from;
+            if (!plan && stop.error) {
+                // Its turn on the other model failed: nothing more is tried
+                // there. It waits, as it is, for its own model.
+                if (agyBridgeErrorLogged.get(entry.internalName) !== stop.at) {
+                    agyBridgeErrorLogged.set(entry.internalName, stop.at);
+                    log(`[account] ${name}: its turn on ${bridge.to} ended in an error (${stop.text}) — left as it is until ${fromName || 'its own model'} has room`, YELLOW);
+                }
+                waiting.push({ session: entry.internalName, name, agent, reason: `could not go on with ${bridge.to} (${stop.text}); waiting for ${fromName || 'its own model'}`, until: back?.until || null });
+                continue;
             }
             if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
             if (plan.action === 'model') {
-                const from = bridge ? bridge.from : (entry.agentModel || null);
-                const r = await switchSessionModel(entry.internalName, plan.model, { homeDir: plan.move ? plan.target.dir : null, why: plan.back ? 'its own model has room again' : 'no account has room for its model' });
+                const r = await switchSessionModel(entry.internalName, plan.launchModel !== undefined ? plan.launchModel : plan.model, { homeDir: plan.move ? plan.target.dir : null, why: plan.back ? 'its own model has room again' : 'no account has room for its model' });
                 const ok = r.status === 200 && r.body?.ok === true;
                 recordAccountAction({ at: Date.now(), kind: ok ? 'model' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, model: plan.model, back: plan.back === true, why: ok ? stop.text : (r.body?.error || 'the relaunch did not happen') });
                 if (ok) {
                     const st = loadAccountsState();
                     st.bridged = { ...(st.bridged || {}) };
                     if (plan.back) delete st.bridged[entry.internalName];
-                    else st.bridged[entry.internalName] = { from, flag: bridge ? bridge.flag || null : r.body.was || null, to: plan.model, at: Date.now() };
+                    else st.bridged[entry.internalName] = { agent, from, flag: bridge ? bridge.flag || null : r.body.was || null, to: plan.model, at: Date.now() };
                     saveAccountsState();
                     queueContinue(entry.internalName, plan.back
-                        ? `Continue where you left off. (hop: ${from || 'its own model'} has usage left again, so this session is back on it.)`
-                        : `Continue where you left off. (hop: no account has ${from || 'this model'} usage left, so this session now runs on ${plan.model} until one does.)`);
+                        ? `Continue where you left off. (hop: ${fromName || 'its own model'} has usage left again, so this session is back on it.)`
+                        : `Continue where you left off. (hop: no account has ${fromName || 'this model'} usage left, so this session now runs on ${plan.model} until one does.)`);
                     log(`[account] ${name}: ${plan.back ? `back on ${plan.model}` : `no account has room for ${from || 'its model'} — now on ${plan.model}`}${plan.move ? `, moved to ${plan.target.label}` : ''} (${plan.reason}) and told to continue`, CYAN);
                 } else log(`[account] ${name}: could not relaunch on ${plan.model}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
@@ -7817,7 +7865,7 @@ async function runAccountSweep() {
             if (known && Date.now() - known.at < 5 * 60_000 && !agentUsage.onPaidUsage(known.usage, entry.agentModel || null)) continue;
             const accounts = await accountsFor(agent, 5 * 60_000);
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            const plan = agentUsage.planForPaid({ session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules });
+            const plan = agentUsage.planForPaid({ session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules: baseRules });
             if (plan.action !== 'move' && plan.action !== 'reset') continue;
             if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) continue;
             const box = await readRoomComposer(entry.internalName, agent);
@@ -8058,7 +8106,10 @@ async function accountsOverview({ refresh = false, cached = false } = {}) {
         modelFallback: state.modelFallback === true,
         // The model each Claude session falls back to, for the page's wording.
         fallbackTo: agentUsage.CLAUDE_MODEL_FALLBACKS[0]?.to || null,
-        bridged: Object.keys(state.bridged || {}).length,
+        bridged: Object.values(state.bridged || {}).filter((b) => (b.agent || 'claude') === 'claude').length,
+        agyModelFallback: state.agyModelFallback === true,
+        agyFallbackTo: agentUsage.AGY_MODEL_FALLBACKS[0]?.to || null,
+        agyBridged: Object.values(state.bridged || {}).filter((b) => b.agent === 'antigravity').length,
         agents,
         waiting: [...accountWaiting, ...signInWaiting],
         actions: state.actions.filter((a) => ['move', 'resume', 'reset', 'model'].includes(a.kind)).slice(-8).reverse()
@@ -10758,36 +10809,49 @@ async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
 }
 
 /**
- * Relaunch a Claude Code session on `model`, in `homeDir` when it changes
- * account as well. `claude --resume` alone comes back on the model the
- * conversation last used, whatever its folder's default; the record's launch
- * command (what a relaunch is rebuilt from) carries the new one.
+ * Relaunch a session's agent on `model`, in `homeDir` when it changes account
+ * as well: the same conversation, in the same CLI. The record's launch
+ * command (what a relaunch is rebuilt from) carries the model.
+ *   Claude Code   `claude --resume` alone comes back on the model the
+ *                 conversation last used, whatever its folder's default.
+ *   Antigravity   `agy --conversation` alone comes back on the folder's
+ *                 default; `model` null takes the flag off again.
  * { status, body: { ok, was } } — `was`: the --model it had been launched with
  * (null = none). Put back as it was when the relaunch does not happen.
  */
 async function switchSessionModel(name, model, { homeDir = null, why = null } = {}) {
     const internalName = resolveSessionInternalName(name, name);
     if (!internalName) return { status: 404, body: { error: 'No such session' } };
-    if (sessionAgentKind(internalName) !== 'claude') return { status: 409, body: { error: 'Only a Claude Code session changes model this way' } };
-    const rec = readClaudeSessionRecord(internalName);
-    if (!rec) return { status: 409, body: { error: 'No recorded Claude conversation to relaunch' } };
-    const before = rec.launchCmd || `claude --resume ${rec.sessionId}`;
-    const next = accountMove.withLaunchModel(before, model);
+    const agent = sessionAgentKind(internalName);
+    if (agent !== 'claude' && agent !== 'antigravity') return { status: 409, body: { error: 'Only a Claude Code or Antigravity session changes model this way' } };
+    const agy = agent === 'antigravity';
+    if (model === null && !agy) return { status: 409, body: { error: 'A Claude Code session needs a model named' } };
+    const read = () => (agy ? readAgyRecord(internalName) : readClaudeSessionRecord(internalName));
+    const rec = read();
+    if (!rec) return { status: 409, body: { error: `No recorded ${AGENT_TITLE[agent] || agent} conversation to relaunch` } };
+    const before = rec.launchCmd || (agy ? `agy --conversation ${rec.sessionId}` : `claude --resume ${rec.sessionId}`);
+    const next = agy ? accountMove.withAgyLaunchModel(before, model) : accountMove.withLaunchModel(before, model);
     // The relaunch is rebuilt from this: it must come through with the model on it.
-    if (!next || accountMove.launchModelOf(rebuildClaudeLaunch(next)) !== model) return { status: 409, body: { error: 'Its launch command could not be given a model' } };
+    const through = !next ? false
+        : agy ? (agyResumeFlags(next).find((f) => f.startsWith('--model ')) || null) === (model ? `--model ${model}` : null)
+            : accountMove.launchModelOf(rebuildClaudeLaunch(next)) === model;
+    if (!through) return { status: 409, body: { error: 'Its launch command could not be given a model' } };
     const probe = await restoreSavedSessions({ dryRun: true, includeAgents: true, only: [internalName], replaceIdleAgent: true });
     if ((probe?.skipped || []).find((x) => /busy/.test(String(x.reason || '')))) {
         return { status: 409, body: { error: `${getSessionDisplayName(internalName) || internalName} is mid-turn — change its model when it is idle` } };
     }
     const put = (launchCmd) => {
-        const r = readClaudeSessionRecord(internalName);
-        if (r) writeClaudeSessionRecord(internalName, { ...r, launchCmd, updatedAt: new Date().toISOString() });
+        const r = read();
+        if (!r) return;
+        const out = { ...r, launchCmd, updatedAt: new Date().toISOString() };
+        if (agy) writePrivateFile(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.agy`), JSON.stringify(out), 0o600);
+        else writeClaudeSessionRecord(internalName, out);
     };
     put(next);
     let done = false, error = null;
     try {
         const config = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName) || {};
-        const current = sessionAgentHome(internalName, 'claude', config);
+        const current = sessionAgentHome(internalName, agent, config);
         if (homeDir && !(current && current.dir === homeDir)) {
             const r = await switchSessionAgentHome(internalName, homeDir, { why });
             done = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
@@ -10802,11 +10866,19 @@ async function switchSessionModel(name, model, { homeDir = null, why = null } = 
         put(before);
         return { status: 409, body: { error } };
     }
-    log(`[account] ${internalName} (claude) relaunched on ${model}${homeDir ? ` in ${tildePath(homeDir)}` : ''}`, CYAN);
-    return { status: 200, body: { ok: true, was: accountMove.launchModelOf(before) } };
+    log(`[account] ${internalName} (${agent}) relaunched on ${model || "its folder's own model"}${homeDir ? ` in ${tildePath(homeDir)}` : ''}`, CYAN);
+    return { status: 200, body: { ok: true, was: agy ? accountMove.agyLaunchModelOf(before) : accountMove.launchModelOf(before) } };
 }
-/** Take `--model <model>` off a session's recorded launch, when that is what it carries: its conversation's own model then stands. */
+/** Take `--model <model>` off a session's recorded launch, when that is what it carries: its conversation's own model (agy: its folder's) then stands. */
 function clearSessionLaunchModel(internalName, model) {
+    if (agyRecordIsCurrent(internalName)) {
+        const rec = readAgyRecord(internalName);
+        if (!rec || accountMove.agyLaunchModelOf(rec.launchCmd) !== model) return false;
+        const next = accountMove.withAgyLaunchModel(rec.launchCmd, null);
+        if (!next) return false;
+        writePrivateFile(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.agy`), JSON.stringify({ ...rec, launchCmd: next, updatedAt: new Date().toISOString() }), 0o600);
+        return true;
+    }
     const rec = readClaudeSessionRecord(internalName);
     if (!rec || accountMove.launchModelOf(rec.launchCmd) !== model) return false;
     const next = accountMove.withLaunchModel(rec.launchCmd, null);
@@ -18745,6 +18817,11 @@ happens until someone clicks it.
                         log(`[account] another model when a session's own has no room anywhere: ${state.modelFallback ? 'on' : 'off'}`, CYAN);
                         if (state.modelFallback && state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
                     }
+                    if (typeof input.agyModelFallback === 'boolean' && input.agyModelFallback !== (state.agyModelFallback === true)) {
+                        state.agyModelFallback = input.agyModelFallback;
+                        log(`[account] Antigravity: Opus 5.5 when Gemini has no room on any login: ${state.agyModelFallback ? 'on' : 'off'}`, CYAN);
+                        if (state.agyModelFallback && state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
+                    }
                     if (Number.isFinite(input.resetGapHours) && input.resetGapHours >= 0 && input.resetGapHours <= 168) {
                         const hours = Math.round(input.resetGapHours);
                         if (hours !== (state.resetGapHours || 0)) {
@@ -18768,7 +18845,7 @@ happens until someone clicks it.
                         log(`[account] ${tildePath(input.dir)}: ${input.spendFirst ? 'used up first' : 'no longer used up first'}`, CYAN);
                     }
                     saveAccountsState();
-                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0, modelFallback: state.modelFallback === true });
+                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0, modelFallback: state.modelFallback === true, agyModelFallback: state.agyModelFallback === true });
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }

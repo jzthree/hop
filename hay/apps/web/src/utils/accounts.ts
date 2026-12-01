@@ -45,6 +45,8 @@ export type AccountsOverview = {
   resetGapHours?: number;
   /** A session whose model has no usage left anywhere goes on with `fallbackTo`; `bridged` sessions are on it now. */
   modelFallback?: boolean; fallbackTo?: string | null; bridged?: number;
+  /** The same for Antigravity: Gemini with no usage left anywhere goes on with `agyFallbackTo`, in the same agy. */
+  agyModelFallback?: boolean; agyFallbackTo?: string | null; agyBridged?: number;
   agents: Record<AgentKind, Account[]>;
   waiting: AccountWaiting[];
   actions: AccountAction[];
@@ -122,12 +124,19 @@ export const paidLine = (usage: AccountUsage | null | undefined, now: number): s
 };
 
 /** One line of the rotation's log. */
-/** "claude-opus-5-5" → "Opus 5.5"; "fable[1m]" → "Fable"; anything else as it is. */
+/**
+ * "claude-opus-5-5" → "Opus 5.5"; "fable[1m]" → "Fable"; Antigravity's names, effort and all:
+ * "claude-opus-5-5-high" → "Opus 5.5", "gemini-4-carbon-high" → "Gemini 4 Carbon"; anything else as it is.
+ */
 export const modelLabel = (model?: string | null): string => {
-  const m = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d+))?)?(?:\[[^\]]*\])?$/.exec(model || "");
+  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
+  const plain = (model || "").replace(/\[[^\]]*\]$/, "").replace(/-(?:low|medium|high|xhigh|max)$/, "");
+  const gemini = /^gemini-(\d+)-([a-z]+)$/.exec(plain);
+  if (gemini) return `Gemini ${gemini[1]} ${cap(gemini[2])}`;
+  const m = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d+))?)?$/.exec(plain);
   if (!m) return model || "another model";
   const version = [m[2], m[3]].filter(Boolean).join(".");
-  return m[1].charAt(0).toUpperCase() + m[1].slice(1) + (version ? ` ${version}` : "");
+  return cap(m[1]) + (version ? ` ${version}` : "");
 };
 
 export const actionText = (x: AccountAction): { lead: string; name: string; rest: string } => {

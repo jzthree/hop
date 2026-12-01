@@ -170,6 +170,28 @@ test('every agy hop starts allows everything, whatever its recorded launch said'
   assert.deepEqual(flags({}, 'agy --conversation x --model gemini-4-carbon-high'), ['--dangerously-skip-permissions', '--model gemini-4-carbon-high']);
   assert.deepEqual(flags({}, null), ['--dangerously-skip-permissions']);
   assert.deepEqual(flags({ HOP_AGY_ASK_PERMISSIONS: '1' }, 'agy -i hi'), [], 'left to the recorded launch when asked');
+  // A flag named twice: the later one, as agy reads it. A prompt's words are not flags.
+  assert.deepEqual(flags({}, 'agy --model gemini-4-carbon-high --conversation x --model claude-opus-5-5-high'), ['--dangerously-skip-permissions', '--model claude-opus-5-5-high']);
+  assert.deepEqual(flags({}, 'agy --mode plan -i fix how the --model flag is read'), ['--dangerously-skip-permissions', '--mode plan']);
+  // The account folder hop's launcher names is the launcher's to give, not a flag to keep.
+  assert.deepEqual(flags({}, 'agy --gemini_dir /h/.gemini_b --conversation x --dangerously-skip-permissions'), ['--dangerously-skip-permissions']);
+});
+
+test('an Antigravity launch is given a model, or has it taken off, without touching its prompt', () => {
+  const a = 'agy --gemini_dir /h/.gemini_b --conversation abc --dangerously-skip-permissions';
+  assert.equal(m.withAgyLaunchModel(a, 'claude-opus-5-5-high'), `${a} --model claude-opus-5-5-high`);
+  assert.equal(m.withAgyLaunchModel(`${a} --model claude-opus-5-5-high`, null), a);
+  assert.equal(m.withAgyLaunchModel('agy --model=old-1 --conversation abc', 'new-1'), 'agy --conversation abc --model new-1');
+  assert.equal(m.withAgyLaunchModel('/Users/j/.local/bin/agy --model old --dangerously-skip-permissions -i fix the --model flag', 'new-1'),
+    '/Users/j/.local/bin/agy --dangerously-skip-permissions --model new-1 -i fix the --model flag');
+  assert.equal(m.agyLaunchModelOf('agy --conversation abc --model gemini-4-neon-high'), 'gemini-4-neon-high');
+  assert.equal(m.agyLaunchModelOf('agy --model=gemini-4-neon-high'), 'gemini-4-neon-high');
+  assert.equal(m.agyLaunchModelOf('agy -i use --model x'), null, 'a word of the prompt');
+  assert.equal(m.agyLaunchModelOf(a), null);
+  // Not agy, or not a model name: left alone.
+  assert.equal(m.withAgyLaunchModel('claude --resume abc', 'claude-opus-5-5'), null);
+  assert.equal(m.withAgyLaunchModel(a, 'two words'), null);
+  assert.equal(m.withAgyLaunchModel('', 'x'), null);
 });
 
 test("a moved Codex session is read from the copy it writes, not the one it left behind", () => {

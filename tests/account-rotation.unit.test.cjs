@@ -86,7 +86,7 @@ const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } } }) {
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {} }) {
   const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0 };
   const state = { autoSwitch, excluded: [], actions: [] };
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = '';
@@ -107,6 +107,8 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     agentPhaseFieldsForAll: async (list) => new Map(list.map((e) => [e.internalName, { agentPhase: working.includes(e.internalName) ? 'working' : 'idle' }])),
     sessionLimitStop: (name) => stops[name] || null,
     agySessionLimitStop: async (name) => stops[name] || null,
+    agyBridgeErrorStop: (name) => errors[name] || null,
+    agyBridgeErrorLogged: new Map(),
     // Like the real one: only the agents asked for.
     listAccounts: async ({ agents }) => {
       calls.listed++; calls.listedAgents.push(...agents);
@@ -544,14 +546,23 @@ function modelEnv({ rec, kind = 'claude', home = 'a', restored = true, busy = fa
   const flags = /const CLAUDE_VALUE_FLAGS = new Set\(\[[\s\S]*?\]\);/.exec(SRC);
   assert.ok(flags, 'hop defines CLAUDE_VALUE_FLAGS');
   const env = run(`const CYAN = ''; ${flags[0]}
+    const AGY_ALLOW_ALL = ['--dangerously-skip-permissions'];
+    const AGENT_TITLE = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+    const CLAUDE_SESSIONS_DIR = '/s';
+    ${fnSource('agyResumeFlags')}
     ${fnSource('rebuildClaudeLaunch')}
     ${fnSource('switchSessionModel')}
     ${fnSource('clearSessionLaunchModel')}; ({ switchSessionModel, clearSessionLaunchModel })`, {
     accountMove: require('../lib/account-move'),
     resolveSessionInternalName: (n) => n,
     sessionAgentKind: () => kind,
-    readClaudeSessionRecord: () => (record ? { ...record } : null),
+    path,
+    readClaudeSessionRecord: () => (kind !== 'antigravity' && record ? { ...record } : null),
     writeClaudeSessionRecord: (name, r) => { record = { ...r }; calls.writes.push(r.launchCmd); },
+    // An Antigravity session's record is its own file.
+    readAgyRecord: () => (kind === 'antigravity' && record ? { ...record } : null),
+    agyRecordIsCurrent: () => (kind === 'antigravity' && record ? { ...record } : null),
+    writePrivateFile: (file, data) => { assert.equal(file, '/s/s_1.agy'); record = JSON.parse(data); calls.writes.push(record.launchCmd); },
     restoreSavedSessions: async (o) => {
       if (o.dryRun) return { skipped: busy ? [{ reason: 'busy (mid-turn)' }] : [] };
       calls.restores.push(record.launchCmd);
@@ -616,4 +627,148 @@ test('the forced model comes off a recorded launch only when it is the one named
   assert.equal(env.clearSessionLaunchModel('s_1', 'claude-sonnet-5-5'), false);
   assert.equal(env.clearSessionLaunchModel('s_1', 'claude-opus-5-5'), true);
   assert.equal(env.record().launchCmd, 'claude --resume abc');
+});
+
+// ---- Antigravity: Opus 5.5, in the same agy, when Gemini has no room anywhere ---
+// agy counts its Claude models apart from Gemini. A switch there and back keeps
+// the conversation (tried on a scratch one, 2026-11-30).
+
+const SOON = new Date(NOW + 3600_000).toISOString();
+const agyUsage = ({ gemini, claude = 0, geminiResets = LATER }) => agentUsage.parseAgyQuota({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+  { name: 'Gemini Models', description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen', buckets: [
+    { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1 - gemini / 100, reset_time: geminiResets }] },
+  { name: 'Claude and GPT models', description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5', buckets: [
+    { id: '3p-weekly', window: 'weekly', remaining_fraction: 1 - claude / 100, reset_time: LATER }] }
+] } } });
+const onGemini = (name, dir = 'g1', more = {}) => live(name, { agent: 'antigravity', agentModel: 'gemini-4-carbon-high', agentHome: { dir }, ...more });
+const agyStop = (minutesAgo) => ({ at: Date.now() - minutesAgo * 60_000, text: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached', screen: true });
+const agyEnv = (o) => sweepEnv({ ...o, byAgent: { claude: [], codex: [], antigravity: o.accounts } });
+
+test('Antigravity, off unless turned on: a Gemini session with no Gemini usage on any login waits — the Claude Code setting is not it', async () => {
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) }, accounts: [account('g1', agyUsage({ gemini: 100 })), account('g2', agyUsage({ gemini: 100 }))] });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, []);
+  assert.equal(env.waiting().length, 1);
+});
+
+test('Antigravity, on: the same conversation goes on with Opus 5.5 on its own login, when that has room for it', async () => {
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) }, accounts: [account('g1', agyUsage({ gemini: 100, claude: 40 })), account('g2', agyUsage({ gemini: 100, claude: 0 }))] });
+  env.state.agyModelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5-high', null]], 'in place: its own login first');
+  assert.deepEqual(env.calls.moves, []);
+  assert.match(env.calls.continues[0][1], /no account has Gemini usage left, so this session now runs on claude-opus-5-5-high until one does/);
+  const b = JSON.parse(JSON.stringify(env.state.bridged.s_1));
+  assert.deepEqual([b.agent, b.from, b.flag, b.to], ['antigravity', 'gemini-4-carbon-high', null, 'claude-opus-5-5-high']);
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.agent, a.model, a.to]), [['model', 'antigravity', 'claude-opus-5-5-high', 'g1']]);
+});
+
+test('Antigravity, on: its own login has no room for Opus either — the login with the most room, same conversation', async () => {
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) },
+    accounts: [account('g1', agyUsage({ gemini: 100, claude: 100 })), account('g2', agyUsage({ gemini: 100, claude: 60 })), account('g3', agyUsage({ gemini: 100, claude: 5 }))] });
+  env.state.agyModelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5-high', 'g3']]);
+});
+
+test('Antigravity, on: Gemini usage on another login comes first — an ordinary move, still on Gemini', async () => {
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) }, accounts: [account('g1', agyUsage({ gemini: 100 })), account('g2', agyUsage({ gemini: 65 }))] });
+  env.state.agyModelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [['s_1', 'g2']]);
+  assert.deepEqual(env.calls.models, []);
+});
+
+test('Antigravity, on: a Gemini limit that resets within two hours is waited for', async () => {
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) }, accounts: [account('g1', agyUsage({ gemini: 100 })), account('g2', agyUsage({ gemini: 100, geminiResets: SOON }))] });
+  env.state.agyModelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, []);
+  assert.equal(env.waiting().length, 1);
+});
+
+test('Antigravity: back on Gemini at its next stop once a login has Gemini usage — the model flag comes off, or the one it had goes back on', async () => {
+  // On Opus since yesterday, stopped at the Claude limit; g2's Gemini week has reset.
+  const accounts = () => [account('g1', agyUsage({ gemini: 100, claude: 100 })), account('g2', agyUsage({ gemini: 0, claude: 100 }))];
+  const env = agyEnv({ entries: [onGemini('s_1', 'g1', { agentModel: 'claude-opus-5-5-high' })], stops: { s_1: agyStop(1) }, accounts: accounts() });
+  env.state.agyModelFallback = true;
+  env.state.bridged = { s_1: { agent: 'antigravity', from: 'gemini-4-carbon-high', flag: null, to: 'claude-opus-5-5-high', at: Date.now() - 86400_000, seen: true } };
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', null, 'g2']], 'no model named: its folder\'s own, whatever that is by then');
+  assert.match(env.calls.continues[0][1], /Gemini has usage left again, so this session is back on it/);
+  assert.deepEqual(Object.keys(env.state.bridged), []);
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.back, a.model, a.to]), [['model', true, 'gemini-4-carbon-high', 'g2']]);
+  // Launched with a model named: that one again.
+  const named = agyEnv({ entries: [onGemini('s_1', 'g1', { agentModel: 'claude-opus-5-5-high' })], stops: { s_1: agyStop(1) }, accounts: accounts() });
+  named.state.bridged = { s_1: { agent: 'antigravity', from: 'gemini-4-neon-high', flag: 'gemini-4-neon-high', to: 'claude-opus-5-5-high', at: Date.now() - 86400_000, seen: true } };
+  await named.sweep();
+  assert.deepEqual(named.calls.models, [['s_1', 'gemini-4-neon-high', 'g2']]);
+});
+
+test('Antigravity: a turn on Opus that ended in an error is not tried again — it waits as it is, and goes back on Gemini when that has room', async () => {
+  const entry = () => onGemini('s_1', 'g1', { agentModel: 'claude-opus-5-5-high' });
+  const bridged = () => ({ s_1: { agent: 'antigravity', from: 'gemini-4-carbon-high', flag: null, to: 'claude-opus-5-5-high', at: Date.now() - 3600_000, seen: true } });
+  const errors = { s_1: { at: Date.now() - 20 * 60_000, text: 'API error (attempt 1): INVALID_ARGUMENT (code 400): prompt is too long', error: true } };
+  // Gemini still full everywhere, Opus with room: nothing is typed, nothing relaunched.
+  const env = agyEnv({ entries: [entry()], stops: {}, errors, accounts: [account('g1', agyUsage({ gemini: 100, claude: 10 })), account('g2', agyUsage({ gemini: 100 }))] });
+  env.state.agyModelFallback = true;
+  env.state.bridged = bridged();
+  await env.sweep();
+  await env.sweep();
+  assert.deepEqual([env.calls.models, env.calls.moves, env.calls.continues], [[], [], []]);
+  assert.match(env.waiting()[0].reason, /could not go on with claude-opus-5-5-high \(API error .*prompt is too long\); waiting for Gemini/);
+  assert.equal(env.calls.logs.filter((l) => /ended in an error/.test(l)).length, 1, 'said once');
+  assert.ok(env.state.bridged.s_1);
+  // Gemini has room on its own login again: back on it, and told to continue.
+  const back = agyEnv({ entries: [entry()], stops: {}, errors, accounts: [account('g1', agyUsage({ gemini: 0, claude: 10 })), account('g2', agyUsage({ gemini: 100 }))] });
+  back.state.agyModelFallback = true;
+  back.state.bridged = bridged();
+  await back.sweep();
+  assert.deepEqual(back.calls.models, [['s_1', null, null]]);
+  assert.match(back.calls.continues[0][1], /Gemini has usage left again/);
+  assert.deepEqual(Object.keys(back.state.bridged), []);
+});
+
+test('the end of an Antigravity step log: an error agy gave up on, but not a lost connection or a quota notice', () => {
+  const step = (o) => JSON.stringify({ step_index: 7, source: 'SYSTEM', status: 'DONE', created_at: '2026-12-01T06:00:00Z', ...o });
+  const tail = (...rows) => rows.join('\n') + '\n';
+  const said = step({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'done' });
+  const err = (error) => step({ type: 'ERROR_MESSAGE', error });
+  assert.deepEqual(agentUsage.agyErrorStop(tail(said, err('API error (attempt 1): INVALID_ARGUMENT (code 400): prompt is too long'))),
+    { at: Date.parse('2026-12-01T06:00:00Z'), text: 'API error (attempt 1): INVALID_ARGUMENT (code 400): prompt is too long' });
+  assert.equal(agentUsage.agyErrorStop(tail(err('API error (attempt 1): UNAVAILABLE'), said)), null, 'it carried on after the error');
+  assert.equal(agentUsage.agyErrorStop(tail(said, err('API error (attempt 8): request failed: Post "https://x": dial tcp: lookup x: no such host'))), null);
+  assert.equal(agentUsage.agyErrorStop(tail(said, err('API error (attempt 3): request failed: stream idle timeout (5m0s): context deadline exceeded'))), null);
+  assert.equal(agentUsage.agyErrorStop(tail(said, err('RESOURCE_EXHAUSTED (code 429): Individual quota reached'))), null);
+  assert.equal(agentUsage.agyErrorStop(''), null);
+  assert.equal(agentUsage.agyErrorStop('{"type":"ERROR_MESSAGE","error":"cut off mid-li'), null);
+});
+
+const AGY_REC = { sessionId: 'c0ffee00-1111', launchCmd: 'agy --gemini_dir /h/.gemini_b --conversation c0ffee00-1111 --dangerously-skip-permissions' };
+
+test('an Antigravity relaunch on another model: its own record carries the flag, and a model of null takes it off', async () => {
+  const env = modelEnv({ rec: AGY_REC, kind: 'antigravity' });
+  const r = await env.switchSessionModel('s_1', 'claude-opus-5-5-high');
+  assert.deepEqual([r.status, r.body.ok, r.body.was], [200, true, null]);
+  assert.deepEqual(env.calls.restores, ['agy --gemini_dir /h/.gemini_b --conversation c0ffee00-1111 --dangerously-skip-permissions --model claude-opus-5-5-high']);
+  const back = await env.switchSessionModel('s_1', null);
+  assert.deepEqual([back.status, back.body.was], [200, 'claude-opus-5-5-high']);
+  assert.equal(env.record().launchCmd, AGY_REC.launchCmd, 'as it was: the folder\'s own model');
+  // In another login: through the move, with the model already on the record.
+  const moved = modelEnv({ rec: AGY_REC, kind: 'antigravity' });
+  await moved.switchSessionModel('s_1', 'claude-opus-5-5-high', { homeDir: 'b' });
+  assert.deepEqual(moved.calls.moves, [['b', AGY_REC.launchCmd + ' --model claude-opus-5-5-high']]);
+  // Not relaunched: as it was. A Claude Code session is never left with no model named.
+  const stuck = modelEnv({ rec: AGY_REC, kind: 'antigravity', restored: false });
+  assert.equal((await stuck.switchSessionModel('s_1', 'claude-opus-5-5-high')).status, 409);
+  assert.equal(stuck.record().launchCmd, AGY_REC.launchCmd);
+  assert.equal((await modelEnv({ rec: REC }).switchSessionModel('s_1', null)).status, 409);
+});
+
+test('the forced model comes off an Antigravity record too, only when it is the one named', () => {
+  const env = modelEnv({ rec: { ...AGY_REC, launchCmd: AGY_REC.launchCmd + ' --model claude-opus-5-5-high' }, kind: 'antigravity' });
+  assert.equal(env.clearSessionLaunchModel('s_1', 'gemini-4-neon-high'), false);
+  assert.equal(env.clearSessionLaunchModel('s_1', 'claude-opus-5-5-high'), true);
+  assert.equal(env.record().launchCmd, AGY_REC.launchCmd);
 });

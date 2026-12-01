@@ -75,6 +75,12 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     if (!r.ok) onNotice("That didn't work");
     void load();
   };
+  const setAgyModelFallback = async (on: boolean) => {
+    setData((d) => (d ? { ...d, agyModelFallback: on } : d));
+    const r = await post("/api/accounts/settings", { agyModelFallback: on });
+    if (!r.ok) onNotice("That didn't work");
+    void load();
+  };
   const setPooled = async (a: Account, pooled: boolean) => {
     setData((d) => (d ? { ...d, agents: { ...d.agents, [a.agent]: d.agents[a.agent].map((x) => (x.dir === a.dir ? { ...x, pooled } : x)) } } : d));
     const r = await post("/api/accounts/settings", { dir: a.dir, pooled });
@@ -161,6 +167,32 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                   return (
                     <button key={v} type="button" role="radio" aria-checked={on} className={on ? "on" : ""}
                             onClick={() => { if (!on) void setModelFallback(v === "on"); }}>{text}</button>
+                  );
+                })}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {data?.autoSwitch && data.agyFallbackTo && (data.agents.antigravity || []).length > 0 && (
+          <div className="set-row">
+            <div className="set-label">
+              <span className="set-title">Continue on {modelLabel(data.agyFallbackTo)} when Gemini runs out</span>
+              <span className="set-note">
+                Antigravity counts its Claude models apart from Gemini. When an Antigravity session on Gemini stops and
+                no account will have Gemini usage for two hours or more, hop relaunches the same conversation
+                on {modelLabel(data.agyFallbackTo)} where that limit has room, and puts it back on Gemini at its next
+                stop once an account has Gemini usage again.
+                {data.agyBridged ? ` ${data.agyBridged} ${data.agyBridged === 1 ? "session is" : "sessions are"} on ${modelLabel(data.agyFallbackTo)} this way now.` : ""}
+              </span>
+            </div>
+            <div className="set-control">
+              <span className="set-seg" role="radiogroup" aria-label={`Continue on ${modelLabel(data.agyFallbackTo)} when Gemini runs out`}>
+                {([["off", "Off"], ["on", "On"]] as const).map(([v, text]) => {
+                  const on = (data.agyModelFallback ? "on" : "off") === v;
+                  return (
+                    <button key={v} type="button" role="radio" aria-checked={on} className={on ? "on" : ""}
+                            onClick={() => { if (!on) void setAgyModelFallback(v === "on"); }}>{text}</button>
                   );
                 })}
               </span>

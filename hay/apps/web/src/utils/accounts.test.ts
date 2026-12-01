@@ -118,6 +118,11 @@ describe("banked resets, paid credits and the rotation's log", () => {
     expect(line({ ...base, kind: "model", model: "fable[1m]", back: true, to: "spare1" })).toBe("Put my-session back on Fable, on spare1");
     expect(modelLabel("claude-fable-5-2")).toBe("Fable 5.2");
     expect(modelLabel("opus")).toBe("Opus");
+    // Antigravity names a model with its effort.
+    expect(modelLabel("claude-opus-5-5-high")).toBe("Opus 5.5");
+    expect(modelLabel("gemini-4-carbon-high")).toBe("Gemini 4 Carbon");
+    expect(modelLabel("gemini-4-neon-xhigh")).toBe("Gemini 4 Neon");
+    expect(modelLabel("gemini-pro-orchestrator")).toBe("gemini-pro-orchestrator");
     expect(modelLabel(null)).toBe("another model");
   });
 });

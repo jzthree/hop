@@ -145,3 +145,50 @@ test('agy subcommands (an app\'s `agy acp` server) never take over a room\'s rec
         assert.ok(!fs.existsSync(path.join(home, 'claude-sessions', 's_cccccccccc.agy')));
     } finally { if (prev === undefined) delete process.env.HOP_HOME; else process.env.HOP_HOME = prev; }
 });
+
+test('a command line is read out of pgrep\'s list by its process id', () => {
+    const { argsFromPgrep } = require(SCRIPT);
+    const out = '412 /bin/zsh -l\n4123 agy --gemini_dir /h/.gemini_b --conversation abc\n41234 agy -p judge this\n';
+    assert.strictEqual(argsFromPgrep(out, 4123), 'agy --gemini_dir /h/.gemini_b --conversation abc');
+    assert.strictEqual(argsFromPgrep(out, 41), null, 'a shorter id that another one starts with');
+    assert.strictEqual(argsFromPgrep(out, 99), null);
+    assert.strictEqual(argsFromPgrep('', 1), null);
+});
+
+test('a subcommand is still one after the account folder hop\'s launcher names first', () => {
+    const { notInteractive } = require(SCRIPT);
+    assert.ok(notInteractive('agy --gemini_dir /h/.gemini_b acp'));
+    assert.ok(notInteractive('agy --gemini_dir=/h/.gemini_b models'));
+    assert.ok(notInteractive('agy --gemini_dir /h/.gemini_b -p judge this'));
+    assert.ok(!notInteractive('agy --gemini_dir /h/.gemini_b --conversation abc --dangerously-skip-permissions'));
+    assert.ok(!notInteractive('agy --gemini_dir /h/.gemini_b -i update the docs'));
+});
+
+// An agy on one of hop's Antigravity accounts runs under scripts/agy-account's
+// sandbox, where `ps` (setuid) cannot start. Every hook there filed nothing
+// for a day (2026-11-30): no turns, no model, no record of a new conversation.
+test('inside a sandbox that refuses `ps` the hook still files its session', {
+    skip: process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec') || !fs.existsSync('/usr/bin/pgrep') ? 'needs macOS sandbox-exec and pgrep' : false
+}, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyhook-'));
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'agybin-'));
+    // A stand-in agy: it runs the hook as its child, as agy does.
+    const agy = path.join(bin, 'agy');
+    fs.writeFileSync(agy, `#!/bin/sh\n"${process.execPath}" "${SCRIPT}" PreInvocation < "$HOOK_PAYLOAD"\n`, { mode: 0o755 });
+    const payload = path.join(bin, 'payload.json');
+    const id = 'a7b2c3d4-e5f6-7890-abcd-ef1234567890';
+    fs.writeFileSync(payload, JSON.stringify({ conversationId: id, invocationNum: 0, modelName: 'gemini-4-carbon-high' }));
+    // The rule every agy started before the launcher let `ps` out still runs under.
+    const profile = '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))';
+    // The fault itself: without it this test proves nothing.
+    assert.throws(() => execFileSync('/usr/bin/sandbox-exec', ['-p', profile, '/bin/ps', '-o', 'pid=', '-p', String(process.pid)], { stdio: 'pipe' }));
+    execFileSync('/usr/bin/sandbox-exec', ['-p', profile, agy, '--gemini_dir', '/h/.gemini_b', '--conversation', id, '--dangerously-skip-permissions'], {
+        encoding: 'utf8', env: { ...process.env, HOP_HOME: home, HOP_SESSION: 's_dddddddddd', HOOK_PAYLOAD: payload }
+    });
+    const rec = read(home, 'agy', 's_dddddddddd');
+    assert.ok(rec, 'a record was filed');
+    assert.strictEqual(rec.sessionId, id);
+    assert.strictEqual(rec.model, 'gemini-4-carbon-high');
+    assert.match(rec.launchCmd, /agy --gemini_dir \/h\/\.gemini_b --conversation /);
+    assert.ok(read(home, 'prompt', 's_dddddddddd'), 'and the turn was marked begun');
+});

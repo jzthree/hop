@@ -15,4 +15,7 @@ if [ ! -f "$home/.hop-agy-account" ]; then
     echo "agy-account: $home is not an Antigravity account folder hop set up" >&2
     exit 1
 fi
-exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))' "$real" --gemini_dir "$home" "$@"
+# ps and top are setuid programs, which nothing in a sandbox may start: they
+# run outside it, or no agent on this account could list processes ("ps:
+# Operation not permitted", found 2026-11-30). The keychain stays closed.
+exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))(allow process-exec (literal "/bin/ps") (literal "/usr/bin/top") (with no-sandbox))' "$real" --gemini_dir "$home" "$@"

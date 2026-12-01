@@ -68,6 +68,10 @@ test('the launcher script runs plain agy for the default and refuses a folder ho
     const dir = path.join(root, '.gemini_work');
     fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, acc.MARKER), '{}');
     assert.equal(execFileSync(launcher, ['-p', 'hi'], { env: { ...env, HOP_AGY_HOME: dir }, encoding: 'utf8' }).trim(), `args:--gemini_dir ${dir} -p hi`);
+    // Inside it an agent can still list processes (ps is setuid, which a
+    // sandbox refuses unless let out), and the keychain tool still cannot start.
+    fs.writeFileSync(fake, '#!/bin/sh\n/bin/ps -o pid= -p $$ >/dev/null 2>&1; echo "ps:$?"\n/usr/bin/security help >/dev/null 2>&1; echo "keychain:$?"\n', { mode: 0o755 });
+    assert.deepEqual(execFileSync(launcher, [], { env: { ...env, HOP_AGY_HOME: dir }, encoding: 'utf8' }).trim().split('\n'), ['ps:0', 'keychain:126']);
   }
   fs.rmSync(root, { recursive: true, force: true });
 });

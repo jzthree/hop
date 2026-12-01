@@ -40,6 +40,13 @@ const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8
 
 // The command line of the agy this hook runs under (its parent), so restore
 // can keep the flags it was started with.
+const isAgy = (cmd) => /(^|\/)agy(\s|$)|antigravity/.test(cmd);
+/** One process's command line out of `pgrep -lf` output ("<pid> <args>" a line), or null. */
+function argsFromPgrep(out, pid) {
+  const head = `${pid} `;
+  const line = String(out || "").split("\n").find((l) => l.startsWith(head));
+  return line ? line.slice(head.length).trim() || null : null;
+}
 function agyLaunchCmd() {
   const { execFileSync } = require("node:child_process");
   // Twice: a judge batch's dozens of agy runs a minute can keep `ps` past
@@ -47,9 +54,24 @@ function agyLaunchCmd() {
   for (const timeout of [2000, 4000]) {
     try {
       const cmd = execFileSync("ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8", timeout }).trim();
-      return /(^|\/)agy(\s|$)|antigravity/.test(cmd) ? cmd : null;
-    } catch { /* again */ }
+      return isAgy(cmd) ? cmd : null;
+    } catch (e) {
+      // Not allowed to run at all: no second try will be.
+      if (e && (e.code === "EPERM" || e.code === "EACCES")) break;
+    }
   }
+  // An agy on one of hop's Antigravity accounts runs in a sandbox
+  // (scripts/agy-account), where `ps` — a setuid program — cannot start:
+  // every hook of such a session returned here with nothing filed, so hop
+  // never heard of its turns, its model or a conversation begun there
+  // (found 2026-11-30, a day after the first such account). pgrep reads the
+  // same command lines and needs no privilege. (-a: agy is this hook's
+  // parent, and pgrep leaves its own ancestors out unless told not to.)
+  try {
+    const out = execFileSync("/usr/bin/pgrep", ["-alf", "agy|antigravity"], { encoding: "utf8", timeout: 4000 });
+    const cmd = argsFromPgrep(out, process.ppid);
+    return cmd && isAgy(cmd) ? cmd : null;
+  } catch { /* not known */ }
   return null;
 }
 
@@ -175,7 +197,9 @@ function isSubcommand(cmd) {
   if (typeof cmd !== "string") return false;
   // Right after the program: `agy -i update the docs` is a prompt, not `agy update`.
   const argv = cmd.trim().split(/\s+/);
-  return argv.length > 1 && AGY_SUBCOMMANDS.has(argv[1]);
+  // …or after the account folder hop's launcher names first (`agy --gemini_dir <dir> acp`).
+  const at = argv[1] === "--gemini_dir" ? 3 : /^--gemini_dir=/.test(argv[1] || "") ? 2 : 1;
+  return argv.length > at && AGY_SUBCOMMANDS.has(argv[at]);
 }
 /** Only agy's interactive TUI is a session's conversation. */
 function notInteractive(cmd) {
@@ -219,4 +243,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { main, reply, isPrintMode, notInteractive, AGENT };
+module.exports = { main, reply, isPrintMode, notInteractive, argsFromPgrep, AGENT };

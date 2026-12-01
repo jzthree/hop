@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountFolder, accountLine, accountSlug, actionText, meterNote, paidLine, planName, resetsLine, sameLogins, setupProgress, signInStatus, usageHint, waitingLine, type Account, type SignInJob, type UsageMeter } from "./accounts";
+import { accountFolder, accountLine, accountSlug, actionText, meterNote, modelLabel, paidLine, planName, resetsLine, sameLogins, setupProgress, signInStatus, usageHint, waitingLine, type Account, type SignInJob, type UsageMeter } from "./accounts";
 
 const NOW = new Date(2026, 10, 18, 12, 0, 0).getTime();
 const at = (d: number, h: number, min = 0) => new Date(2026, 10, d, h, min, 0).getTime();
@@ -108,5 +108,16 @@ describe("banked resets, paid credits and the rotation's log", () => {
     expect(line({ ...base, kind: "move", paid: true })).toBe("Moved my-session from default to spare1 — default was spending paid credits");
     expect(line({ ...base, kind: "move" })).toBe("Moved my-session from default to spare1");
     expect(line({ ...base, kind: "resume", from: "spare1" })).toBe("Told my-session to continue on spare1");
+  });
+
+  it("words a change of model, there and back", () => {
+    const base = { at: now, name: "my-session", agent: "claude", from: "default", to: "default", why: null };
+    const line = (x: Parameters<typeof actionText>[0]) => { const t = actionText(x); return `${t.lead} ${t.name}${t.rest}`; };
+    expect(line({ ...base, kind: "model", model: "claude-opus-5-5" })).toBe("Continued my-session on Opus 5.5 — no account had usage left for its own model");
+    expect(line({ ...base, kind: "model", model: "claude-opus-5-5", to: "spare1" })).toBe("Continued my-session on Opus 5.5, on spare1 — no account had usage left for its own model");
+    expect(line({ ...base, kind: "model", model: "fable[1m]", back: true, to: "spare1" })).toBe("Put my-session back on Fable, on spare1");
+    expect(modelLabel("claude-fable-5-2")).toBe("Fable 5.2");
+    expect(modelLabel("opus")).toBe("Opus");
+    expect(modelLabel(null)).toBe("another model");
   });
 });

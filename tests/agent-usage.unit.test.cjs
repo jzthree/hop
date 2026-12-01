@@ -316,3 +316,56 @@ test('paced: a session on paid credits is not moved onto a held reset either', (
   assert.equal(plan(u.DEFAULT_RULES).action, 'reset');
   assert.equal(plan(paced).action, 'none');
 });
+
+// ---- another model when its own has no room anywhere -------------------------
+
+const withFallback = { ...u.DEFAULT_RULES, modelFallbacks: u.CLAUDE_MODEL_FALLBACKS };
+const fableOut = (dir, week, more) => account(dir, [row('weekly_all', week), row('weekly_scoped', 100, 'Fable')], more);
+
+test('fallback: only for a model the rules name, and never onto the model it is on', () => {
+  assert.equal(u.fallbackModel('claude-fable-5-2', withFallback), 'claude-opus-5-5');
+  assert.equal(u.fallbackModel('claude-fable-5-2[1m]', withFallback), 'claude-opus-5-5');
+  assert.equal(u.fallbackModel('claude-opus-5-5', withFallback), null);
+  assert.equal(u.fallbackModel('claude-sonnet-5-5', withFallback), null);
+  assert.equal(u.fallbackModel(null, withFallback), null);
+  assert.equal(u.fallbackModel('claude-fable-5-2'), null, 'no rule, no fallback');
+});
+
+test('fallback: its own account first, then the one with the most room; none when the plan’s week is full too', () => {
+  const plan = (accounts) => u.planForStop({ stop: STOP, session: fable, now: NOW, accounts, rules: withFallback });
+  const here = plan([fableOut('a', 60), fableOut('b', 10)]);
+  assert.deepEqual([here.action, here.model, here.target.dir, here.move], ['model', 'claude-opus-5-5', 'a', false]);
+  const there = plan([fableOut('a', 95), fableOut('b', 10), fableOut('c', 40)]);
+  assert.deepEqual([there.action, there.target.dir, there.move], ['model', 'b', true]);
+  assert.equal(plan([fableOut('a', 100), fableOut('b', 95)]).action, 'wait');
+  // An account out of the rotation is no target, but a session already on it may stay.
+  assert.equal(plan([fableOut('a', 100), fableOut('b', 10, { pooled: false })]).action, 'wait');
+  assert.equal(plan([fableOut('a', 60, { pooled: false })]).action, 'model');
+});
+
+test('fallback: Fable usage anywhere comes first', () => {
+  const plan = u.planForStop({ stop: STOP, session: fable, now: NOW, rules: withFallback, accounts: [
+    fableOut('a', 60), account('b', [row('weekly_all', 80), row('weekly_scoped', 85, 'Fable')])
+  ] });
+  assert.deepEqual([plan.action, plan.target.dir], ['move', 'b']);
+});
+
+test('fallback: a short wait for its own model is waited out', () => {
+  // The 5-hour window reopens in an hour, and Fable has room here after that.
+  const soon = new Date(NOW + 3600_000).toISOString();
+  const own = account('a', [{ ...row('session', 100), resets_at: soon }, row('weekly_all', 40), row('weekly_scoped', 50, 'Fable')]);
+  const plan = (accounts) => u.planForStop({ stop: STOP, session: fable, now: NOW, accounts, rules: withFallback });
+  const p = plan([own, fableOut('b', 10)]);
+  assert.equal(p.action, 'wait');
+  assert.equal(p.until, Date.parse(soon));
+  // Three hours off: Opus 5.5 on the account that can run it meanwhile.
+  const far = new Date(NOW + 3 * 3600_000).toISOString();
+  const later = account('a', [{ ...row('session', 100), resets_at: far }, row('weekly_all', 40), row('weekly_scoped', 50, 'Fable')]);
+  assert.deepEqual([plan([later, fableOut('b', 10)]).action, plan([later, fableOut('b', 10)]).target.dir], ['model', 'b']);
+});
+
+test('fallback: counted with the moves — not passed around all day', () => {
+  const twelve = Array.from({ length: 12 }, (_, i) => ({ at: NOW - (i + 1) * 3600_000, kind: i % 2 ? 'move' : 'model' }));
+  const plan = u.planForStop({ stop: STOP, session: fable, now: NOW, rules: withFallback, accounts: [fableOut('a', 60)], history: twelve });
+  assert.equal(plan.action, 'wait');
+});

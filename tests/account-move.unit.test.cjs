@@ -203,3 +203,25 @@ test("a goal stopped at the usage limit is read from the thread's goals file", (
   assert.equal(m.codexGoalStatus(f, 't2'), null);
   assert.equal(m.codexGoalStatus(path.join(tmp(), 'none.sqlite'), 't1'), null);
 });
+
+// ---- a Claude launch command's model ----------------------------------------
+
+test('the model on a recorded Claude launch is read, replaced and removed; a prompt’s words are left alone', () => {
+  const m = require('../lib/account-move');
+  assert.equal(m.launchModelOf('claude --resume abc'), null);
+  assert.equal(m.launchModelOf('claude --model sonnet --permission-mode bypassPermissions --resume abc'), 'sonnet');
+  assert.equal(m.launchModelOf('claude --model=fable[1m] --resume abc'), 'fable[1m]');
+  assert.equal(m.withLaunchModel('claude --resume abc', 'claude-opus-5-5'), 'claude --model claude-opus-5-5 --resume abc');
+  assert.equal(m.withLaunchModel('claude --model sonnet --permission-mode bypassPermissions --resume abc', 'claude-opus-5-5'),
+    'claude --model claude-opus-5-5 --permission-mode bypassPermissions --resume abc');
+  assert.equal(m.withLaunchModel('claude --permission-mode auto --model claude-opus-5-5', null), 'claude --permission-mode auto');
+  assert.equal(m.withLaunchModel('node /x/claude.js --resume abc', 'fable[1m]'), 'node /x/claude.js --model fable[1m] --resume abc');
+  // A prompt that talks about flags is not a flag.
+  assert.equal(m.launchModelOf('claude --dangerously-skip-permissions fix the --model flag'), null);
+  assert.equal(m.withLaunchModel('claude --dangerously-skip-permissions fix the --model flag', 'claude-opus-5-5'),
+    'claude --model claude-opus-5-5 --dangerously-skip-permissions fix the --model flag');
+  // Not a claude launch, or not a model name: nothing is made up.
+  assert.equal(m.withLaunchModel('CLAUDE_CONFIG_DIR=/x claude --resume abc', 'claude-opus-5-5'), null);
+  assert.equal(m.withLaunchModel('claude --resume abc', 'opus; rm -rf x'), null);
+  assert.equal(m.withLaunchModel('', 'claude-opus-5-5'), null);
+});

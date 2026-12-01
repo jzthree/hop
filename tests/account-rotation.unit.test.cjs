@@ -86,8 +86,8 @@ const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {} }) {
-  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [] };
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } } }) {
+  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0 };
   const state = { autoSwitch, excluded: [], actions: [] };
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = '';
     const ACCOUNT_SWEEP_STUCK_MS = 600000;
@@ -114,6 +114,9 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
       return Object.fromEntries(agents.map((a) => [a, all[a] || []]));
     },
     switchSessionAgentHome: async (name, dir) => { calls.moves.push([name, dir]); return moveResult; },
+    switchSessionModel: async (name, model, opts) => { calls.models.push([name, model, opts.homeDir]); return modelResult; },
+    clearSessionLaunchModel: (name, model) => { calls.cleared.push([name, model]); return true; },
+    saveAccountsState: () => { calls.saves++; },
     continuePending: (name) => pending.includes(name),
     queueContinue: (name, message) => calls.continues.push([name, message]),
     recordAccountAction: (a) => { calls.actions.push(a); state.actions.push(a); }
@@ -429,4 +432,188 @@ test('paced: a second banked reset is not spent until the gap has passed; the se
   later.state.lastResets = { other: Date.now() - 37 * 3600_000 };
   await later.sweep();
   assert.deepEqual(later.calls.resets, ['default']);
+});
+
+// ---- another model when a session's own has no room anywhere ------------------
+// Fable has a weekly limit of its own: with it full on every login, the plan's
+// week can still run Opus 5.5.
+
+const fableFull = (week) => claudeUsage([row('weekly_all', week), fableRow(100)]);
+const onFable = (name, dir = 'a') => live(name, { agentModel: 'claude-fable-5-2', agentHome: { dir } });
+
+test('off unless turned on: a Fable session with no Fable usage anywhere waits', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60)), account('b', fableFull(20))] });
+  await env.sweep();
+  assert.deepEqual(env.calls.models, []);
+  assert.equal(env.waiting().length, 1);
+});
+
+test('on: it goes on with Opus 5.5 where it is, when its own account has room for that', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60)), account('b', fableFull(20))] });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5', null]], 'relaunched in place: nothing to carry over');
+  assert.deepEqual(env.calls.moves, []);
+  assert.match(env.calls.continues[0][1], /no account has claude-fable-5-2 usage left, so this session now runs on claude-opus-5-5 until one does/);
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.model, a.to]), [['model', 'claude-opus-5-5', 'a']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.state.bridged.s_1)).from, 'claude-fable-5-2');
+  assert.equal(env.state.bridged.s_1.to, 'claude-opus-5-5');
+});
+
+test('on: its own account full for everything — Opus 5.5 on the account with room', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(100)), account('b', fableFull(20))],
+    modelResult: { status: 200, body: { ok: true, was: 'fable[1m]' } } });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5', 'b']]);
+  assert.equal(env.state.bridged.s_1.flag, 'fable[1m]', 'the model it had been launched with is kept for the way back');
+});
+
+test('on: Fable usage on another account comes first — an ordinary move, no change of model', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60)), account('b', claudeUsage([row('weekly_all', 20), fableRow(30)]))] });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.deepEqual(env.calls.models, []);
+  assert.equal(env.state.bridged, undefined);
+});
+
+test('a session already on Opus is never given another model', async () => {
+  const env = sweepEnv({ entries: [live('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', FULL), account('b', FULL)] });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, []);
+});
+
+test('a relaunch that does not happen is recorded as a try, and nothing is typed', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60))], modelResult: { status: 409, body: { error: 'mid-turn' } } });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.why]), [['failed', 'mid-turn']]);
+  assert.deepEqual(env.calls.continues, []);
+  assert.equal(env.state.bridged, undefined);
+});
+
+test('back on Fable at its next stop, once an account has Fable usage again', async () => {
+  // Bridged yesterday; now on Opus, stopped at the 5-hour limit, and `b` has a fresh Fable week.
+  const spent5h = claudeUsage([{ kind: 'session', group: 'session', percent: 100, resets_at: LATER, scope: null }, row('weekly_all', 70), fableRow(100)]);
+  const env = sweepEnv({ entries: [live('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', spent5h), account('b', claudeUsage([row('weekly_all', 5), fableRow(0)]))] });
+  env.state.modelFallback = true;
+  env.state.bridged = { s_1: { from: 'claude-fable-5-2', flag: null, to: 'claude-opus-5-5', at: Date.now() - 86400_000, seen: true } };
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-fable-5-2', 'b']], 'moved there, on its own model');
+  assert.match(env.calls.continues[0][1], /claude-fable-5-2 has usage left again, so this session is back on it/);
+  assert.deepEqual(Object.keys(env.state.bridged), []);
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.back, a.to]), [['model', true, 'b']]);
+});
+
+test('still no Fable usage anywhere at its next stop: it stays on Opus and moves as an Opus session does', async () => {
+  const env = sweepEnv({ entries: [live('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(100)), account('b', fableFull(10))] });
+  env.state.modelFallback = true;
+  env.state.bridged = { s_1: { from: 'claude-fable-5-2', flag: null, to: 'claude-opus-5-5', at: Date.now() - 3600_000, seen: true } };
+  await env.sweep();
+  assert.deepEqual(env.calls.models, []);
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.ok(env.state.bridged.s_1, 'still to be put back');
+});
+
+test('a model changed by hand since is the person’s: hop no longer changes it back', async () => {
+  // Bridged to Opus, seen running on it, and now the transcript says Sonnet.
+  const env = sweepEnv({ entries: [live('s_1', { agentModel: 'claude-sonnet-5-5' }), live('s_2')], stops: {}, accounts: [account('a', ROOMY)] });
+  env.state.bridged = {
+    s_1: { from: 'claude-fable-5-2', flag: null, to: 'claude-opus-5-5', at: Date.now() - 3600_000, seen: true },
+    s_2: { from: 'claude-fable-5-2', flag: null, to: 'claude-opus-5-5', at: Date.now() - 60_000 }
+  };
+  await env.sweep();
+  assert.deepEqual(Object.keys(env.state.bridged), ['s_2']);
+  assert.deepEqual(env.calls.cleared, [['s_1', 'claude-opus-5-5']], 'its recorded launch no longer forces Opus');
+  assert.equal(env.state.bridged.s_2.seen, true, 'seen on the new model: from now a change is the person’s');
+  // Not yet seen on the new model (no turn since): its transcript still names the old one.
+  const fresh = sweepEnv({ entries: [onFable('s_3')], stops: {}, accounts: [account('a', ROOMY)] });
+  fresh.state.bridged = { s_3: { from: 'claude-fable-5-2', flag: null, to: 'claude-opus-5-5', at: Date.now() - 60_000 } };
+  await fresh.sweep();
+  assert.ok(fresh.state.bridged.s_3);
+  assert.deepEqual(fresh.calls.cleared, []);
+});
+
+// ---- the relaunch on another model (switchSessionModel) ------------------------
+
+function modelEnv({ rec, kind = 'claude', home = 'a', restored = true, busy = false, moveResult = { status: 200, body: { ok: true, restarted: true } } }) {
+  const calls = { writes: [], restores: [], moves: [], logs: [] };
+  let record = rec ? { ...rec } : null;
+  const flags = /const CLAUDE_VALUE_FLAGS = new Set\(\[[\s\S]*?\]\);/.exec(SRC);
+  assert.ok(flags, 'hop defines CLAUDE_VALUE_FLAGS');
+  const env = run(`const CYAN = ''; ${flags[0]}
+    ${fnSource('rebuildClaudeLaunch')}
+    ${fnSource('switchSessionModel')}
+    ${fnSource('clearSessionLaunchModel')}; ({ switchSessionModel, clearSessionLaunchModel })`, {
+    accountMove: require('../lib/account-move'),
+    resolveSessionInternalName: (n) => n,
+    sessionAgentKind: () => kind,
+    readClaudeSessionRecord: () => (record ? { ...record } : null),
+    writeClaudeSessionRecord: (name, r) => { record = { ...r }; calls.writes.push(r.launchCmd); },
+    restoreSavedSessions: async (o) => {
+      if (o.dryRun) return { skipped: busy ? [{ reason: 'busy (mid-turn)' }] : [] };
+      calls.restores.push(record.launchCmd);
+      return restored ? { restored: [o.only[0]] } : { restored: [], skipped: [{ reason: 'already running' }] };
+    },
+    getSessionDisplayName: (n) => n, getSessionConfig: () => ({}), getEffectiveSessionConfig: () => ({}),
+    sessionAgentHome: () => ({ dir: home }),
+    switchSessionAgentHome: async (name, dir) => { calls.moves.push([dir, record.launchCmd]); return moveResult; },
+    tildePath: (p) => p, log: (m) => calls.logs.push(m)
+  });
+  return { ...env, calls, record: () => record };
+}
+const REC = { sessionId: 'abc', launchCmd: 'claude --permission-mode auto --resume abc' };
+
+test('a relaunch on another model: the record carries it before the relaunch, and says what it had', async () => {
+  const env = modelEnv({ rec: REC });
+  const r = await env.switchSessionModel('s_1', 'claude-opus-5-5');
+  assert.deepEqual([r.status, r.body.ok, r.body.was], [200, true, null]);
+  assert.deepEqual(env.calls.restores, ['claude --model claude-opus-5-5 --permission-mode auto --resume abc'], 'in place: relaunched from the new record');
+  assert.deepEqual(env.calls.moves, []);
+  // …and back, with the model it was launched with.
+  const back = modelEnv({ rec: { sessionId: 'abc', launchCmd: 'claude --model claude-opus-5-5 --permission-mode auto --resume abc' } });
+  assert.equal((await back.switchSessionModel('s_1', 'fable[1m]')).body.was, 'claude-opus-5-5');
+  assert.equal(back.record().launchCmd, 'claude --model fable[1m] --permission-mode auto --resume abc');
+});
+
+test('a relaunch on another model in another account goes through the move', async () => {
+  const env = modelEnv({ rec: REC });
+  const r = await env.switchSessionModel('s_1', 'claude-opus-5-5', { homeDir: 'b' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(env.calls.moves, [['b', 'claude --model claude-opus-5-5 --permission-mode auto --resume abc']]);
+  assert.deepEqual(env.calls.restores, [], 'the move relaunches it');
+  // Already there: only the model changes.
+  const same = modelEnv({ rec: REC, home: 'b' });
+  await same.switchSessionModel('s_1', 'claude-opus-5-5', { homeDir: 'b' });
+  assert.deepEqual(same.calls.moves, []);
+  assert.equal(same.calls.restores.length, 1);
+});
+
+test('a relaunch that does not happen leaves the record as it was', async () => {
+  const stuck = modelEnv({ rec: REC, restored: false });
+  const s = await stuck.switchSessionModel('s_1', 'claude-opus-5-5');
+  assert.deepEqual([s.status, s.body.error], [409, 'already running']);
+  assert.equal(stuck.record().launchCmd, REC.launchCmd);
+  const moved = modelEnv({ rec: REC, moveResult: { status: 409, body: { error: 'no transcript' } } });
+  const r = await moved.switchSessionModel('s_1', 'claude-opus-5-5', { homeDir: 'b' });
+  assert.deepEqual([r.status, r.body.error], [409, 'no transcript']);
+  assert.equal(moved.record().launchCmd, REC.launchCmd);
+  // Mid-turn, not Claude, no record, or a launch it cannot read: nothing is written.
+  const busy = modelEnv({ rec: REC, busy: true });
+  assert.equal((await busy.switchSessionModel('s_1', 'claude-opus-5-5')).status, 409);
+  assert.deepEqual(busy.calls.writes, []);
+  assert.equal((await modelEnv({ rec: REC, kind: 'codex' }).switchSessionModel('s_1', 'claude-opus-5-5')).status, 409);
+  assert.equal((await modelEnv({ rec: null }).switchSessionModel('s_1', 'claude-opus-5-5')).status, 409);
+  const odd = modelEnv({ rec: { sessionId: 'abc', launchCmd: 'CLAUDE_CONFIG_DIR=/x claude --resume abc' } });
+  assert.equal((await odd.switchSessionModel('s_1', 'claude-opus-5-5')).status, 409);
+  assert.deepEqual(odd.calls.writes, []);
+});
+
+test('the forced model comes off a recorded launch only when it is the one named', () => {
+  const env = modelEnv({ rec: { sessionId: 'abc', launchCmd: 'claude --model claude-opus-5-5 --resume abc' } });
+  assert.equal(env.clearSessionLaunchModel('s_1', 'claude-sonnet-5-5'), false);
+  assert.equal(env.clearSessionLaunchModel('s_1', 'claude-opus-5-5'), true);
+  assert.equal(env.record().launchCmd, 'claude --resume abc');
 });

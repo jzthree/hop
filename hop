@@ -6885,6 +6885,13 @@ function loadAccountsState() {
         spendFirst: Array.isArray(s?.spendFirst) ? s.spendFirst.filter((d) => typeof d === 'string') : [],
         // Banked resets are spent at most one every this many hours (0 = as needed).
         resetGapHours: Number.isFinite(s?.resetGapHours) && s.resetGapHours > 0 ? Math.min(168, s.resetGapHours) : 0,
+        // A Claude Code session whose model has no room on any account goes
+        // on with another that has (agentUsage.CLAUDE_MODEL_FALLBACKS)…
+        modelFallback: s?.modelFallback === true,
+        // …and these are on one now: internal name → { from, flag, to, at }
+        // (`flag`: the --model it was launched with, null = none).
+        bridged: s?.bridged && typeof s.bridged === 'object' && !Array.isArray(s.bridged)
+            ? Object.fromEntries(Object.entries(s.bridged).filter(([, b]) => b && typeof b.from === 'string' && typeof b.to === 'string' && Number.isFinite(b.at))) : {},
         // hop's last spend of a banked reset per account folder: kept apart
         // from `actions`, which holds only the newest 200 of everything.
         lastResets: s?.lastResets && typeof s.lastResets === 'object' && !Array.isArray(s.lastResets)
@@ -7701,7 +7708,31 @@ async function runAccountSweep() {
         // hop's last reset on an account: the reading after it may not show it yet.
         const lastResetAt = (dir) => loadAccountsState().actions.reduce((m, a) => (a.kind === 'reset' && a.to === dir ? Math.max(m, a.at) : m), Number(loadAccountsState().lastResets?.[dir]) || 0) || null;
         // The person's own pace for banked resets (Settings → Agent accounts).
-        const rules = { ...agentUsage.DEFAULT_RULES, resetMinGapMs: (Number(loadAccountsState().resetGapHours) || 0) * 3600_000 };
+        const rules = {
+            ...agentUsage.DEFAULT_RULES,
+            resetMinGapMs: (Number(loadAccountsState().resetGapHours) || 0) * 3600_000,
+            modelFallbacks: loadAccountsState().modelFallback === true ? agentUsage.CLAUDE_MODEL_FALLBACKS : []
+        };
+        // Sessions hop put on another model for want of room. One whose model
+        // has been changed since by hand is the person's again: its own
+        // conversation's model stands from then on.
+        {
+            const st = loadAccountsState();
+            const same = (a, b) => { const n = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); return !!n(a) && !!n(b) && (n(a).includes(n(b)) || n(b).includes(n(a))); };
+            let changed = false;
+            for (const [name, b] of Object.entries(st.bridged || {})) {
+                const e = entries.find((x) => x.internalName === name);
+                if (!e) { if (now - b.at > 14 * 86400_000) { delete st.bridged[name]; changed = true; } continue; }
+                if (!e.agentModel) continue;
+                if (same(e.agentModel, b.to)) { if (!b.seen) { b.seen = true; changed = true; } continue; }
+                if (!b.seen) continue; // no turn on the new model yet
+                delete st.bridged[name];
+                changed = true;
+                clearSessionLaunchModel(name, b.to);
+                log(`[account] ${e.displayName || name}: its model was changed by hand (${e.agentModel}) — no longer hop's to change back`, DIM);
+            }
+            if (changed) saveAccountsState();
+        }
         const accountsFor = async (agent, maxAgeMs) => {
             if (!accountsBy[agent]) {
                 const list = (await listAccounts({ agents: [agent], maxAgeMs }))[agent];
@@ -7724,8 +7755,34 @@ async function runAccountSweep() {
             }
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome(agent, os.homedir());
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            const plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
-            if (plan.action === 'resume') {
+            // On another model for want of room: back on its own wherever that has room again.
+            const bridge = agent === 'claude' ? (loadAccountsState().bridged || {})[entry.internalName] || null : null;
+            let plan = null;
+            if (bridge) {
+                const back = agentUsage.planForStop({ stop, session: { model: bridge.from, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules: { ...rules, modelFallbacks: [] } });
+                const own = accountsBy[agent].find((a) => a.dir === homeDir) || null;
+                if (back.action === 'move') plan = { action: 'model', back: true, model: bridge.flag || bridge.from, move: true, target: back.target, reason: back.reason };
+                else if (back.action === 'resume' && own) plan = { action: 'model', back: true, model: bridge.flag || bridge.from, move: false, target: own, reason: back.reason };
+            }
+            if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
+            if (plan.action === 'model') {
+                const from = bridge ? bridge.from : (entry.agentModel || null);
+                const r = await switchSessionModel(entry.internalName, plan.model, { homeDir: plan.move ? plan.target.dir : null, why: plan.back ? 'its own model has room again' : 'no account has room for its model' });
+                const ok = r.status === 200 && r.body?.ok === true;
+                recordAccountAction({ at: Date.now(), kind: ok ? 'model' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, model: plan.model, back: plan.back === true, why: ok ? stop.text : (r.body?.error || 'the relaunch did not happen') });
+                if (ok) {
+                    const st = loadAccountsState();
+                    st.bridged = { ...(st.bridged || {}) };
+                    if (plan.back) delete st.bridged[entry.internalName];
+                    else st.bridged[entry.internalName] = { from, flag: bridge ? bridge.flag || null : r.body.was || null, to: plan.model, at: Date.now() };
+                    saveAccountsState();
+                    queueContinue(entry.internalName, plan.back
+                        ? `Continue where you left off. (hop: ${from || 'its own model'} has usage left again, so this session is back on it.)`
+                        : `Continue where you left off. (hop: no account has ${from || 'this model'} usage left, so this session now runs on ${plan.model} until one does.)`);
+                    log(`[account] ${name}: ${plan.back ? `back on ${plan.model}` : `no account has room for ${from || 'its model'} — now on ${plan.model}`}${plan.move ? `, moved to ${plan.target.label}` : ''} (${plan.reason}) and told to continue`, CYAN);
+                } else log(`[account] ${name}: could not relaunch on ${plan.model}: ${r.body?.error || 'unknown'}`, YELLOW);
+                acted = true;
+            } else if (plan.action === 'resume') {
                 queueContinue(entry.internalName, 'Continue where you left off. (hop: the usage limit this session stopped at has reset.)');
                 recordAccountAction({ at: Date.now(), kind: 'resume', session: entry.internalName, name, agent, from: homeDir, to: homeDir, why: stop.text });
                 log(`[account] ${name}: its account has room again — told to continue`, CYAN);
@@ -7998,10 +8055,14 @@ async function accountsOverview({ refresh = false, cached = false } = {}) {
     return {
         autoSwitch: state.autoSwitch,
         resetGapHours: state.resetGapHours || 0,
+        modelFallback: state.modelFallback === true,
+        // The model each Claude session falls back to, for the page's wording.
+        fallbackTo: agentUsage.CLAUDE_MODEL_FALLBACKS[0]?.to || null,
+        bridged: Object.keys(state.bridged || {}).length,
         agents,
         waiting: [...accountWaiting, ...signInWaiting],
-        actions: state.actions.filter((a) => ['move', 'resume', 'reset'].includes(a.kind)).slice(-8).reverse()
-            .map((a) => ({ at: a.at, kind: a.kind, name: a.name, agent: a.agent, from: label(a.agent, a.from), to: label(a.agent, a.to), why: a.why || null, paid: a.paid === true }))
+        actions: state.actions.filter((a) => ['move', 'resume', 'reset', 'model'].includes(a.kind)).slice(-8).reverse()
+            .map((a) => ({ at: a.at, kind: a.kind, name: a.name, agent: a.agent, from: label(a.agent, a.from), to: label(a.agent, a.to), why: a.why || null, paid: a.paid === true, model: a.model || null, back: a.back === true }))
     };
 }
 
@@ -10694,6 +10755,64 @@ async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
     const restarted = (result?.restored || []).length > 0;
     log(`[account] ${internalName} (${agent}) → ${home.label} (${home.dir})${restarted ? ', relaunched' : ''}`, CYAN);
     return { status: 200, body: { ok: true, home, moved, restarted, skipped: result?.skipped || [] } };
+}
+
+/**
+ * Relaunch a Claude Code session on `model`, in `homeDir` when it changes
+ * account as well. `claude --resume` alone comes back on the model the
+ * conversation last used, whatever its folder's default; the record's launch
+ * command (what a relaunch is rebuilt from) carries the new one.
+ * { status, body: { ok, was } } — `was`: the --model it had been launched with
+ * (null = none). Put back as it was when the relaunch does not happen.
+ */
+async function switchSessionModel(name, model, { homeDir = null, why = null } = {}) {
+    const internalName = resolveSessionInternalName(name, name);
+    if (!internalName) return { status: 404, body: { error: 'No such session' } };
+    if (sessionAgentKind(internalName) !== 'claude') return { status: 409, body: { error: 'Only a Claude Code session changes model this way' } };
+    const rec = readClaudeSessionRecord(internalName);
+    if (!rec) return { status: 409, body: { error: 'No recorded Claude conversation to relaunch' } };
+    const before = rec.launchCmd || `claude --resume ${rec.sessionId}`;
+    const next = accountMove.withLaunchModel(before, model);
+    // The relaunch is rebuilt from this: it must come through with the model on it.
+    if (!next || accountMove.launchModelOf(rebuildClaudeLaunch(next)) !== model) return { status: 409, body: { error: 'Its launch command could not be given a model' } };
+    const probe = await restoreSavedSessions({ dryRun: true, includeAgents: true, only: [internalName], replaceIdleAgent: true });
+    if ((probe?.skipped || []).find((x) => /busy/.test(String(x.reason || '')))) {
+        return { status: 409, body: { error: `${getSessionDisplayName(internalName) || internalName} is mid-turn — change its model when it is idle` } };
+    }
+    const put = (launchCmd) => {
+        const r = readClaudeSessionRecord(internalName);
+        if (r) writeClaudeSessionRecord(internalName, { ...r, launchCmd, updatedAt: new Date().toISOString() });
+    };
+    put(next);
+    let done = false, error = null;
+    try {
+        const config = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName) || {};
+        const current = sessionAgentHome(internalName, 'claude', config);
+        if (homeDir && !(current && current.dir === homeDir)) {
+            const r = await switchSessionAgentHome(internalName, homeDir, { why });
+            done = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
+            if (!done) error = r.body?.error || 'the move did not happen';
+        } else {
+            const result = await restoreSavedSessions({ includeAgents: true, only: [internalName], replaceIdleAgent: true });
+            done = (result?.restored || []).length > 0;
+            if (!done) error = (result?.skipped || []).map((x) => x && x.reason).filter(Boolean)[0] || 'the relaunch did not happen';
+        }
+    } catch (e) { error = e?.message || String(e); }
+    if (!done) {
+        put(before);
+        return { status: 409, body: { error } };
+    }
+    log(`[account] ${internalName} (claude) relaunched on ${model}${homeDir ? ` in ${tildePath(homeDir)}` : ''}`, CYAN);
+    return { status: 200, body: { ok: true, was: accountMove.launchModelOf(before) } };
+}
+/** Take `--model <model>` off a session's recorded launch, when that is what it carries: its conversation's own model then stands. */
+function clearSessionLaunchModel(internalName, model) {
+    const rec = readClaudeSessionRecord(internalName);
+    if (!rec || accountMove.launchModelOf(rec.launchCmd) !== model) return false;
+    const next = accountMove.withLaunchModel(rec.launchCmd, null);
+    if (!next) return false;
+    writeClaudeSessionRecord(internalName, { ...rec, launchCmd: next, updatedAt: new Date().toISOString() });
+    return true;
 }
 
 function restorePlanForSession(entry) {
@@ -18621,6 +18740,11 @@ happens until someone clicks it.
                         if (state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
                         else accountWaiting = [];
                     }
+                    if (typeof input.modelFallback === 'boolean' && input.modelFallback !== (state.modelFallback === true)) {
+                        state.modelFallback = input.modelFallback;
+                        log(`[account] another model when a session's own has no room anywhere: ${state.modelFallback ? 'on' : 'off'}`, CYAN);
+                        if (state.modelFallback && state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
+                    }
                     if (Number.isFinite(input.resetGapHours) && input.resetGapHours >= 0 && input.resetGapHours <= 168) {
                         const hours = Math.round(input.resetGapHours);
                         if (hours !== (state.resetGapHours || 0)) {
@@ -18644,7 +18768,7 @@ happens until someone clicks it.
                         log(`[account] ${tildePath(input.dir)}: ${input.spendFirst ? 'used up first' : 'no longer used up first'}`, CYAN);
                     }
                     saveAccountsState();
-                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0 });
+                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0, modelFallback: state.modelFallback === true });
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }

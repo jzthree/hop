@@ -33,14 +33,18 @@ export type AccountWaiting = {
   held?: number | null;
 };
 export type AccountAction = {
-  at: number; kind: "move" | "resume" | "reset"; name: string; agent: string; from: string; to: string; why: string | null;
+  at: number; kind: "move" | "resume" | "reset" | "model"; name: string; agent: string; from: string; to: string; why: string | null;
   /** Moved off an account that was spending paid usage (not stopped). */
   paid?: boolean;
+  /** kind "model": the model it was relaunched on; `back` when that is its own again. */
+  model?: string | null; back?: boolean;
 };
 export type AccountsOverview = {
   autoSwitch: boolean;
   /** Banked resets are spent at most one every this many hours; 0 = as soon as needed. */
   resetGapHours?: number;
+  /** A session whose model has no usage left anywhere goes on with `fallbackTo`; `bridged` sessions are on it now. */
+  modelFallback?: boolean; fallbackTo?: string | null; bridged?: number;
   agents: Record<AgentKind, Account[]>;
   waiting: AccountWaiting[];
   actions: AccountAction[];
@@ -118,7 +122,21 @@ export const paidLine = (usage: AccountUsage | null | undefined, now: number): s
 };
 
 /** One line of the rotation's log. */
+/** "claude-opus-5-5" → "Opus 5.5"; "fable[1m]" → "Fable"; anything else as it is. */
+export const modelLabel = (model?: string | null): string => {
+  const m = /^(?:claude-)?([a-z]+)(?:-(\d+)(?:-(\d+))?)?(?:\[[^\]]*\])?$/.exec(model || "");
+  if (!m) return model || "another model";
+  const version = [m[2], m[3]].filter(Boolean).join(".");
+  return m[1].charAt(0).toUpperCase() + m[1].slice(1) + (version ? ` ${version}` : "");
+};
+
 export const actionText = (x: AccountAction): { lead: string; name: string; rest: string } => {
+  if (x.kind === "model") {
+    const where = x.from !== x.to ? `, on ${x.to}` : "";
+    return x.back
+      ? { lead: "Put", name: x.name, rest: ` back on ${modelLabel(x.model)}${where}` }
+      : { lead: "Continued", name: x.name, rest: ` on ${modelLabel(x.model)}${where} — no account had usage left for its own model` };
+  }
   if (x.kind === "reset") return { lead: "Spent a banked reset on", name: x.to, rest: ` for ${x.name}` };
   if (x.kind === "move") return { lead: "Moved", name: x.name, rest: ` from ${x.from} to ${x.to}${x.paid ? ` — ${x.from} was spending paid credits` : ""}` };
   return { lead: "Told", name: x.name, rest: ` to continue on ${x.to}` };

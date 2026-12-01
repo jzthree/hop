@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { accountLine, actionText, meterNote, paidLine, RESET_GAPS, resetGapLabel, resetsLine, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { accountLine, actionText, meterNote, modelLabel, paidLine, RESET_GAPS, resetGapLabel, resetsLine, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
 import { RemoveAccountAsk, RemoveAccountButton } from "./AccountRemove";
 import { AccountSetup } from "./AccountSetup";
 
@@ -69,6 +69,12 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     if (!r.ok) onNotice("That didn't work");
     void load();
   };
+  const setModelFallback = async (on: boolean) => {
+    setData((d) => (d ? { ...d, modelFallback: on } : d));
+    const r = await post("/api/accounts/settings", { modelFallback: on });
+    if (!r.ok) onNotice("That didn't work");
+    void load();
+  };
   const setPooled = async (a: Account, pooled: boolean) => {
     setData((d) => (d ? { ...d, agents: { ...d.agents, [a.agent]: d.agents[a.agent].map((x) => (x.dir === a.dir ? { ...x, pooled } : x)) } } : d));
     const r = await post("/api/accounts/settings", { dir: a.dir, pooled });
@@ -130,6 +136,31 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                     <button key={h} type="button" role="radio" aria-checked={on} className={on ? "on" : ""}
                             title={h > 0 ? `At most one every ${h} hours` : "As soon as one is needed"}
                             onClick={() => { if (!on) void setResetGap(h); }}>{resetGapLabel(h)}</button>
+                  );
+                })}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {data?.autoSwitch && data.fallbackTo && (data.agents.claude || []).length > 0 && (
+          <div className="set-row">
+            <div className="set-label">
+              <span className="set-title">Continue on {modelLabel(data.fallbackTo)} when Fable runs out</span>
+              <span className="set-note">
+                Fable has a weekly limit of its own. When a Claude Code session on Fable stops and no account has Fable
+                usage left, hop relaunches it on {modelLabel(data.fallbackTo)} where the plan's week still has room,
+                and puts it back on Fable at its next stop once an account has Fable usage again.
+                {data.bridged ? ` ${data.bridged} ${data.bridged === 1 ? "session is" : "sessions are"} on ${modelLabel(data.fallbackTo)} this way now.` : ""}
+              </span>
+            </div>
+            <div className="set-control">
+              <span className="set-seg" role="radiogroup" aria-label={`Continue on ${modelLabel(data.fallbackTo)} when Fable runs out`}>
+                {([["off", "Off"], ["on", "On"]] as const).map(([v, text]) => {
+                  const on = (data.modelFallback ? "on" : "off") === v;
+                  return (
+                    <button key={v} type="button" role="radio" aria-checked={on} className={on ? "on" : ""}
+                            onClick={() => { if (!on) void setModelFallback(v === "on"); }}>{text}</button>
                   );
                 })}
               </span>

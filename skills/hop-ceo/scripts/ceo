@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""ceo: lightweight CLI kit for a standing executive / fleet director session on hop.
+
+Uses only documented hop CLI surfaces (`hop who --json`, `hop checkback --list`, `hop send`).
+Run `ceo init <dir>` to bootstrap an office workspace, then use `<office>/bin/ceo ...`.
+"""
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+SCRIPT_PATH = os.path.abspath(__file__)
+SCRIPT_DIR = os.path.dirname(SCRIPT_PATH)
+SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+ASSETS_DIR = os.path.join(SKILL_DIR, "assets")
+
+ROOT = ""
+CONFIG = {}
+
+
+def find_root(explicit=None):
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    if os.environ.get("HOP_CEO_ROOT"):
+        return os.path.abspath(os.path.expanduser(os.environ["HOP_CEO_ROOT"]))
+    parent = os.path.dirname(SCRIPT_DIR)
+    if os.path.isfile(os.path.join(parent, "office.json")):
+        return parent
+    cur = os.getcwd()
+    while True:
+        if os.path.isfile(os.path.join(cur, "office.json")):
+            return cur
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return ""
+
+
+def load_context(explicit_root=None):
+    global ROOT, CONFIG
+    ROOT = find_root(explicit_root)
+    if not ROOT or not os.path.isfile(os.path.join(ROOT, "office.json")):
+        sys.exit(
+            "ceo: no office found here. Run `ceo init <dir>` to create one, "
+            "run from inside an office directory, or pass `--root <dir>`."
+        )
+    try:
+        CONFIG = json.load(open(os.path.join(ROOT, "office.json"), encoding="utf-8"))
+    except Exception as e:
+        sys.exit(f"ceo: cannot read office.json: {e}")
+
+
+def whoami(args=None):
+    if args is not None and getattr(args, "as_", None):
+        return args.as_
+    if os.environ.get("CEO_SESSION"):
+        return os.environ["CEO_SESSION"]
+    try:
+        r = subprocess.run(["hop", "whoami", "--json"], capture_output=True, text=True, timeout=15)
+        d = json.loads(r.stdout or "{}")
+        if d.get("insideHopSession") and d.get("displayName"):
+            return d["displayName"]
+    except Exception:
+        pass
+    return (CONFIG.get("office_sessions") or ["director"])[0]
+
+
+def ledger_path():
+    return os.path.join(ROOT, "ledger.jsonl")
+
+
+def read_ledger():
+    p = ledger_path()
+    if not os.path.isfile(p):
+        return []
+    out = []
+    for line in open(p, encoding="utf-8", errors="ignore"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except Exception:
+            pass
+    return out
+
+
+def append_ledger(rec):
+    os.makedirs(ROOT, exist_ok=True)
+    p = ledger_path()
+    with open(p, "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def load_hop_who():
+    mock = os.environ.get("HOP_CEO_MOCK_WHO")
+    if mock:
+        return json.load(open(mock, encoding="utf-8"))
+    r = subprocess.run(["hop", "who", "--json"], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        sys.exit(f"ceo: `hop who --json` failed: {(r.stderr or r.stdout).strip()}")
+    data = json.loads(r.stdout or "[]")
+    return data if isinstance(data, list) else data.get("sessions", [])
+
+
+def load_checkbacks_text():
+    mock = os.environ.get("HOP_CEO_MOCK_CHECKBACKS")
+    if mock:
+        return open(mock, encoding="utf-8").read()
+    r = subprocess.run(["hop", "checkback", "--list"], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        return ""
+    return r.stdout or ""
+
+
+def parse_checkbacks(text):
+    """Parse `hop checkback --list` lines into structured records."""
+    rows = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or not line.startswith("cb_"):
+            continue
+        m = re.match(r"^(cb_\S+)\s+(\S+)\s+(.*?)\s+\[([^\]]+)\]\s+\"(.*)\"?$", line)
+        if not m:
+            parts = line.split(None, 2)
+            if len(parts) >= 2:
+                rows.append({"id": parts[0], "session": parts[1], "spec": parts[2] if len(parts) > 2 else "", "state": "pending", "preview": ""})
+            continue
+        rows.append({"id": m.group(1), "session": m.group(2), "spec": m.group(3), "state": m.group(4), "preview": m.group(5)})
+    return rows
+
+
+def load_bridging():
+    p = os.path.join(ROOT, "office", "bridging.json")
+    if not os.path.isfile(p):
+        return {}
+    try:
+        return json.load(open(p, encoding="utf-8")) or {}
+    except Exception:
+        return {}
+
+
+def unrecorded_wiki_rules():
+    wiki_root = CONFIG.get("wiki_root")
+    if not wiki_root:
+        return []
+    led = os.path.join(os.path.expanduser(wiki_root), "ledger")
+    comments_p = os.path.join(led, "comments.jsonl")
+    if not os.path.isfile(comments_p):
+        return []
+    libs = set(CONFIG.get("office_sessions") or []) | set(CONFIG.get("librarians") or [])
+    recorded = set()
+    replies_p = os.path.join(led, "replies.jsonl")
+    if os.path.isfile(replies_p):
+        for l in open(replies_p, encoding="utf-8", errors="ignore"):
+            try:
+                r = json.loads(l)
+                if r.get("from") in libs and isinstance(r.get("to"), str):
+                    recorded.add(r["to"])
+            except Exception:
+                pass
+    out = []
+    for l in open(comments_p, encoding="utf-8", errors="ignore"):
+        try:
+            c = json.loads(l)
+            if c.get("kind") == "rule" and c.get("id") not in recorded:
+                out.append(f"{c.get('id')} {c.get('at', '')} on {c.get('page', '?')}: {' '.join((c.get('text') or '').split())[:120]}")
+        except Exception:
+            pass
+    return out
+
+
+def cmd_init(a):
+    target = os.path.abspath(os.path.expanduser(a.dir or "."))
+    if os.path.exists(os.path.join(target, "office.json")) and not a.force:
+        sys.exit(f"ceo: {target} already has office.json (pass --force to overwrite scaffolding)")
+
+    title = (a.title or "Fleet Office").strip()
+    owner = (a.owner or "Owner").strip()
+    office_sessions = [x.strip() for x in re.split(r"[,\s]+", a.office or "director") if x.strip()]
+    scope = [x.strip() for x in re.split(r"[,\s]+", a.sessions or "") if x.strip()]
+    exclude = [x.strip() for x in re.split(r"[,\s]+", a.exclude or "") if x.strip()]
+    wiki_root = os.path.abspath(os.path.expanduser(a.wiki)) if a.wiki else ""
+
+    for sub in ("bin", "office", "rules", "digests", "assets"):
+        os.makedirs(os.path.join(target, sub), exist_ok=True)
+
+    dst_cli = os.path.join(target, "bin", "ceo")
+    if os.path.abspath(dst_cli) != SCRIPT_PATH:
+        shutil.copy2(SCRIPT_PATH, dst_cli)
+        os.chmod(dst_cli, 0o755)
+
+    src_tpl = os.path.join(ASSETS_DIR, "digest-template.html")
+    if not os.path.isfile(src_tpl):
+        src_tpl = os.path.join(os.path.dirname(SCRIPT_DIR), "assets", "digest-template.html")
+    dst_tpl = os.path.join(target, "assets", "digest-template.html")
+    if os.path.isfile(src_tpl) and os.path.abspath(src_tpl) != os.path.abspath(dst_tpl):
+        shutil.copy2(src_tpl, dst_tpl)
+
+    cfg = {
+        "title": title,
+        "owner": owner,
+        "office_sessions": office_sessions,
+        "scope": scope,
+        "exclude": exclude,
+        "wiki_root": wiki_root,
+        "escalation_cap_per_day": 3,
+        "nudge_cooldown_minutes": 30,
+    }
+    cfg_p = os.path.join(target, "office.json")
+    json.dump(cfg, open(cfg_p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    open(cfg_p, "a", encoding="utf-8").write("\n")
+    os.chmod(cfg_p, 0o600)
+
+    bridging_p = os.path.join(target, "office", "bridging.json")
+    if not os.path.exists(bridging_p) or a.force:
+        json.dump({"rest_until": {}, "lead": {}}, open(bridging_p, "w", encoding="utf-8"), indent=2)
+        open(bridging_p, "a", encoding="utf-8").write("\n")
+        os.chmod(bridging_p, 0o600)
+
+    readme_p = os.path.join(target, "office", "README.md")
+    if not os.path.exists(readme_p) or a.force:
+        open(readme_p, "w", encoding="utf-8").write(
+            f"# {title}\n\n"
+            f"- **Human owner:** {owner}\n"
+            f"- **Office session(s):** {', '.join(office_sessions)}\n"
+            f"- **Managed sessions:** {', '.join(scope) if scope else '(all non-office agent sessions; edit office.json to pin a scope)'}\n"
+            + (f"- **Companion wiki:** `{wiki_root}`\n" if wiki_root else "")
+            + "\n## Operating rules\n\n"
+            "1. **Single voice:** log every outbound dispatch to `ledger.jsonl` via `bin/ceo nudge` or `bin/ceo log`.\n"
+            "2. **Unblock routine choices:** when a worker pauses between bounded options with no goal conflict, tell it to test and compare both empirically.\n"
+            "3. **Escalate sparingly (~<=3 critical calls/day):** reserve human attention for scope/goal changes, irreversible or outward-facing actions, and budget/account trade-offs.\n"
+            "4. **Record rulings verbatim:** log every general directive word-for-word in `rules/cases.md` via `bin/ceo rule`.\n"
+            "5. **Never press keys in another session:** inspect read-only (`hopa term read <name> --mode ui`) and communicate via `hop send`.\n"
+        )
+        os.chmod(readme_p, 0o600)
+
+    cases_p = os.path.join(target, "rules", "cases.md")
+    if not os.path.exists(cases_p) or a.force:
+        open(cases_p, "w", encoding="utf-8").write(
+            f"# Verbatim Rulings ({title})\n\n"
+            f"Exact directives from {owner}, recorded verbatim without paraphrase.\n"
+        )
+        os.chmod(cases_p, 0o600)
+
+    opps_p = os.path.join(target, "rules", "opportunities.md")
+    if not os.path.exists(opps_p) or a.force:
+        open(opps_p, "w", encoding="utf-8").write(
+            f"# Cross-Session Opportunities ({title})\n\n"
+            "Findings in one session that bear on another session's work.\n"
+        )
+        os.chmod(opps_p, 0o600)
+
+    led_p = os.path.join(target, "ledger.jsonl")
+    if not os.path.exists(led_p):
+        open(led_p, "a", encoding="utf-8").close()
+        os.chmod(led_p, 0o600)
+
+    print(f"Initialized fleet office at {target}")
+    print(f"  Title:   {title}")
+    print(f"  Owner:   {owner}")
+    print(f"  Office:  {', '.join(office_sessions)}")
+    print("\nNext steps:")
+    print(f"  1. Run a fleet watch:  {dst_cli} watch")
+    print(f"  2. Print check-backs:  {dst_cli} checkbacks")
+
+
+def cmd_watch(a):
+    sessions = load_hop_who()
+    cbs = parse_checkbacks(load_checkbacks_text())
+    office_set = set(CONFIG.get("office_sessions") or [])
+    exclude_set = set(CONFIG.get("exclude") or []) | office_set
+    scope_list = list(CONFIG.get("scope") or [])
+    scope_set = set(scope_list)
+
+    bridge = load_bridging()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    resting = {}
+    for ag, until in (bridge.get("rest_until") or {}).items():
+        try:
+            dt = datetime.datetime.fromisoformat(until.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            if dt > now:
+                resting[ag] = dt
+        except ValueError:
+            pass
+
+    by_name = {}
+    by_internal = {}
+    for s in sessions:
+        nm = s.get("name") or s.get("displayName") or s.get("internalName")
+        if nm:
+            by_name[nm] = s
+        if s.get("internalName"):
+            by_internal[s["internalName"]] = s
+
+    cb_by_sess = {}
+    for cb in cbs:
+        cb_by_sess.setdefault(cb["session"], []).append(cb)
+
+    in_scope = []
+    if scope_list and not a.all:
+        for nm in scope_list:
+            if nm in exclude_set:
+                continue
+            in_scope.append((nm, by_name.get(nm) or by_internal.get(nm)))
+    else:
+        for s in sorted(sessions, key=lambda x: (x.get("name") or x.get("internalName") or "").lower()):
+            nm = s.get("name") or s.get("internalName") or ""
+            if not nm or nm in exclude_set or s.get("you"):
+                continue
+            if not s.get("agent"):
+                continue
+            in_scope.append((nm, s))
+
+    needs = []
+    for nm, s in in_scope:
+        if s is None:
+            needs.append({"session": nm, "agent": "missing", "flags": ["MISSING configured session is not running in `hop who`"]})
+            continue
+        agent = s.get("agent") or "unknown"
+        presence = s.get("presence") or "unknown"
+        sess_cbs = cb_by_sess.get(nm, []) + (cb_by_sess.get(s.get("internalName"), []) if s.get("internalName") != nm else [])
+        flags = []
+
+        wakes = [c for c in sess_cbs if not c["spec"].startswith("queued")]
+        queued = [c for c in sess_cbs if c["spec"].startswith("queued") or "waiting" in c["state"]]
+        if queued:
+            flags.append(f"QUEUED {len(queued)} pending message(s) waiting for turn/idle")
+
+        for c in wakes:
+            m = re.match(r"^every\s+(\d+)m\b", c["spec"])
+            if m and int(m.group(1)) <= 15:
+                flags.append(f"POLL_WARN unconditional `every {m.group(1)}m` timer ({c['id']}); prefer `--when-cmd` or `--when-file`")
+
+        if presence == "free" and not wakes and not queued:
+            if agent in resting:
+                pass
+            else:
+                flags.append("NO_WAKE free with no pending check-back; inspect screen read-only before nudging")
+
+        if flags:
+            needs.append({"session": nm, "agent": agent, "presence": presence, "flags": flags})
+
+    rules = unrecorded_wiki_rules()
+    if rules:
+        needs.append({"session": "wiki", "agent": "librarian", "flags": [f"RULE {r}" for r in rules]})
+
+    if a.json:
+        print(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M"), "in_scope": len(in_scope), "needs": needs}, indent=2))
+        return
+
+    print(f"{time.strftime('%a %H:%M')}  {len(in_scope)} session(s) in scope, {len(needs)} need attention")
+    if resting:
+        print("  resting: " + ", ".join(f"{ag} until {dt.strftime('%Y-%m-%d %H:%M UTC')}" for ag, dt in sorted(resting.items())))
+    if not needs:
+        print("  all clear.")
+        return
+    for item in needs:
+        print(f"- {item['session']} ({item['agent']})")
+        for f in item["flags"]:
+            print(f"    {f}")
+
+
+def cmd_nudge(a):
+    me = whoami(a)
+    cooldown = int(a.cooldown_min if a.cooldown_min is not None else CONFIG.get("nudge_cooldown_minutes", 30))
+    now_s = time.time()
+    if cooldown > 0 and not a.force:
+        for row in reversed(read_ledger()):
+            if row.get("to") == a.session and row.get("action") == "nudge":
+                try:
+                    t = datetime.datetime.fromisoformat(row["ts"].replace("Z", "+00:00")).timestamp()
+                    age_min = (now_s - t) / 60.0
+                    if age_min < cooldown:
+                        sys.exit(
+                            f"ceo: {a.session} was already nudged {age_min:.1f} min ago by {row.get('actor')} "
+                            f"(cooldown {cooldown} min). Pass --force to override."
+                        )
+                except Exception:
+                    pass
+                break
+
+    if a.dry_run:
+        print(f"[dry-run] would run: hop send {a.session} {json.dumps(a.message)}")
+        return
+
+    r = subprocess.run(["hop", "send", a.session, a.message], capture_output=True, text=True, timeout=30)
+    out = (r.stdout or r.stderr).strip()
+    if r.returncode != 0:
+        sys.exit(f"ceo: `hop send` failed: {out}")
+
+    append_ledger(
+        {
+            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actor": me,
+            "action": "nudge",
+            "to": a.session,
+            "reason": a.reason or "",
+            "delivery": out[:200],
+            "summary": a.message[:300],
+        }
+    )
+    print(f"sent and logged -> {a.session}: {out}")
+
+
+def cmd_log(a):
+    me = whoami(a)
+    append_ledger(
+        {
+            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actor": me,
+            "action": a.action,
+            "to": a.to or "",
+            "summary": a.summary,
+        }
+    )
+    print("logged")
+
+
+def cmd_ledger(a):
+    rows = read_ledger()
+    if a.session:
+        rows = [r for r in rows if r.get("to") == a.session or r.get("actor") == a.session]
+    for r in rows[-a.last:]:
+        tgt = f" -> {r['to']}" if r.get("to") else ""
+        print(f"{r.get('ts', '?')}  [{r.get('actor', '?')}] {r.get('action', '?')}{tgt}: {r.get('summary', '')}")
+    if not rows:
+        print("(ledger empty)")
+
+
+def cmd_rule(a):
+    me = whoami(a)
+    cases_p = os.path.join(ROOT, "rules", "cases.md")
+    os.makedirs(os.path.dirname(cases_p), exist_ok=True)
+    today = time.strftime("%Y-%m-%d")
+    with open(cases_p, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        existing = f.read()
+        rid = a.id
+        if not rid:
+            nums = [int(m) for m in re.findall(r"^##\s+U(\d+)\b", existing, flags=re.M)]
+            rid = f"U{(max(nums) + 1) if nums else 1}"
+        f.seek(0, os.SEEK_END)
+        block = f"\n## {rid} ({today}" + (f", {a.source}" if a.source else "") + ")\n\n"
+        block += f"> {a.quote.strip()}\n"
+        if a.note:
+            block += f"\n- **Applies to:** {a.note.strip()}\n"
+        f.write(block)
+    try:
+        os.chmod(cases_p, 0o600)
+    except OSError:
+        pass
+    append_ledger(
+        {
+            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "actor": me,
+            "action": "rule_recorded",
+            "id": rid,
+            "summary": a.quote.strip()[:300],
+        }
+    )
+    print(f"recorded {rid} verbatim in {cases_p}")
+
+
+def cmd_digest(a):
+    day = a.date or time.strftime("%Y-%m-%d")
+    out_p = os.path.abspath(a.out) if a.out else os.path.join(ROOT, "digests", f"{day}.html")
+    if os.path.exists(out_p) and not a.force:
+        sys.exit(f"ceo: {out_p} already exists (pass --force to overwrite)")
+    tpl_p = os.path.join(ROOT, "assets", "digest-template.html")
+    if not os.path.isfile(tpl_p):
+        tpl_p = os.path.join(ASSETS_DIR, "digest-template.html")
+    if not os.path.isfile(tpl_p):
+        sys.exit(f"ceo: missing digest template at {tpl_p}")
+    html = open(tpl_p, encoding="utf-8").read()
+    html = html.replace("{{TITLE}}", CONFIG.get("title", "Fleet Office")).replace("{{DATE}}", day).replace("{{OWNER}}", CONFIG.get("owner", "Owner"))
+    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+    open(out_p, "w", encoding="utf-8").write(html)
+    print(f"created {out_p}")
+    print(f'Publish after editing: hop view --title "Daily digest ({day})" {out_p}')
+
+
+def cmd_checkbacks(a):
+    me = whoami(a)
+    cli = os.path.join(ROOT, "bin", "ceo")
+    print("# Suggested standing check-backs (run inside your office session):\n")
+    print(f'hop checkback --every 2h "Keep-sessions-working watch: run {cli} watch, read screens read-only before acting, unblock routine forks, escalate only critical decisions (<=3/day), and log dispatches via {cli} nudge."')
+    print(f'hop checkback --at 08:00 --every 24h "Daily digest: collect overnight results, build {ROOT}/digests/$(date +%F).html from {cli} digest, and publish via hop view --title \\"Daily digest ($(date +%F))\\"."')
+    if CONFIG.get("wiki_root"):
+        wcli = os.path.join(CONFIG["wiki_root"], "bin", "wiki")
+        print(f'hop checkback --every 6h "Wiki highlights & readability refresh: inspect new saves since highlights.json updated timestamp, curate plain-English highlights and pages/index.md, and run {wcli} comments."')
+    print(f"\n# Detected office session: {me}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="ceo", description="Hop standing fleet director CLI.")
+    ap.add_argument("--root", help="office root directory (default: auto-detected)")
+    ap.add_argument("--as", dest="as_", help="office session name")
+    sp = ap.add_subparsers(dest="cmd")
+
+    ini = sp.add_parser("init", help="bootstrap a fleet office directory")
+    ini.add_argument("dir", nargs="?", default=".", help="target directory")
+    ini.add_argument("--title", default="Fleet Office")
+    ini.add_argument("--owner", default="Owner")
+    ini.add_argument("--office", default="director", help="comma-separated office session name(s)")
+    ini.add_argument("--sessions", default="", help="comma-separated managed session names (empty = all non-office agent sessions)")
+    ini.add_argument("--exclude", default="", help="comma-separated sessions to exclude")
+    ini.add_argument("--wiki", default="", help="optional path to a companion hop-wiki directory")
+    ini.add_argument("--force", action="store_true")
+
+    w = sp.add_parser("watch", help="read-only fleet check using hop who and hop checkback")
+    w.add_argument("--json", action="store_true")
+    w.add_argument("--all", action="store_true", help="inspect all non-office agent sessions regardless of office.json scope")
+
+    nd = sp.add_parser("nudge", help="send a single-voice hop message with cooldown guard and ledger log")
+    nd.add_argument("session")
+    nd.add_argument("message")
+    nd.add_argument("--reason", default="")
+    nd.add_argument("--cooldown-min", type=int, default=None)
+    nd.add_argument("--force", action="store_true")
+    nd.add_argument("--dry-run", action="store_true")
+
+    lg = sp.add_parser("log", help="append an entry to ledger.jsonl")
+    lg.add_argument("--action", required=True)
+    lg.add_argument("--to", default="")
+    lg.add_argument("--summary", required=True)
+
+    ls = sp.add_parser("ledger", help="inspect recent ledger entries")
+    ls.add_argument("--last", type=int, default=20)
+    ls.add_argument("--session", default="")
+
+    rl = sp.add_parser("rule", help="record a human ruling verbatim in rules/cases.md")
+    rl.add_argument("quote")
+    rl.add_argument("--id", default="")
+    rl.add_argument("--source", default="")
+    rl.add_argument("--note", default="")
+
+    dg = sp.add_parser("digest", help="create a mobile-first HTML daily digest scaffold")
+    dg.add_argument("date", nargs="?", default="")
+    dg.add_argument("--out", default="")
+    dg.add_argument("--force", action="store_true")
+
+    sp.add_parser("checkbacks", help="print recommended hop checkback commands for standing rhythms")
+
+    a = ap.parse_args()
+    if not a.cmd:
+        ap.print_help()
+        return
+    if a.cmd == "init":
+        cmd_init(a)
+        return
+    load_context(a.root)
+    {
+        "watch": cmd_watch,
+        "nudge": cmd_nudge,
+        "log": cmd_log,
+        "ledger": cmd_ledger,
+        "rule": cmd_rule,
+        "digest": cmd_digest,
+        "checkbacks": cmd_checkbacks,
+    }[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

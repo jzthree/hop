@@ -12054,7 +12054,7 @@ function installAgentSkills(roots) {
 function removeAgentSkills(roots) {
     const removed = [];
     let names = [];
-    try { names = fs.readdirSync(HOP_SKILLS_DIR); } catch (e) { names = ['hop-session', 'hop-manager', 'hopa', 'hop-wiki']; }
+    try { names = fs.readdirSync(HOP_SKILLS_DIR); } catch (e) { names = ['hop-session', 'hop-manager', 'hopa', 'hop-wiki', 'hop-ceo']; }
     for (const root of roots) for (const name of names) {
         const dir = path.join(root, 'skills', name);
         try {

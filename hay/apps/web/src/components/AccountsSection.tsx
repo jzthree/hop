@@ -181,8 +181,8 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
               <span className="set-note">
                 Antigravity counts its Claude models apart from Gemini. When an Antigravity session on Gemini stops and
                 no account will have Gemini usage for two hours or more, hop relaunches the same conversation
-                on {modelLabel(data.agyFallbackTo)} where that limit has room, and puts it back on Gemini at its next
-                stop once an account has Gemini usage again.
+                on {modelLabel(data.agyFallbackTo)} where that limit has room. It goes back on Gemini as soon as its
+                own account has Gemini usage again, where it runs; when only another account has, at its next stop.
                 {data.agyBridged ? ` ${data.agyBridged} ${data.agyBridged === 1 ? "session is" : "sessions are"} on ${modelLabel(data.agyFallbackTo)} this way now.` : ""}
               </span>
             </div>

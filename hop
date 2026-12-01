@@ -7546,6 +7546,11 @@ function agyBridgeErrorStop(internalName) {
 // Gemini model, the family a login defaults to; the fallback's Opus goes on
 // the launch instead (`--model`: that session only).
 const AGY_LIVE_MODEL_RE = /^gemini-\d+-[a-z]+-(?:low|medium|high|xhigh)$/;
+/** The model an Antigravity login's sessions start on (its settings: "Gemini 4 Neon (High)"), as agy's id; null when unset. */
+function agyDefaultModel(homeDir) {
+    try { return agentUsage.agyModelId(JSON.parse(fs.readFileSync(path.join(homeDir, 'antigravity-cli', 'settings.json'), 'utf8')).model); }
+    catch (e) { return null; }
+}
 /** hop's own `/model <id>` for a session: typed like its "continue", into a turn too, never over a draft. */
 function queueAgyModel(internalName, model) {
     const cb = checkbacks.normalizeCheckback({ session: internalName, message: `/model ${model}`, idle: true, queued: true, force: true, from: 'hop', createdBy: 'system' }, Date.now());
@@ -7821,6 +7826,43 @@ async function runAccountSweep() {
             return accountsBy[agent];
         };
         let acted = false;
+        // An Antigravity session on another model for want of Gemini goes
+        // back as soon as its own login has Gemini usage again. agy changes
+        // model where it runs, mid-turn too: nothing is relaunched, and it
+        // need not have stopped (Jian, 2026-12-01: "just switch the model …
+        // using hop directly", "agy support switching even without needing
+        // the session to be idle"). One launched with a model named waits
+        // for its next stop: `/model` would make that the login's default.
+        for (const [bridgedName, b] of Object.entries(loadAccountsState().bridged || {})) {
+            if (b.agent !== 'antigravity' || b.flag) continue;
+            const entry = entries.find((x) => x.internalName === bridgedName && x.agent === 'antigravity');
+            if (!entry) continue;
+            const wasStopped = stopped.some((x) => x.entry.internalName === bridgedName);
+            // Told to continue, one a sweep, as the stopped are below.
+            if (wasStopped && (acted || continuePending(bridgedName))) continue;
+            const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome('antigravity', os.homedir());
+            const model = agyDefaultModel(homeDir);
+            if (!model || !AGY_LIVE_MODEL_RE.test(model)) continue;
+            const own = (await accountsFor('antigravity', 10 * 60_000)).find((a) => a.dir === homeDir);
+            // A reading from since it went over: the one that sent it there said "full".
+            if (!own || !own.usage || !(own.usageAt > b.at) || Date.now() - own.usageAt > baseRules.maxUsageAgeMs) continue;
+            const room = agentUsage.blockedFor(own.usage, model, Date.now());
+            if (room.unknown || room.blocked || room.headroom < baseRules.minHeadroom) continue;
+            const name = entry.displayName || bridgedName;
+            const cb = queueAgyModel(bridgedName, model);
+            clearSessionLaunchModel(bridgedName, b.to);
+            const st = loadAccountsState();
+            st.bridged = { ...(st.bridged || {}) };
+            delete st.bridged[bridgedName];
+            saveAccountsState();
+            recordAccountAction({ at: Date.now(), kind: 'model', back: true, model, session: bridgedName, name, agent: 'antigravity', from: homeDir, to: homeDir, why: 'Gemini has usage left again' });
+            await attemptQueuedNow(cb);
+            if (wasStopped) {
+                queueContinue(bridgedName, 'Continue where you left off. (hop: Gemini has usage left again, so this session is back on it.)');
+                acted = true;
+            }
+            log(`[account] ${name}: ${own.label} has Gemini usage again — back on ${model} where it runs${wasStopped ? ', and told to continue' : ''}`, CYAN);
+        }
         for (const { entry, stop } of stopped) {
             const name = entry.displayName || entry.internalName;
             // Its "continue" from an earlier sweep has not been typed yet

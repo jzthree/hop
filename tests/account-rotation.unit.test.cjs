@@ -86,10 +86,12 @@ const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {} }) {
-  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0 };
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {} }) {
+  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [] };
   const state = { autoSwitch, excluded: [], actions: [] };
-  const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = '';
+  const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
+  assert.ok(liveRe, 'hop defines AGY_LIVE_MODEL_RE');
+  const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = ''; ${liveRe[0]}
     const ACCOUNT_SWEEP_STUCK_MS = 600000;
     let accountSweepBusy = false, accountSweepStartedAt = 0, accountSweepGen = 0, accountWaiting = [];
     ${fnSource('carryOutReset')}
@@ -109,6 +111,10 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     agySessionLimitStop: async (name) => stops[name] || null,
     agyBridgeErrorStop: (name) => errors[name] || null,
     agyBridgeErrorLogged: new Map(),
+    // The model a login's settings name, and hop's own `/model` typed into a session.
+    agyDefaultModel: (dir) => agyDefaults[dir] || null,
+    queueAgyModel: (name, model) => { calls.typed.push([name, `/model ${model}`]); return { id: 'cb_x', session: name }; },
+    attemptQueuedNow: async () => {},
     // Like the real one: only the agents asked for.
     listAccounts: async ({ agents }) => {
       calls.listed++; calls.listedAgents.push(...agents);
@@ -835,4 +841,56 @@ test('one session by name; a session launched with a model named has its record 
   const r = await env.switchAgySessionsModel('gemini-4-neon-high', { only: 's_2' });
   assert.deepEqual(JSON.parse(JSON.stringify(r.body.switched)), ['s_2']);
   assert.deepEqual(env.calls.writes, [['/s/s_2.agy', 'agy --conversation abc --dangerously-skip-permissions --model gemini-4-neon-high']]);
+});
+
+// ---- back on Gemini where it runs, without waiting for a stop -------------------
+
+const onOpusForGemini = (flag = null) => ({ s_1: { agent: 'antigravity', from: 'gemini-4-carbon-high', flag, to: 'claude-opus-5-5-high', at: Date.now() - 3600_000, seen: true } });
+const opusEntry = (dir = 'g1') => onGemini('s_1', dir, { agentModel: 'claude-opus-5-5-high' });
+
+test('Antigravity: its own login has Gemini usage again — `/model` typed where it runs, working or idle, nothing relaunched and nothing else said', async () => {
+  for (const working of [[], ['s_1']]) {
+    const env = agyEnv({ entries: [opusEntry()], stops: {}, working, agyDefaults: { g1: 'gemini-4-neon-high' },
+      accounts: [account('g1', agyUsage({ gemini: 20, claude: 30 })), account('g2', agyUsage({ gemini: 100 }))] });
+    env.state.agyModelFallback = true;
+    env.state.bridged = onOpusForGemini();
+    await env.sweep();
+    assert.deepEqual(env.calls.typed, [['s_1', '/model gemini-4-neon-high']], "the login's default by now, not the model it left");
+    assert.deepEqual([env.calls.models, env.calls.moves, env.calls.continues], [[], [], []]);
+    assert.deepEqual(env.calls.cleared, [['s_1', 'claude-opus-5-5-high']], 'a later relaunch no longer brings Opus back');
+    assert.deepEqual(Object.keys(env.state.bridged), []);
+    assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.back, a.model, a.from, a.to]), [['model', true, 'gemini-4-neon-high', 'g1', 'g1']]);
+    await env.sweep();
+    assert.equal(env.calls.typed.length, 1);
+  }
+});
+
+test('Antigravity: stopped on Opus when Gemini comes back on its own login — `/model`, then told to continue', async () => {
+  const env = agyEnv({ entries: [opusEntry()], stops: { s_1: agyStop(1) }, agyDefaults: { g1: 'gemini-4-neon-high' },
+    accounts: [account('g1', agyUsage({ gemini: 0, claude: 100 }))] });
+  env.state.agyModelFallback = true;
+  env.state.bridged = onOpusForGemini();
+  await env.sweep();
+  assert.deepEqual(env.calls.typed, [['s_1', '/model gemini-4-neon-high']]);
+  assert.equal(env.calls.continues.length, 1);
+  assert.match(env.calls.continues[0][1], /Gemini has usage left again, so this session is back on it/);
+  assert.deepEqual(env.calls.models, [], 'not relaunched');
+});
+
+test('Antigravity: left on Opus while its own login has no Gemini room, its reading is from before it went over, or it was launched with a model named', async () => {
+  const cases = [
+    { accounts: [account('g1', agyUsage({ gemini: 100 })), account('g2', agyUsage({ gemini: 0 }))], why: 'room only on another login: a move, at its next stop' },
+    { accounts: [account('g1', agyUsage({ gemini: 95 }))], why: 'a few points from full is no room' },
+    { accounts: [account('g1', agyUsage({ gemini: 20 }), { usageAt: Date.now() - 2 * 3600_000 })], why: 'read before it went over' },
+    { accounts: [account('g1', agyUsage({ gemini: 20 }))], flag: 'gemini-4-carbon-high', why: 'launched with a model named' },
+    { accounts: [account('g1', agyUsage({ gemini: 20 }))], defaults: { g1: 'claude-opus-5-5-high' }, why: "the login's default is not a Gemini model" }
+  ];
+  for (const c of cases) {
+    const env = agyEnv({ entries: [opusEntry()], stops: {}, agyDefaults: c.defaults || { g1: 'gemini-4-neon-high' }, accounts: c.accounts });
+    env.state.agyModelFallback = true;
+    env.state.bridged = onOpusForGemini(c.flag || null);
+    await env.sweep();
+    assert.deepEqual(env.calls.typed, [], c.why);
+    assert.ok(env.state.bridged.s_1, c.why);
+  }
 });

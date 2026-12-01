@@ -114,7 +114,7 @@ hop-mcp-setup
 hop agent-skill install
 ```
 
-Then restart your MCP client. `hop-mcp-setup` auto-detects and configures supported clients such as Claude Code, Claude Desktop, Cursor, Gemini CLI, Codex CLI, VS Code / Copilot, and Antigravity. `hop agent-skill install` installs Hop's bundled orchestration instructions for Claude Code and Codex.
+Then restart your MCP client. `hop-mcp-setup` auto-detects and configures supported clients such as Claude Code, Claude Desktop, Cursor, Gemini CLI, Codex CLI, VS Code / Copilot, and Antigravity. `hop agent-skill install` installs Hop's bundled skills (`hop-session`, `hop-manager`, `hopa`, and `hop-wiki` — a living multi-agent wiki kit served via `hop port` with `hop send` paragraph comments) for Claude Code, Codex, and Antigravity.
 
 Typical use cases:
 - Launch a dedicated Claude Code / Codex / Gemini terminal and drive it over multiple turns

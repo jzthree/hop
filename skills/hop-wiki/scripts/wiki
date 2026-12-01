@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+"""wiki: CLI for a hop-integrated multi-agent living wiki.
+
+Run `wiki init <dir>` to bootstrap a self-contained wiki workspace, or run any
+subcommand inside an initialized wiki directory (`<wiki>/bin/wiki ...`).
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+SCRIPT_PATH = os.path.abspath(__file__)
+SCRIPT_DIR = os.path.dirname(SCRIPT_PATH)
+SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+ASSETS_DIR = os.path.join(SKILL_DIR, "assets")
+
+ROOT = ""
+PAGES = ""
+LEDGER = ""
+SHELVES = ""
+CONFIG = {}
+OWNER = "Owner"
+LIBRARIAN = "manager"
+LIBRARIANS = {"manager"}
+
+HYPE = (
+    r"\b(breakthrough|all[- ]time|record[- ]breaking|new record|shatter\w*|"
+    r"definitive(ly)?|dramatic(ally)?|game[- ]chang\w*|unprecedented|"
+    r"state[- ]of[- ]the[- ]art|proves?|proving|first ever|massive(ly)?|"
+    r"remarkabl[ey]|stunning)\b"
+)
+SECRET = (
+    r"(AIza[\w-]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_\w{20,}|"
+    r"ya29\.[\w.-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY)"
+)
+IDENT = [
+    r"(?<![\w/])(/Users/|/home/|/tmp/|~/|[A-Za-z]:\\)\S+",
+    r"\ba?20\d{6}T\d{6}_[0-9a-f]{6,}\b",
+    r"\b\w+_\w+_\w+\b",
+]
+COINED = r"\b(Wave-\d+|Stage-\d+|JSONs?|TSVs?|snap\d+k?|win\d+k?|fast\d+k?)\b"
+WEAK = (
+    r"^(first version|initial|update[sd]?\b|fix(es|ed)?\b|edit(s|ed)?\b|"
+    r"wip|minor|changes?\b|revis(e|ed|ion)\b|add(s|ed)?\b|tweak|cleanup|sync)"
+)
+NOISE_NEWS = r"(\bstep\s+\d[\d,]*\s*/\s*\d[\d,]*\b|\b\d+\s+orphan\s+figures?\b|\b0\s+broken\s+links?\b)"
+
+
+def find_root(explicit=None):
+    if explicit:
+        return os.path.abspath(os.path.expanduser(explicit))
+    if os.environ.get("HOP_WIKI_ROOT"):
+        return os.path.abspath(os.path.expanduser(os.environ["HOP_WIKI_ROOT"]))
+    parent = os.path.dirname(SCRIPT_DIR)
+    if os.path.isfile(os.path.join(parent, "wiki.json")) or os.path.isdir(os.path.join(parent, "pages")):
+        return parent
+    cur = os.getcwd()
+    while True:
+        if os.path.isfile(os.path.join(cur, "wiki.json")):
+            return cur
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return ""
+
+
+def load_context(explicit_root=None):
+    global ROOT, PAGES, LEDGER, SHELVES, CONFIG, OWNER, LIBRARIAN, LIBRARIANS
+    ROOT = find_root(explicit_root)
+    if not ROOT or not os.path.isdir(os.path.join(ROOT, "pages")):
+        sys.exit(
+            "wiki: no wiki found here. Run `wiki init <dir>` to create one, "
+            "run from inside a wiki directory, or pass `--root <dir>`."
+        )
+    PAGES = os.path.join(ROOT, "pages")
+    LEDGER = os.path.join(ROOT, "ledger")
+    SHELVES = os.path.join(ROOT, "shelves.json")
+    cfg_path = os.path.join(ROOT, "wiki.json")
+    try:
+        CONFIG = json.load(open(cfg_path, encoding="utf-8"))
+    except Exception:
+        CONFIG = {}
+    OWNER = str(CONFIG.get("owner") or "Owner").strip() or "Owner"
+    libs = CONFIG.get("librarians")
+    if isinstance(libs, str):
+        libs = [libs]
+    libs = [str(x).strip() for x in (libs or ["manager"]) if str(x).strip()]
+    LIBRARIAN = libs[0] if libs else "manager"
+    LIBRARIANS = set(libs or [LIBRARIAN])
+
+
+def is_librarian(me):
+    return me in LIBRARIANS
+
+
+def whoami(args=None):
+    if args is not None and getattr(args, "as_", None):
+        return args.as_
+    if os.environ.get("WIKI_SESSION"):
+        return os.environ["WIKI_SESSION"]
+    try:
+        r = subprocess.run(["hop", "whoami", "--json"], capture_output=True, text=True, timeout=15)
+        d = json.loads(r.stdout or "{}")
+        if d.get("insideHopSession") and d.get("displayName"):
+            return d["displayName"]
+    except Exception:
+        pass
+    sys.exit('wiki: cannot tell which hop session this is. Pass --as "<your hop session name>" (or set WIKI_SESSION).')
+
+
+def read_page(path):
+    txt = open(path, encoding="utf-8").read()
+    meta, body = {}, txt
+    m = re.match(r"^---\n(.*?)\n---\n?(.*)$", txt, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                meta[k.strip()] = v.split(" #")[0].strip() if k.strip() == "status" else v.strip()
+        body = m.group(2)
+    return meta, body
+
+
+def write_page(path, meta, body):
+    head = "\n".join(f"{k}: {v}" for k, v in meta.items())
+    sep = "" if body.startswith("\n") else "\n"
+    open(path, "w", encoding="utf-8").write(f"---\n{head}\n---\n{sep}{body}")
+
+
+def all_pages():
+    out = []
+    for d, ds, fs in os.walk(PAGES):
+        ds[:] = [x for x in ds if x != "figs"]
+        for f in sorted(fs):
+            if f.endswith(".md"):
+                out.append(os.path.join(d, f))
+    return sorted(out)
+
+
+def rel(p):
+    return os.path.relpath(p, PAGES)[:-3].replace(os.sep, "/")
+
+
+def strip_details(text):
+    """Remove <details ...>...</details> blocks, handling nested tags cleanly."""
+    pos, out, depth = 0, [], 0
+    for m in re.finditer(r"<(/?)details\b[^>]*>", text, flags=re.I):
+        if m.group(1) == "":
+            if depth == 0:
+                out.append(text[pos:m.start()])
+            depth += 1
+        else:
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    out.append(" ")
+                    pos = m.end()
+    if depth == 0:
+        out.append(text[pos:])
+    return "".join(out)
+
+
+def kind(r):
+    """home | roadmap | rules | overview | topic | detail | deeper."""
+    if r == "index":
+        return "home"
+    if "/" not in r:
+        return "roadmap"
+    if r.startswith("rules/"):
+        return "rules"
+    a = r.split("/")
+    if a[-1] == "index":
+        a = a[:-1]
+    return ["home", "overview", "topic", "detail"][len(a)] if len(a) < 4 else "deeper"
+
+
+def shelf_map():
+    try:
+        return json.load(open(SHELVES, encoding="utf-8"))
+    except Exception:
+        return {"budget": {}, "lines": {}, "line_titles": {}, "labels": {}}
+
+
+def ledger(name):
+    p = os.path.join(LEDGER, name + ".jsonl")
+    if not os.path.exists(p):
+        return []
+    out = []
+    for l in open(p, encoding="utf-8"):
+        if not l.strip():
+            continue
+        try:
+            out.append(json.loads(l))
+        except Exception:
+            pass
+    return out
+
+
+def append(name, rec):
+    os.makedirs(LEDGER, exist_ok=True)
+    with open(os.path.join(LEDGER, name + ".jsonl"), "a", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def moved():
+    m = {r["from"]: r["into"] for r in ledger("redirects") if r.get("from") and r.get("into")}
+
+    def end(x, n=0):
+        return end(m[x], n + 1) if x in m and n < 10 else x
+
+    return {k: end(k) for k in m}
+
+
+def owners():
+    return {rel(p): read_page(p)[0].get("owner") for p in all_pages()}
+
+
+def statuses():
+    return {rel(p): read_page(p)[0].get("status", "draft") for p in all_pages()}
+
+
+def owner_of(page):
+    page = moved().get(page, page)
+    p = os.path.join(PAGES, page + ".md")
+    return read_page(p)[0].get("owner") if os.path.exists(p) else None
+
+
+def budget_problem(me, new):
+    sm = shelf_map()
+    b = sm.get("budget", {})
+    allowed_lines = set(sm.get("lines", {}).keys())
+    max_t = b.get("topics_per_session", 4)
+    max_d = b.get("details_per_topic", 2)
+    own, sts = owners(), statuses()
+    for r in new:
+        own[r] = me
+        sts[r] = "current"
+    out = []
+    topics = sorted(r for r, o in own.items() if o == me and sts.get(r) != "archived" and kind(r) == "topic")
+    for r in new:
+        k = kind(r)
+        line = r.split("/")[0]
+        if allowed_lines and line not in allowed_lines and k not in ("home", "roadmap", "rules"):
+            out.append(
+                f"  {r}: '{line}' is not one of the configured lines ({', '.join(sorted(allowed_lines))}); "
+                "update shelves.json to add a top-level line"
+            )
+        elif k == "deeper":
+            out.append(f"  {r}: maximum hierarchy depth is 3; put deeper material in a <details> block on the study page")
+        elif k == "topic" and len(topics) > max_t:
+            out.append(
+                f"  new page {r}: you would own {len(topics)} topic pages (budget {max_t} per session); "
+                "prefer adding a section or <details> block to an existing page"
+            )
+        elif k == "detail":
+            par = "/".join(r.split("/")[:2])
+            chapters = {sh.get("chapter") or (sh.get("pages") or [""])[0] for sh in sm.get("lines", {}).get(line, [])}
+            ch_stems = {re.sub(r"/index$", "", c) for c in chapters if c}
+            if par not in ch_stems:
+                sib = sorted(x for x in own if sts.get(x) != "archived" and kind(x) == "detail" and x.startswith(par + "/"))
+                if len(sib) > max_d:
+                    out.append(
+                        f"  new detail page {r}: {par} would have {len(sib)} detail pages (budget {max_d}); "
+                        "fold into <details> instead"
+                    )
+    if out:
+        out.append("  Your pages now: " + (", ".join(x for x in topics if x not in new) or "none"))
+    return out
+
+
+BUDGET_HELP = """Keep the 3-level hierarchy explicit (lines -> <=5 chapters/line -> study sub-pages):
+  - First choice: add a new section or folded <details> block on an existing chapter or study page (`wiki tree` lists all pages).
+    On your own page, edit it; on another session's page, `wiki suggest <page> "..."`.
+  - If a distinct study genuinely needs its own page past budget, explain in one sentence:
+    {how}
+Depth-4 paths are never created; fold deeper material into <details>."""
+
+
+def resolve(p):
+    p = p[:-3] if p.endswith(".md") else p
+    p = p.strip("/")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9/_-]*", p) or ".." in p:
+        sys.exit("wiki: page paths must be lowercase words with dashes, e.g. core/architecture")
+    return os.path.join(PAGES, p + ".md")
+
+
+def resolve_existing(p):
+    fp = resolve(p)
+    if os.path.isfile(fp):
+        return fp
+    slug = rel(fp)
+    m = {r["from"]: r["into"] for r in ledger("redirects") if r.get("from") and r.get("into")}
+    cur, n = slug, 0
+    while cur in m and n < 10:
+        cur, n = m[cur], n + 1
+    if cur != slug and os.path.isfile(os.path.join(PAGES, cur + ".md")):
+        return os.path.join(PAGES, cur + ".md")
+    all_r = [rel(x) for x in all_pages()]
+    pset = set(all_r)
+    parts = slug.split("/")
+    line = parts[0]
+    for ch in shelf_map().get("lines", {}).get(line, []):
+        ch_stem = re.sub(r"/index$", "", str(ch.get("chapter") or (ch.get("pages") or [""])[0]))
+        if ch_stem and slug.startswith(ch_stem + "/"):
+            tail = slug[len(ch_stem) + 1:]
+            for sp in ch.get("subpages", []):
+                sp_no_idx = re.sub(r"/index$", "", sp)
+                if sp_no_idx.endswith("/" + tail) and sp in pset:
+                    return os.path.join(PAGES, sp + ".md")
+                cand = sp_no_idx + "/" + tail
+                if cand in pset:
+                    return os.path.join(PAGES, cand + ".md")
+                if cand + "/index" in pset:
+                    return os.path.join(PAGES, cand + "/index.md")
+    if len(parts) >= 2:
+        leaf = parts[-1]
+        cands = [x for x in all_r if x.split("/")[0] == line and re.sub(r"/index$", "", x).split("/")[-1] == leaf]
+        if len(cands) == 1:
+            return os.path.join(PAGES, cands[0] + ".md")
+    return fp
+
+
+def find_img(page_path, src):
+    clean = src.split("#")[0].split("?")[0]
+    f = os.path.normpath(os.path.join(os.path.dirname(page_path), clean))
+    if os.path.isfile(f) and f.startswith(PAGES + os.sep):
+        return f
+    r = rel(page_path)
+    if "/" in r:
+        line = r.split("/")[0]
+        f2 = os.path.normpath(os.path.join(PAGES, line, "figs", os.path.basename(clean)))
+        if os.path.isfile(f2) and f2.startswith(PAGES + os.sep):
+            return f2
+    return f
+
+
+def words(body):
+    t = strip_details(body)
+    t = re.sub(r"```.*?```", " ", t, flags=re.S)
+    return len(re.findall(r"\b[\w'.%-]+\b", t))
+
+
+def total_words(body):
+    t = re.sub(r"```.*?```", " ", body, flags=re.S)
+    return len(re.findall(r"\b[\w'.%-]+\b", t))
+
+
+def check_page(path):
+    """Returns (errors, warnings)."""
+    err, warn = [], []
+    meta, body = read_page(path)
+    r_slug = rel(path)
+    k = kind(r_slug)
+    if k == "deeper":
+        err.append("hierarchy depth exceeds 3 (<line>/<chapter>/<study>); fold deeper sections into <details>")
+    for fk in ("title", "owner", "summary"):
+        if not meta.get(fk) or meta[fk].startswith("TODO"):
+            err.append(f"header is missing `{fk}`")
+    if len(meta.get("summary", "").split()) > 60:
+        warn.append("summary is over 60 words; keep it to one or two sentences stating the finding")
+    if meta.get("status") not in ("draft", "current", "outdated", "archived"):
+        warn.append("status should be draft, current, outdated, or archived")
+    if re.search(SECRET, body):
+        err.append("looks like a secret (API key or private key) is in the page; remove it")
+    if meta.get("status") == "archived":
+        return err, warn
+
+    prose = strip_details(body)
+    prose = re.sub(r"```.*?```|`[^`\n]*`", " ", prose, flags=re.S)
+    prose_noimg = re.sub(r"!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)", " ", prose)
+    n = words(body)
+    tot_n = total_words(body)
+    if n > 1500 and k not in ("home", "rules"):
+        err.append(
+            f"{n} words of visible text: keep near 700. Replace superseded material in place and archive settled "
+            "earlier investigations (`wiki archive --from ...`), keeping only active methods and provenance in <details>"
+        )
+    elif n > 900 and k not in ("home", "rules"):
+        warn.append(
+            f"{n} words of visible text: aim for about 700. Replace outdated material in place and archive settled "
+            "investigations (`wiki archive`), keeping active methods/provenance in <details>"
+        )
+    if tot_n > 3500 and k not in ("home", "rules"):
+        warn.append(
+            f"{tot_n} total words on page (including <details>; target <=3,000): actively replace outdated material "
+            f"and archive settled explorations (`wiki archive --from {r_slug} <line>/archive-... --title '...'`)"
+        )
+    first = next((l for l in body.splitlines() if l.strip()), "")
+    if first.startswith("#"):
+        warn.append("start with the lead paragraph (2-4 sentences), not a heading; the title comes from the header")
+    lead = next((x for x in re.split(r"\n\s*\n", prose) if x.strip() and not x.strip().startswith(("#", "!", "<", "|"))), "")
+    if k not in ("home", "rules") and (len(lead.split()) > 110 or len(re.findall(r"\d[\d.,]*", lead)) > 8):
+        warn.append(
+            f"lead paragraph has {len(lead.split())} words and {len(re.findall(r'[0-9][0-9.,]*', lead))} numbers: "
+            "keep it to 2-4 sentences and the one or two headline numbers that matter"
+        )
+    if len(re.findall(r"`[^`\n]+`", re.sub(r"```.*?```", " ", strip_details(body), flags=re.S))) > 6:
+        warn.append("many `code-formatted` terms in visible prose: write names and numbers plainly, keep identifiers in Provenance")
+    nfig = len(re.findall(r"!\[[^\]]*\]\(", body))
+    ntab = len(re.findall(r"^\|[ :|-]+\|\s*$", body, flags=re.M))
+    nsec = len(re.findall(r"^## ", body, flags=re.M))
+    nnum = len(re.findall(r"(?<![\w.])\d*\.\d+", prose))
+    if k not in ("home", "rules") and n > 350 and nfig + ntab < min(3, max(2, nsec - 1)):
+        warn.append(
+            f"{nfig} figure(s) and {ntab} table(s) for {nsec} sections: add an illustration or compact table where it clarifies comparisons"
+        )
+    if ntab == 0 and nnum > 18 and k not in ("home", "rules"):
+        warn.append(f"{nnum} decimal numbers in visible prose and no table: move comparisons into a small table or figure")
+    if k not in ("home", "rules"):
+        nar_pars = [
+            x.strip()
+            for x in re.split(r"\n\s*\n", prose_noimg)
+            if x.strip() and not x.strip().startswith(("#", "!", "<", "|", "**Figure"))
+        ]
+        par_nums = [len(re.findall(r"(?<![\w.])\d*\.\d+|(?<![\w.])\d+(?:\.\d+)?%", p_txt)) for p_txt in nar_pars]
+        n_nar_num, max_par_num = sum(par_nums), (max(par_nums) if par_nums else 0)
+        if n_nar_num > 22 or max_par_num > 5:
+            warn.append(
+                f"narrative prose packs {n_nar_num} numbers across paragraphs (up to {max_par_num} in one paragraph): "
+                "use figures or small tables and keep only 1-2 key numbers per claim"
+            )
+        coined = sorted(dict.fromkeys(m.group(0) for m in re.finditer(COINED, prose_noimg)))
+        if coined:
+            warn.append(
+                "internal shorthand in visible text (" + ", ".join(coined[:6]) +
+                "): describe the mechanism in plain words, put run nicknames in Provenance, and add shared terms to `wiki glossary`"
+            )
+    if "TODO" in body:
+        warn.append("TODO left in the page")
+    h = sorted({m.group(0).lower() for m in re.finditer(HYPE, prose_noimg, re.I)})
+    if h and k != "rules":
+        warn.append("promotional wording: " + ", ".join(h) + ". State the result and its comparison plainly")
+    ids = []
+    for rx in IDENT:
+        ids += [m.group(0) for m in re.finditer(rx, prose_noimg)]
+    ids = list(dict.fromkeys(ids))
+    if ids and k != "rules":
+        warn.append("run IDs or local paths in visible prose (move to Provenance): " + ", ".join(ids[:6]))
+    stripped_body = strip_details(body)
+    lines = body.splitlines()
+    for i, l in enumerate(lines):
+        for m in re.finditer(r"!\[([^\]]*(?:\[[^\]]*\][^\]]*)*)\]\(([^)\s]+)\)", l):
+            src = m.group(2)
+            if re.match(r"https?:", src):
+                err.append(f"image {src}: copy the file into figs/ next to the page; external images are not shown")
+                continue
+            f = find_img(path, src)
+            if not f.startswith(PAGES) or not os.path.isfile(f):
+                err.append(f"image {src}: file not found next to the page or in <line>/figs/")
+            elif os.path.getsize(f) > 1_500_000:
+                err.append(f"image {src}: over 1.5 MB; export a smaller PNG or SVG")
+            elif not re.search(r"\.(png|jpe?g|gif|webp|svg)$", f, re.I):
+                err.append(f"image {src}: use PNG, JPG, WebP, or SVG")
+            if l in stripped_body:
+                nxt = next((x for x in lines[i + 1:] if x.strip()), "")
+                if not re.match(r"\*\*Figure\b", nxt.strip()):
+                    warn.append(f"image {src}: follow with a legend starting **Figure N. <the finding>.**")
+    if k not in ("home", "rules", "overview") and "<details" not in body and re.search(r"\d\.\d|\.\d{2}", prose):
+        warn.append("numbers but no Provenance block: add <details><summary>Provenance</summary> ... </details> at the bottom")
+    return err, warn
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", "-C", cwd or ROOT, *args], capture_output=True, text=True)
+
+
+def news_ok(msg):
+    if len(msg.split()) < 7 or (re.match(WEAK, msg.strip(), re.I) and not re.search(r"\d", msg)):
+        return False
+    if re.search(NOISE_NEWS, msg, re.I):
+        return False
+    return True
+
+
+def page_images(path, body):
+    out = set()
+    refs = (
+        re.findall(r"!\[[^\]]*(?:\[[^\]]*\][^\]]*)*\]\(\s*<?([^)\s>]+)", body)
+        + re.findall(r"<img[^>]+src=[\"']?([^\"' >]+)", body, flags=re.I)
+    )
+    for ref in refs:
+        if re.match(r"[a-z][a-z0-9+.-]*:", ref, re.I) or ref.startswith("//"):
+            continue
+        f = find_img(path, ref)
+        if os.path.isfile(f) and f.startswith(PAGES + os.sep):
+            out.add(f)
+    return out
+
+
+def owed():
+    own, mv, out = owners(), moved(), {}
+    rules = set()
+    for c in ledger("comments") + ledger("suggestions"):
+        who = own.get(mv.get(c["page"], c["page"]))
+        if c.get("kind") == "rule":
+            rules.add(c["id"])
+            out[c["id"]] = {LIBRARIAN} if c.get("delivery") == "held" or not who else {who, LIBRARIAN}
+        else:
+            out[c["id"]] = {who} if who else set()
+    for c in ledger("questions"):
+        out[c["id"]] = set(c.get("to", []))
+    for r in ledger("replies"):
+        s = out.get(r.get("to"))
+        if s is None:
+            continue
+        if r.get("from") == OWNER:
+            if r.get("sent_to"):
+                s.add(r["sent_to"])
+        elif r["to"].startswith("q_"):
+            s.discard(r.get("from"))
+        elif r["to"] in rules:
+            s.discard(LIBRARIAN if r.get("from") in LIBRARIANS else r.get("from"))
+        else:
+            s.clear()
+    return out
+
+
+def open_items(me):
+    kinds = {c["id"]: c.get("kind") for c in ledger("comments")}
+    return sum(1 for i, s in owed().items() if me in s and not i.startswith("q_") and kinds.get(i) != "rule")
+
+
+def held_rules():
+    ow = owed()
+    return [c for c in ledger("comments") if c.get("kind") == "rule" and LIBRARIAN in ow.get(c["id"], ())]
+
+
+def cmd_init(a):
+    """Bootstrap a standalone hop-integrated wiki workspace."""
+    target = os.path.abspath(os.path.expanduser(a.dir or "."))
+    if os.path.exists(os.path.join(target, "wiki.json")) and not a.force:
+        sys.exit(f"wiki: {target} already has wiki.json (pass --force to overwrite scaffolding)")
+    title = (a.title or "Project Wiki").strip()
+    owner = (a.owner or "Owner").strip()
+    libs = [x.strip() for x in re.split(r"[,\s]+", a.librarian or "manager") if x.strip()]
+    primary_lib = libs[0] if libs else "manager"
+    raw_lines = [x.strip().lower() for x in re.split(r"[,\s]+", a.lines or "core") if x.strip()]
+    lines = []
+    for ln in raw_lines:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", ln) or ln in ("index", "rules"):
+            sys.exit(f"wiki: invalid line slug '{ln}' (use lowercase letters/digits/dashes, not 'index' or 'rules')")
+        if ln not in lines:
+            lines.append(ln)
+    if not lines:
+        lines = ["core"]
+
+    src_server = os.path.join(ASSETS_DIR, "server")
+    src_guide = os.path.join(ASSETS_DIR, "GUIDE.md")
+    if not os.path.isdir(src_server):
+        # Fallback if invoked from an already initialized wiki's bin/wiki
+        alt_root = os.path.dirname(SCRIPT_DIR)
+        src_server = os.path.join(alt_root, "server")
+        src_guide = os.path.join(alt_root, "GUIDE.md")
+    if not os.path.isdir(src_server):
+        sys.exit(f"wiki: missing server assets under {ASSETS_DIR}")
+
+    os.makedirs(os.path.join(target, "bin"), exist_ok=True)
+    os.makedirs(os.path.join(target, "server"), exist_ok=True)
+    os.makedirs(os.path.join(target, "pages", "rules"), exist_ok=True)
+    os.makedirs(os.path.join(target, "ledger"), exist_ok=True)
+
+    dst_cli = os.path.join(target, "bin", "wiki")
+    if os.path.abspath(dst_cli) != SCRIPT_PATH:
+        shutil.copy2(SCRIPT_PATH, dst_cli)
+        os.chmod(dst_cli, 0o755)
+
+    for fname in ("server.py", "app.html", "app.js"):
+        src_f = os.path.join(src_server, fname)
+        dst_f = os.path.join(target, "server", fname)
+        if os.path.isfile(src_f) and os.path.abspath(src_f) != os.path.abspath(dst_f):
+            shutil.copy2(src_f, dst_f)
+            if fname == "server.py":
+                os.chmod(dst_f, 0o755)
+
+    guide_txt = open(src_guide, encoding="utf-8").read() if os.path.isfile(src_guide) else "# Wiki Guide\n"
+    guide_txt = (
+        guide_txt.replace("{{TITLE}}", title)
+        .replace("{{OWNER}}", owner)
+        .replace("{{LIBRARIAN}}", primary_lib)
+    )
+    open(os.path.join(target, "GUIDE.md"), "w", encoding="utf-8").write(guide_txt)
+
+    now = time.strftime("%Y-%m-%d %H:%M")
+    cfg = {
+        "title": title,
+        "owner": owner,
+        "librarians": libs,
+        "port": int(a.port),
+        "hop_port_name": a.hop_name or re.sub(r"[^a-z0-9-]+", "-", title.lower()).strip("-") or "wiki",
+        "wiki_cmd": os.path.join(target, "bin", "wiki"),
+    }
+    json.dump(cfg, open(os.path.join(target, "wiki.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    open(os.path.join(target, "wiki.json"), "a", encoding="utf-8").write("\n")
+
+    line_titles = {ln: ln.replace("-", " ").replace("_", " ").title() for ln in lines}
+    shelves_obj = {
+        "_about": "Librarian-maintained 3-level hierarchy: lines -> <=5 chapters/line -> study sub-pages.",
+        "budget": {
+            "max_lines": max(5, len(lines)),
+            "max_chapters_per_line": 5,
+            "max_depth": 3,
+            "topics_per_session": 4,
+            "details_per_topic": 2,
+        },
+        "line_titles": line_titles,
+        "labels": {},
+        "lines": {ln: [] for ln in lines},
+    }
+    json.dump(shelves_obj, open(os.path.join(target, "shelves.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    open(os.path.join(target, "shelves.json"), "a", encoding="utf-8").write("\n")
+
+    glossary_obj = {
+        "_about": f"Plain-English glossary for {title}.",
+        "updated": now,
+        "items": [],
+    }
+    json.dump(glossary_obj, open(os.path.join(target, "glossary.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    open(os.path.join(target, "glossary.json"), "a", encoding="utf-8").write("\n")
+
+    highlights_obj = {
+        "_about": f"Librarian-maintained ranked pool of top unread progress items for {title}.",
+        "updated": now,
+        "items": [],
+    }
+    json.dump(highlights_obj, open(os.path.join(target, "highlights.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    open(os.path.join(target, "highlights.json"), "a", encoding="utf-8").write("\n")
+
+    gitignore = ".lock\nserver.log\nledger/read.json\nledger/read.json.tmp\nledger/.read.lock\nledger/readlog.jsonl\nledger/round.json\nledger/round.json.tmp\nledger/progress_read.json\nledger/progress_read.json.tmp\n__pycache__/\n"
+    open(os.path.join(target, ".gitignore"), "w", encoding="utf-8").write(gitignore)
+
+    index_path = os.path.join(target, "pages", "index.md")
+    if not os.path.exists(index_path) or a.force:
+        line_links = "\n".join(f"- [{line_titles[ln]}]({ln}/index.md)" for ln in lines)
+        write_page(
+            index_path,
+            {
+                "title": title,
+                "owner": primary_lib,
+                "summary": f"Living overview and recent progress across {title}.",
+                "status": "current",
+                "updated": now,
+            },
+            f"\n{title} is a living knowledge base maintained by your hop agent sessions and read through `hop port`. "
+            "Tap the pencil beside any paragraph to send a comment directly into the session that owns that page.\n\n"
+            "## Areas\n\n"
+            f"{line_links}\n",
+        )
+
+    rules_path = os.path.join(target, "pages", "rules", "index.md")
+    if not os.path.exists(rules_path) or a.force:
+        write_page(
+            rules_path,
+            {
+                "title": "Standing Rulings",
+                "owner": primary_lib,
+                "summary": f"Verbatim rulings and general guidelines from {owner}.",
+                "status": "current",
+                "updated": now,
+            },
+            f"\nComments marked as a general rule by {owner} are copied to {primary_lib} and recorded verbatim here so every session follows the same principles.\n",
+        )
+
+    for ln in lines:
+        ln_dir = os.path.join(target, "pages", ln)
+        os.makedirs(os.path.join(ln_dir, "figs"), exist_ok=True)
+        ov_path = os.path.join(ln_dir, "index.md")
+        if not os.path.exists(ov_path) or a.force:
+            write_page(
+                ov_path,
+                {
+                    "title": line_titles[ln],
+                    "owner": primary_lib,
+                    "summary": f"Overview of {line_titles[ln]}.",
+                    "status": "current",
+                    "updated": now,
+                },
+                f"\n{line_titles[ln]} brings together the main questions, settled findings, and active studies in this area.\n\n"
+                "## Open questions\n\nReplace this placeholder once the first study page lands.\n",
+            )
+
+    if not a.no_git:
+        if not os.path.isdir(os.path.join(target, ".git")):
+            git("init", "-q", cwd=target)
+        git("add", ".", cwd=target)
+        git("-c", f"user.name={primary_lib}", "-c", "user.email=wiki@localhost", "commit", "-q", "-m", f"Initialize {title}", cwd=target)
+
+    hop_name = cfg["hop_port_name"]
+    print(f"Initialized wiki at {target}")
+    print(f"  Title:      {title}")
+    print(f"  Owner:      {owner}")
+    print(f"  Librarians: {', '.join(libs)}")
+    print(f"  Lines:      {', '.join(lines)}")
+    print("\nNext steps:")
+    print(f"  1. Start server:  {dst_cli} serve --background")
+    print(f"  2. Expose in hop: hop port {cfg['port']} {hop_name}")
+
+
+def cmd_serve(a):
+    port = int(a.port or CONFIG.get("port") or 8377)
+    host = a.host or "127.0.0.1"
+    srv = os.path.join(ROOT, "server", "server.py")
+    if not os.path.isfile(srv):
+        sys.exit(f"wiki: missing {srv}")
+    cmd = [sys.executable, srv, "--host", host, "--port", str(port), "--root", ROOT]
+    hop_name = a.hop_port if isinstance(a.hop_port, str) and a.hop_port else CONFIG.get("hop_port_name", "wiki")
+    if a.background:
+        log_path = os.path.join(ROOT, "server.log")
+        with open(log_path, "ab") as lf:
+            proc = subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
+        print(f"Started wiki server (pid {proc.pid}) on http://{host}:{port} (log: {log_path})")
+        if a.hop_port is not None:
+            subprocess.run(["hop", "port", str(port), hop_name], check=False)
+        else:
+            print(f"Expose in hop:  hop port {port} {hop_name}")
+        return
+    if a.hop_port is not None:
+        subprocess.run(["hop", "port", str(port), hop_name], check=False)
+    print(f"Serving {CONFIG.get('title', 'Wiki')} on http://{host}:{port} (Ctrl+C to stop)")
+    os.execv(sys.executable, cmd)
+
+
+def cmd_guide(a):
+    g = os.path.join(ROOT, "GUIDE.md")
+    if not os.path.isfile(g):
+        sys.exit(f"wiki: missing {g}")
+    print(open(g, encoding="utf-8").read())
+
+
+def cmd_tree(a):
+    info = {}
+    for p in all_pages():
+        m, b = read_page(p)
+        info[rel(p)] = (m, words(b))
+
+    def show(r, num="", indent=""):
+        m, n = info[r]
+        tag = f"{num:6s} " if num else ""
+        print(f"{indent}{tag}{r:48} {m.get('status','?'):9} {n:5}w  {m.get('owner','?')}\n{indent}       {m.get('title','(no title)')}: {m.get('summary','')[:105]}")
+
+    sm = shelf_map()
+    line_titles = sm.get("line_titles", {})
+    seen = set()
+    top_refs = ["index"] + sorted(r for r in info if kind(r) == "roadmap") + ["rules/index"]
+    for top_r in top_refs:
+        if top_r in info and top_r not in seen:
+            show(top_r)
+            seen.add(top_r)
+    lines = list(sm.get("lines", {}))
+    for r in sorted(info):
+        ln = r.split("/")[0]
+        if "/" in r and ln not in ("rules",) and ln not in lines:
+            lines.append(ln)
+    for li, line in enumerate(lines, 1):
+        print(f"\n=== {li}. {line_titles.get(line, line)}  (pages/{line}/) ===")
+        if f"{line}/index" in info:
+            show(f"{line}/index", f"{li}.0", "  ")
+            seen.add(f"{line}/index")
+        for ci, ch_obj in enumerate(sm.get("lines", {}).get(line, []), 1):
+            ch_r = ch_obj.get("chapter") or (ch_obj.get("pages") or [""])[0]
+            if ch_r in info:
+                print(f"\n  -- {li}.{ci} {ch_obj.get('title', ch_r)} --")
+                show(ch_r, f"{li}.{ci}", "  ")
+                seen.add(ch_r)
+            subs = list(ch_obj.get("subpages") or [])
+            for extra in sorted(x for x in info if kind(x) == "detail" and x.startswith(ch_r + "/") and x not in subs):
+                subs.append(extra)
+            for si, sp in enumerate(subs, 1):
+                if sp in info:
+                    show(sp, f"{li}.{ci}.{si}", "      ")
+                    seen.add(sp)
+                    sp_stem = re.sub(r"/index$", "", sp) + "/"
+                    for di, det in enumerate(sorted(x for x in info if x not in seen and x.startswith(sp_stem)), 1):
+                        show(det, f"{li}.{ci}.{si}.{chr(96+min(di,26))}", "          ")
+                        seen.add(det)
+        for r in sorted(r for r in info if r.split("/")[0] == line and r not in seen):
+            show(r, "UNSHLV", "  ")
+            seen.add(r)
+    b = sm.get("budget", {})
+    print(f"\n{len(info)} pages across {len(lines)} lines (cap: <={b.get('max_chapters_per_line', 5)} chapters/line, max depth {b.get('max_depth', 3)}).")
+
+
+def cmd_new(a):
+    me = whoami(a)
+    path = resolve(a.path)
+    if os.path.exists(path):
+        m, _ = read_page(path)
+        sys.exit(f"wiki: {a.path} exists (owner: {m.get('owner')}). Pick another name, or `wiki suggest` a change.")
+    if not is_librarian(me):
+        if kind(rel(path)) == "deeper":
+            sys.exit(f"wiki: {a.path} exceeds maximum depth 3 (<line>/<chapter>/<study>). Fold deeper detail into <details>.")
+        over = budget_problem(me, [rel(path)])
+        if over and not a.why:
+            sys.exit(
+                "wiki: not created; this page would pass the page budget.\n"
+                + "\n".join(over)
+                + "\n"
+                + BUDGET_HELP.format(how=f'wiki new {a.path} --title "..." --summary "..." --why "why this cannot be a section of <existing page>"')
+            )
+        if over:
+            append("newpages", {"id": "p_" + secrets.token_hex(4), "at": time.strftime("%Y-%m-%d %H:%M"), "by": me, "pages": [rel(path)], "why": a.why})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    write_page(
+        path,
+        {"title": a.title, "owner": me, "summary": a.summary or "TODO one or two sentences stating the finding", "status": "draft"},
+        "\nTODO lead paragraph: what was asked, what we found, and the one number that matters with its baseline.\n\n"
+        "## TODO a heading that states content\n\n\n## What is not settled\n\n\n"
+        "<details><summary>Provenance</summary>\n\nRuns, paths, dates, and files behind the numbers above.\n\n</details>\n",
+    )
+    print(f"created {path}\nowner: {me}\nPut figures in {os.path.dirname(path)}/figs/")
+
+
+def cmd_check(a):
+    paths = [resolve_existing(x) for x in a.path] if a.path else all_pages()
+    bad = 0
+    for p in paths:
+        if not os.path.exists(p):
+            sys.exit(f"wiki: no page {rel(p)}")
+        e, w = check_page(p)
+        if e or w:
+            print(rel(p))
+            for x in e:
+                print("  ERROR  " + x)
+            for x in w:
+                print("  note   " + x)
+        bad += len(e)
+    print("ok" if not bad else f"{bad} error(s)")
+    return bad
+
+
+def cmd_save(a):
+    me = whoami(a)
+    if not a.minor and not news_ok(a.message):
+        sys.exit(
+            f"wiki: the save message is shown to {OWNER} in the Latest feed, so write it as news in one plain sentence:\n"
+            "  what was found, the number, and what it is compared with. Example:\n"
+            '  wiki save "Caching token lookups cuts p95 latency from 420 ms to 180 ms across 10k requests."\n'
+            'No run names. If this save is not news (wording, typo, layout), use:  wiki save --minor "what you fixed"'
+        )
+    if a.pages and not is_librarian(me):
+        sys.exit(f"wiki: --pages is reserved for librarians ({', '.join(sorted(LIBRARIANS))})")
+    target_rels = {rel(resolve_existing(x)) for x in a.pages} if (a.pages and is_librarian(me)) else None
+    lock = open(os.path.join(ROOT, ".lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    mine, imgs, bad = [], set(), 0
+    for p in all_pages():
+        m, b = read_page(p)
+        r_slug = rel(p)
+        allowed = (r_slug in target_rels) if target_rels is not None else (m.get("owner") == me or (is_librarian(me) and a.all))
+        if allowed:
+            if m.get("owner") == me:
+                imgs |= page_images(p, b)
+            st = git("status", "--porcelain", "--", p).stdout.strip()
+            if not st:
+                continue
+            e, w = check_page(p)
+            for x in e:
+                print(f"ERROR  {rel(p)}: {x}")
+            for x in w:
+                print(f"note   {rel(p)}: {x}")
+            bad += len(e)
+            mine.append(p)
+            imgs |= page_images(p, b)
+    if bad:
+        sys.exit("wiki: not saved; fix the errors above.")
+    if not is_librarian(me):
+        logged = {r for x in ledger("newpages") if x.get("by") == me for r in x.get("pages", [])}
+        unborn = [rel(p) for p in mine if not git("ls-files", "--", p).stdout.strip() and rel(p) not in logged]
+        over = budget_problem(me, unborn) if unborn else []
+        if over and not a.why:
+            sys.exit(
+                "wiki: not saved; this save would add a page beyond the page budget.\n"
+                + "\n".join(over)
+                + "\n"
+                + BUDGET_HELP.format(how='wiki save --why "why this cannot be a section of <existing page>" "your news sentence"')
+            )
+        if over:
+            append("newpages", {"id": "p_" + secrets.token_hex(4), "at": time.strftime("%Y-%m-%d %H:%M"), "by": me, "pages": unborn, "why": a.why})
+    for p in mine:
+        m, b = read_page(p)
+        m["updated"] = time.strftime("%Y-%m-%d %H:%M")
+        write_page(p, m, b)
+    figs = sorted(f for f in imgs if git("status", "--porcelain", "--", f).stdout.strip())
+    if not mine and not figs:
+        print("nothing of yours has changed")
+        return
+    fresh = [rel(p) for p in mine if not git("ls-files", "--", p).stdout.strip()]
+    git("add", "--", *mine, *figs)
+    r = git("-c", f"user.name={me}", "-c", "user.email=wiki@localhost", "commit", "-m", a.message, "--", *mine, *figs)
+    print((r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr).strip() else "saved")
+    print("saved: " + ", ".join(rel(p) for p in mine))
+    if mine:
+        append(
+            "news",
+            {
+                "id": "n_" + secrets.token_hex(4),
+                "at": time.strftime("%Y-%m-%d %H:%M"),
+                "by": me,
+                "text": a.message,
+                "minor": bool(a.minor),
+                "pages": [rel(p) for p in mine],
+                "new": fresh,
+            },
+        )
+        if not a.minor:
+            print("in the Latest feed: " + a.message)
+    other = [l[3:] for l in git("status", "--porcelain", "--", "pages").stdout.splitlines()]
+    if other and not is_librarian(me):
+        print("(left alone, not yours or not yet saved by their owner: " + ", ".join(other[:8]) + ")")
+    waiting = open_items(me)
+    if waiting:
+        print(f"{waiting} comment(s) or suggestion(s) on your pages are waiting: run `wiki comments`")
+
+
+def cmd_merge(a):
+    me = whoami(a)
+    src, dst = resolve(a.source), resolve(a.into)
+    if not os.path.exists(src):
+        sys.exit(f"wiki: no page {a.source}")
+    if not os.path.exists(dst) or src == dst:
+        sys.exit(f"wiki: {a.into} must be an existing page, other than the one being merged")
+    m, body = read_page(src)
+    if m.get("owner") != me and not is_librarian(me):
+        sys.exit(f"wiki: {rel(src)} belongs to {m.get('owner')}; only its owner or a librarian retires it")
+    kids = [
+        r for r in owners()
+        if kind(r) == "detail" and r.startswith("/".join(rel(src).split("/")[:2]) + "/") and kind(rel(src)) == "topic" and r != rel(src)
+    ]
+    if kids:
+        sys.exit("wiki: this topic still has detail pages (" + ", ".join(kids) + "); merge or move them first")
+    if git("status", "--porcelain", "--", dst).stdout.strip():
+        sys.exit(f"wiki: {rel(dst)} has unsaved changes. Save it first (`wiki save`) before retiring {rel(src)}")
+    dm, dbody = read_page(dst)
+    if not a.moved and kind(rel(src)) != "home" and words(body) > 80 and len(re.findall(r"\d[\d.,]*\d", body)) > 3:
+        nums = set(re.findall(r"\d[\d.,]*\d", strip_details(body)))
+        there = set(re.findall(r"\d[\d.,]*\d", dbody))
+        if nums and len(nums & there) < len(nums) / 2:
+            sys.exit(
+                f"wiki: fewer than half of the numbers on {rel(src)} appear on {rel(dst)}, so its content does not look moved yet.\n"
+                f"Move what should be kept into {rel(dst)} (owner: {dm.get('owner')}), save, then merge.\n"
+                "If the rest is meant to be dropped, run again with --moved."
+            )
+    lock = open(os.path.join(ROOT, ".lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    tracked = git("ls-files", "--", src).stdout.strip()
+    if tracked:
+        git("rm", "-q", "--", src)
+        git("-c", f"user.name={me}", "-c", "user.email=wiki@localhost", "commit", "-q", "-m", f"merged {rel(src)} into {rel(dst)}", "--", src)
+    else:
+        os.remove(src)
+    append("redirects", {"id": "m_" + secrets.token_hex(4), "at": time.strftime("%Y-%m-%d %H:%M"), "by": me, "from": rel(src), "into": rel(dst)})
+    append("news", {"id": "n_" + secrets.token_hex(4), "at": time.strftime("%Y-%m-%d %H:%M"), "by": me, "text": f"merged {rel(src)} into {rel(dst)}", "minor": True, "pages": [rel(dst)], "new": []})
+    print(f"merged: {rel(src)} retired; links, news, and comments now lead to {rel(dst)}.")
+
+
+def cmd_shelves(a):
+    sm = shelf_map()
+    b = sm.get("budget", {})
+    max_ch = b.get("max_chapters_per_line", 5)
+    info = {}
+    for p in all_pages():
+        m, body = read_page(p)
+        info[rel(p)] = (m.get("owner", "?"), words(body), m.get("status", "?"))
+    shelved_ch = {sh.get("chapter") or (sh.get("pages") or [""])[0] for sh in sum(sm.get("lines", {}).values(), [])}
+    shelved_sub = {sp for sh in sum(sm.get("lines", {}).values(), []) for sp in sh.get("subpages", [])}
+    sub_stems = {re.sub(r"/index$", "", s) + "/" for s in (shelved_ch | shelved_sub) if s}
+    companion_det = {r for r in info if r not in (shelved_ch | shelved_sub) and any(r.startswith(st) for st in sub_stems)}
+    print(
+        f"{len(info)} pages total: {sum(1 for r in info if kind(r) == 'overview')} line overviews, "
+        f"{len(shelved_ch & set(info))} chapters (cap <={max_ch}/line), "
+        f"{len(shelved_sub & set(info))} study sub-pages, "
+        f"{len(companion_det)} companion detail pages, "
+        f"{sum(1 for r in info if kind(r) in ('home', 'roadmap', 'rules'))} top reference pages"
+    )
+    for li, line in enumerate(sm.get("lines", {}), 1):
+        rs = [r for r in info if r.split("/")[0] == line]
+        line_sh = sm.get("lines", {}).get(line, [])
+        flag = "  OVER CAP!" if len(line_sh) > max_ch else ""
+        print(f"\n{li}. {line}: {len(rs)} pages ({len(line_sh)}/{max_ch} chapters){flag}")
+        for ci, sh in enumerate(line_sh, 1):
+            ch = sh.get("chapter") or (sh.get("pages") or [""])[0]
+            sps = sh.get("subpages", [])
+            st_flag = "" if ch in info else " [MISSING]"
+            print(f"  {li}.{ci} {sh.get('title')} ({ch}){st_flag}: {len(sps)} study sub-page(s)")
+            for sp in sps:
+                if sp not in info:
+                    print(f"    MISSING sub-page: {sp}")
+        for r in sorted(rs):
+            if r == f"{line}/index" or r in shelved_ch or r in shelved_sub or r in companion_det:
+                continue
+            print(f"  NOT SHELVED: {r}  ({info[r][0]}, {info[r][1]}w)")
+        for r in sorted(r for r in rs if kind(r) == "deeper"):
+            print(f"  TOO DEEP (>3): {r}")
+    if held_rules():
+        print(f"\nGeneral rules from {OWNER}, not recorded yet: {len(held_rules())} (read them with `wiki comments`)")
+
+
+def cmd_comments(a):
+    me = whoami(a)
+    ow, said, n = owed(), {}, 0
+    for r in ledger("replies"):
+        said.setdefault(r.get("to"), []).append(r)
+
+    def exchange(c):
+        rs = said.get(c["id"], [])
+        if not any(r.get("from") == OWNER for r in rs):
+            return
+        for r in rs:
+            mine = r.get("from") == me
+            if r.get("from") == OWNER:
+                print(
+                    f"    {r['at']}  {OWNER.upper()} REPLIED"
+                    + (f" (to {r['sent_to']})" if r.get("sent_to") and r["sent_to"] != me else "")
+                    + f": {r['text']}"
+                )
+            else:
+                t = " ".join(r["text"].split())
+                print(f"    {r['at']}  {'you' if mine else r.get('from')} answered: {t[:300]}{'...' if len(t) > 300 else ''}")
+        if me in ow.get(c["id"], ()):
+            print(f'    Answer with: wiki reply {c["id"]} "<answer>"')
+
+    for c in ledger("questions"):
+        if a.all or me in ow.get(c["id"], ()):
+            n += 1
+            print(f"{c['id']}  {c['at']}  QUESTION from {OWNER} (asked of: {', '.join(c.get('to', []))})\n    {c['text']}")
+            exchange(c)
+            print()
+    if is_librarian(me):
+        for c in held_rules():
+            n += 1
+            sent = "held, not sent to any session" if c.get("delivery") == "held" else f"comment went to {c.get('to') or 'no owner'}"
+            print(f"{c['id']}  {c['at']}  GENERAL RULE from {OWNER} ({sent})  page {c['page']}")
+            if c.get("quote"):
+                print(f'    on: "{c["quote"][:200]}"')
+            print(
+                f"    {c['text']}\n    Record these words verbatim on pages/rules/index.md, "
+                f'then mark recorded: wiki --as {LIBRARIAN} reply {c["id"]} "<where it is recorded>"'
+            )
+            exchange(c)
+            print()
+    for c in ledger("comments") + ledger("suggestions"):
+        if c.get("kind") == "rule" and (c.get("delivery") == "held" or is_librarian(me)):
+            continue
+        if not a.all and me not in ow.get(c["id"], ()):
+            continue
+        n += 1
+        who = OWNER if c["id"].startswith("c_") else f"suggestion from {c.get('from')}"
+        print(f"{c['id']}  {c['at']}  {who}  page {c['page']}" + (f" > {c.get('heading')}" if c.get("heading") else ""))
+        if c.get("quote"):
+            print(f'    on: "{c["quote"][:200]}"')
+        print(f"    {c['text']}")
+        exchange(c)
+        print()
+    print(f"{n} open" if n else "nothing open")
+
+
+def cmd_reply(a):
+    me = whoami(a)
+    if me == OWNER:
+        sys.exit(f"wiki: {OWNER}'s replies are written on the wiki page, not with this command")
+    ids = {c["id"]: c for c in ledger("comments") + ledger("suggestions") + ledger("questions")}
+    if a.id not in ids:
+        a.id = next((r["to"] for r in ledger("replies") if r.get("id") == a.id and r.get("to") in ids), a.id)
+    if a.id not in ids:
+        sys.exit(f"wiki: no comment, suggestion, or question {a.id}")
+    append("replies", {"id": "r_" + secrets.token_hex(4), "to": a.id, "from": me, "at": time.strftime("%Y-%m-%d %H:%M"), "text": a.text})
+    os.utime(os.path.join(LEDGER, "replies.jsonl"))
+    print("reply recorded on " + a.id)
+
+
+def cmd_suggest(a):
+    me = whoami(a)
+    page = rel(resolve_existing(a.path))
+    if not owner_of(page):
+        sys.exit(f"wiki: no page {page}")
+    append("suggestions", {"id": "s_" + secrets.token_hex(4), "page": page, "from": me, "at": time.strftime("%Y-%m-%d %H:%M"), "text": a.text})
+    print(f"suggestion recorded on {page}; its owner ({owner_of(page)}) sees it with `wiki comments`")
+
+
+def cmd_highlight(a):
+    hl_path = os.path.join(ROOT, "highlights.json")
+    try:
+        d = json.load(open(hl_path, encoding="utf-8"))
+    except Exception:
+        d = {"_about": "Librarian-maintained ranked pool of major progress items.", "updated": "", "items": []}
+    if a.add or a.drop:
+        me = whoami(a)
+        if not is_librarian(me):
+            sys.exit(f"wiki: highlights.json is curated by librarians ({', '.join(sorted(LIBRARIANS))})")
+        now = time.strftime("%Y-%m-%d %H:%M")
+        if a.drop:
+            d["items"] = [x for x in d.get("items", []) if x.get("id") != a.drop]
+            d["updated"] = now
+            json.dump(d, open(hl_path, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+            return print(f"removed {a.drop} from highlights.json")
+        pg = rel(resolve_existing(a.add))
+        if not os.path.isfile(os.path.join(PAGES, pg + ".md")):
+            sys.exit(f"wiki: no page {pg}")
+        if not a.headline:
+            sys.exit('wiki: pass --headline "<one-sentence finding with number and baseline>"')
+        hid = "hl_" + secrets.token_hex(4)
+        entry = {"id": hid, "page": pg, "at": now, "headline": a.headline.strip(), "detail": (a.detail or "").strip()}
+        d["items"] = [entry] + [x for x in d.get("items", []) if x.get("page") != pg]
+        d["updated"] = now
+        json.dump(d, open(hl_path, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+        return print(f"added {hid} ({pg}) at #1 of highlights.json")
+    for idx, x in enumerate(d.get("items", []), 1):
+        print(f"{idx:2d}. [{x.get('id')}] {x.get('at','')}  {x.get('page')}\n    {x.get('headline')}")
+
+
+def cmd_glossary(a):
+    gp = os.path.join(ROOT, "glossary.json")
+    try:
+        d = json.load(open(gp, encoding="utf-8"))
+    except Exception:
+        d = {"_about": "Plain-English glossary.", "updated": "", "items": []}
+    if a.add or a.drop:
+        me = whoami(a)
+        if not is_librarian(me):
+            sys.exit(f"wiki: glossary.json is curated by librarians ({', '.join(sorted(LIBRARIANS))})")
+        now = time.strftime("%Y-%m-%d %H:%M")
+        if a.drop:
+            d["items"] = [x for x in d.get("items", []) if x.get("term", "").lower() != a.drop.lower()]
+            d["updated"] = now
+            json.dump(d, open(gp, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+            return print(f"removed '{a.drop}' from glossary.json")
+        if not a.plain:
+            sys.exit('wiki: pass --plain "<1-2 plain-English sentences defining the term>"')
+        matches = [x.strip() for x in (a.match.split(",") if a.match else [a.add]) if x.strip()]
+        pg = rel(resolve_existing(a.page)) if a.page else ""
+        entry = {
+            "term": a.add.strip(),
+            "match": matches,
+            "line": a.line or "shared",
+            "kind": a.kind or "concept",
+            "plain": a.plain.strip(),
+            **({"page": pg} if pg else {}),
+        }
+        items = [x for x in d.get("items", []) if x.get("term", "").lower() != entry["term"].lower()]
+        items.append(entry)
+        d["items"] = items
+        d["updated"] = now
+        json.dump(d, open(gp, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+        return print(f"saved glossary entry '{entry['term']}' ({entry['kind']}, {entry['line']})")
+    for x in d.get("items", []):
+        if a.line and x.get("line") != a.line:
+            continue
+        print(f"[{x.get('kind','?'):12s} | {x.get('line','?'):12s}] {x.get('term')}\n    {x.get('plain')}")
+
+
+def cmd_readability(a):
+    rows = []
+    for p in all_pages():
+        r_slug = rel(p)
+        if r_slug == "index" or r_slug.startswith("rules/"):
+            continue
+        meta, body = read_page(p)
+        if meta.get("status") == "archived":
+            continue
+        vis = re.sub(r"```.*?```|`[^`\n]*`", " ", strip_details(body), flags=re.S)
+        vis_noimg = re.sub(r"!\[[^\]]*\]\([^)]*\)|\]\([^)]*\)", " ", vis)
+        nar_pars = [
+            x.strip()
+            for x in re.split(r"\n\s*\n", vis_noimg)
+            if x.strip() and not x.strip().startswith(("#", "!", "<", "|", "**Figure"))
+        ]
+        par_nums = [len(re.findall(r"(?<![\w.])\d*\.\d+|(?<![\w.])\d+(?:\.\d+)?%", pt)) for pt in nar_pars]
+        n_nums, max_p = sum(par_nums), (max(par_nums) if par_nums else 0)
+        n_figs = len(re.findall(r"!\[[^\]]*\]\(", body))
+        vis_w, tot_w = words(body), total_words(body)
+        coined = sorted(dict.fromkeys(m.group(0) for m in re.finditer(COINED, vis_noimg)))
+        bloat_pen = max(0.0, (tot_w - 3000) / 250.0) + max(0.0, (vis_w - 850) / 60.0)
+        score = tot_w if getattr(a, "bloat", False) else (n_nums + max_p * 2.0 + len(coined) * 5.0 + bloat_pen - n_figs * 3.0)
+        rows.append((score, r_slug, n_nums, max_p, vis_w, tot_w, n_figs, coined, meta.get("owner", "?")))
+    rows.sort(reverse=True)
+    lim = a.top or 20
+    hdr = "longest pages needing replace-and-archive compaction" if getattr(a, "bloat", False) else "pages needing readability / number-diet / compaction editing"
+    print(f"Top {min(lim, len(rows))} {hdr}:\n")
+    for idx, (sc, r_slug, nn, mp, vw, tw, nf, cn, ow) in enumerate(rows[:lim], 1):
+        cj = (", shorthand=" + ",".join(cn[:5])) if cn else ""
+        print(f"{idx:2d}. {r_slug:48s} tot={tw:5d}w (vis={vw:4d}w) prose_nums={nn:2d} (max_par={mp:2d}, figs={nf}){cj}  [{ow}]")
+
+
+def cmd_archive(a):
+    if a.list:
+        arch = []
+        for p in all_pages():
+            m, b = read_page(p)
+            if m.get("status") == "archived":
+                arch.append((rel(p), m.get("superseded_by", ""), total_words(b), m.get("owner", "?"), m.get("title", "")))
+        if not arch:
+            return print("No archived pages yet.")
+        print(f"{len(arch)} archived page(s):\n")
+        for slug, sup, tw, ow, ti in arch:
+            sup_s = f" -> {sup}" if sup else ""
+            print(f"  {slug}{sup_s}  ({tw}w, {ow})\n    {ti}")
+        return
+
+    me = whoami(a)
+    now = time.strftime("%Y-%m-%d %H:%M")
+
+    if a.restore:
+        p = resolve_existing(a.restore)
+        if not os.path.isfile(p):
+            sys.exit(f"wiki: no page {a.restore}")
+        m, b = read_page(p)
+        if m.get("owner") != me and not is_librarian(me):
+            sys.exit(f"wiki: {rel(p)} belongs to {m.get('owner')}")
+        lock = open(os.path.join(ROOT, ".lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        m["status"] = "current"
+        m.pop("archived_at", None)
+        m["updated"] = now
+        write_page(p, m, b)
+        git("add", "--", p)
+        git("-c", f"user.name={me}", "-c", "user.email=wiki@localhost", "commit", "-q", "-m", f"Restore {rel(p)} to active status", "--", p)
+        return print(f"restored {rel(p)} to status: current")
+
+    if a.from_page:
+        if not a.target or not a.title:
+            sys.exit('wiki: usage: wiki archive --from <live-page> <archive-slug> --title "Archived exploration: ..."')
+        src_p = resolve_existing(a.from_page)
+        if not os.path.isfile(src_p):
+            sys.exit(f"wiki: no live page {a.from_page}")
+        sm_meta, _ = read_page(src_p)
+        if sm_meta.get("owner") != me and not is_librarian(me):
+            sys.exit(f"wiki: {rel(src_p)} belongs to {sm_meta.get('owner')}")
+        dst_p = resolve(a.target)
+        if os.path.exists(dst_p):
+            sys.exit(f"wiki: {rel(dst_p)} already exists")
+        if kind(rel(dst_p)) == "deeper":
+            sys.exit("wiki: keep archive slug at depth <= 3, e.g. <line>/archive-<topic>")
+        os.makedirs(os.path.dirname(dst_p), exist_ok=True)
+        arch_owner = sm_meta.get("owner") or me
+        meta = {
+            "title": a.title.strip(),
+            "owner": arch_owner,
+            "summary": (a.note or f"Archived earlier exploratory runs and superseded investigations from {rel(src_p)}.").strip(),
+            "status": "archived",
+            "superseded_by": rel(src_p),
+            "archived_at": now,
+            "updated": now,
+        }
+        body = (
+            f"\nArchived exploratory record for [{sm_meta.get('title', rel(src_p))}]({os.path.relpath(src_p, os.path.dirname(dst_p))}). "
+            "Move superseded pilot waves, interim checkpoints, and closed exploratory tables here so the live page carries only the current settled picture.\n\n"
+            "## Archived investigations\n\n"
+        )
+        write_page(dst_p, meta, body)
+        print(
+            f"created archived record {dst_p} (status: archived, superseded_by: {rel(src_p)}).\n"
+            f"Move superseded sections from {rel(src_p)} here, link it in Provenance, and save with `wiki save --minor ...`."
+        )
+        return
+
+    if not a.target:
+        sys.exit('wiki: usage: wiki archive <page> [--into <live-page>] ["note"]  OR  wiki archive --list')
+    p = resolve_existing(a.target)
+    if not os.path.isfile(p):
+        sys.exit(f"wiki: no page {a.target}")
+    r_slug = rel(p)
+    if kind(r_slug) in ("home", "roadmap", "rules", "overview"):
+        sys.exit(f"wiki: {r_slug} is a top-level overview/reference page; replace outdated sections inside it or use `wiki archive --from {r_slug} ...`")
+    m, b = read_page(p)
+    if m.get("owner") != me and not is_librarian(me):
+        sys.exit(f"wiki: {r_slug} belongs to {m.get('owner')}; only its owner or a librarian archives it")
+    into_slug = ""
+    if a.into:
+        into_p = resolve_existing(a.into)
+        if not os.path.isfile(into_p) or into_p == p:
+            sys.exit(f"wiki: --into {a.into} must name an existing live page")
+        into_slug = rel(into_p)
+
+    lock = open(os.path.join(ROOT, ".lock"), "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    m["status"] = "archived"
+    if into_slug:
+        m["superseded_by"] = into_slug
+    if a.note:
+        m["archived_note"] = a.note.strip()
+    m["archived_at"] = now
+    m["updated"] = now
+    write_page(p, m, b)
+
+    to_commit = [p]
+    sm = shelf_map()
+    changed_sh = False
+    for ln, ch_list in sm.get("lines", {}).items():
+        for ch in ch_list:
+            if r_slug in (ch.get("subpages") or []):
+                ch["subpages"] = [x for x in ch["subpages"] if x != r_slug]
+                changed_sh = True
+    if changed_sh:
+        json.dump(sm, open(SHELVES, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+        open(SHELVES, "a", encoding="utf-8").write("\n")
+        to_commit.append(SHELVES)
+
+    msg = f"Archive {r_slug}" + (f" (superseded by {into_slug})" if into_slug else "") + (f": {a.note.strip()}" if a.note else "")
+    git("add", "--", *to_commit)
+    git("-c", f"user.name={me}", "-c", "user.email=wiki@localhost", "commit", "-q", "-m", msg, "--", *to_commit)
+    append("news", {"id": "n_" + secrets.token_hex(4), "at": now, "by": me, "text": msg, "minor": True, "pages": [into_slug or r_slug], "new": []})
+    print(f"archived: {r_slug} (status: archived" + (f", superseded by {into_slug}" if into_slug else "") + ").")
+
+
+def cmd_search(a):
+    q = a.query.lower()
+    for p in all_pages():
+        m, b = read_page(p)
+        for l in b.splitlines():
+            if q in l.lower():
+                print(f"{rel(p)}: {l.strip()[:160]}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="wiki", description="Hop living wiki CLI.")
+    ap.add_argument("--root", help="wiki root directory (default: auto-detected from script or cwd)")
+    ap.add_argument("--as", dest="as_", help="hop session name, if not detected via `hop whoami`")
+    sp = ap.add_subparsers(dest="cmd")
+
+    ini = sp.add_parser("init", help="bootstrap a new standalone hop wiki directory")
+    ini.add_argument("dir", nargs="?", default=".", help="target directory (default: current directory)")
+    ini.add_argument("--title", default="Project Wiki", help="wiki display title")
+    ini.add_argument("--owner", default="Owner", help="human reader/owner display name")
+    ini.add_argument("--librarian", default="manager", help="comma-separated librarian hop session name(s)")
+    ini.add_argument("--lines", default="core", help="comma-separated top-level line slugs (e.g. core,evals,infra)")
+    ini.add_argument("--port", type=int, default=8377, help="default local HTTP port (default: 8377)")
+    ini.add_argument("--hop-name", help="name for `hop port <port> <name>`")
+    ini.add_argument("--no-git", action="store_true", help="skip `git init` and initial commit")
+    ini.add_argument("--force", action="store_true", help="overwrite existing scaffolding files")
+
+    sv = sp.add_parser("serve", help="run the wiki web server on 127.0.0.1")
+    sv.add_argument("--port", type=int, help="HTTP port (default: wiki.json port or 8377)")
+    sv.add_argument("--host", default="127.0.0.1", help="bind host (default: 127.0.0.1)")
+    sv.add_argument("--background", action="store_true", help="start in the background, logging to server.log")
+    sv.add_argument("--hop-port", nargs="?", const="", help="also run `hop port <port> [name]`")
+
+    sp.add_parser("guide", help="print the wiki writing guide")
+    sp.add_parser("tree", help="print the 3-level hierarchy of pages")
+    sp.add_parser("shelves", help="audit shelves, chapter caps, and unshelved pages")
+
+    n = sp.add_parser("new", help="create a new page owned by this session")
+    n.add_argument("path")
+    n.add_argument("--title", required=True)
+    n.add_argument("--summary")
+    n.add_argument("--why", help="one sentence explaining why this page exceeds budget")
+
+    c = sp.add_parser("check", help="lint pages for structure, word/number diet, links, and secrets")
+    c.add_argument("path", nargs="*")
+
+    s = sp.add_parser("save", help="lint, stamp, git-commit, and publish changed pages")
+    s.add_argument("message")
+    s.add_argument("--minor", action="store_true", help="non-news edit (wording, typo, layout)")
+    s.add_argument("--why", help="one sentence explaining why a new page exceeds budget")
+    s.add_argument("--all", action="store_true", help="librarian only: save all changed pages")
+    s.add_argument("--pages", nargs="+", help="librarian only: save specific page path(s) without changing owner")
+
+    mg = sp.add_parser("merge", help="retire a page whose content moved into another page")
+    mg.add_argument("source")
+    mg.add_argument("into")
+    mg.add_argument("--moved", action="store_true", help="skip numeric overlap verification")
+
+    cm = sp.add_parser("comments", help="list open comments, suggestions, questions, and rules")
+    cm.add_argument("--all", action="store_true")
+
+    r = sp.add_parser("reply", help="reply to a comment, suggestion, or question")
+    r.add_argument("id")
+    r.add_argument("text")
+
+    sg = sp.add_parser("suggest", help="leave a suggestion on another session's page")
+    sg.add_argument("path")
+    sg.add_argument("text")
+
+    se = sp.add_parser("search", help="search pages")
+    se.add_argument("query")
+
+    hl = sp.add_parser("highlight", help="list or curate Top-5 unread highlights")
+    hl.add_argument("--add", metavar="PAGE")
+    hl.add_argument("--headline")
+    hl.add_argument("--detail")
+    hl.add_argument("--drop", metavar="ID")
+
+    gl = sp.add_parser("glossary", help="list or curate plain-English glossary")
+    gl.add_argument("--add", metavar="TERM")
+    gl.add_argument("--drop", metavar="TERM")
+    gl.add_argument("--line")
+    gl.add_argument("--kind", choices=["benchmark", "metric", "method", "concept", "architecture", "shorthand"])
+    gl.add_argument("--plain")
+    gl.add_argument("--match", help="comma-separated surface forms matched on pages")
+    gl.add_argument("--page", help="reference wiki page")
+
+    rd = sp.add_parser("readability", help="rank pages by prose number density, shorthand, or bloat")
+    rd.add_argument("--top", type=int, default=20)
+    rd.add_argument("--bloat", action="store_true", help="sort by total word count including <details>")
+
+    ar = sp.add_parser("archive", help="archive a settled page or create an archived companion record")
+    ar.add_argument("target", nargs="?")
+    ar.add_argument("note", nargs="?")
+    ar.add_argument("--into", help="live page carrying the settled picture")
+    ar.add_argument("--from", dest="from_page", help="live page to offload superseded sections from")
+    ar.add_argument("--title", help="title for archived companion record with --from")
+    ar.add_argument("--list", action="store_true", help="list archived pages")
+    ar.add_argument("--restore", metavar="PAGE", help="restore an archived page to status: current")
+
+    a = ap.parse_args()
+    if not a.cmd:
+        ap.print_help()
+        return
+    if a.cmd == "init":
+        cmd_init(a)
+        return
+    load_context(a.root)
+    rc = {
+        "serve": cmd_serve,
+        "guide": cmd_guide,
+        "tree": cmd_tree,
+        "new": cmd_new,
+        "check": cmd_check,
+        "save": cmd_save,
+        "comments": cmd_comments,
+        "reply": cmd_reply,
+        "suggest": cmd_suggest,
+        "search": cmd_search,
+        "shelves": cmd_shelves,
+        "merge": cmd_merge,
+        "highlight": cmd_highlight,
+        "glossary": cmd_glossary,
+        "readability": cmd_readability,
+        "archive": cmd_archive,
+    }[a.cmd](a)
+    sys.exit(1 if rc else 0)
+
+
+if __name__ == "__main__":
+    main()

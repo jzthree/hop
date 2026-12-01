@@ -11986,11 +11986,20 @@ function getAgentSkillRoots() {
     return Array.from(new Set([...getClaudeConfigRoots(), ...getCodexConfigRoots(), ...getAgyConfigRoots()]));
 }
 
-// ---- hop-session skill install/remove (<config-root>/skills/hop-session/) --
-// Teaches agents running INSIDE hop terminals the house conventions (render
-// math via `hop math`, ring the bell when blocked, phone-friendly output).
-// Source of truth: skills/hop-session/SKILL.md in the hop install.
+// ---- bundled agent skill install/remove (<config-root>/skills/<name>/) -----
+// Installs every skill folder under skills/ (SKILL.md plus any bundled
+// scripts/ or assets/ files, preserving executable permissions).
 const HOP_SKILLS_DIR = path.join(__dirname, 'skills');
+
+function collectSkillFiles(baseDir, relDir = '', out = []) {
+    for (const entry of fs.readdirSync(path.join(baseDir, relDir), { withFileTypes: true })) {
+        if (entry.name.startsWith('.') || entry.name === '__pycache__') continue;
+        const relPath = relDir ? path.join(relDir, entry.name) : entry.name;
+        if (entry.isDirectory()) collectSkillFiles(baseDir, relPath, out);
+        else if (entry.isFile()) out.push(relPath);
+    }
+    return out;
+}
 
 function installAgentSkills(roots) {
     let names = [];
@@ -12003,19 +12012,39 @@ function installAgentSkills(roots) {
     const installed = [];
     const already = [];
     for (const name of names) {
-        const content = fs.readFileSync(path.join(HOP_SKILLS_DIR, name, 'SKILL.md'), 'utf8');
+        const srcRoot = path.join(HOP_SKILLS_DIR, name);
+        const files = collectSkillFiles(srcRoot).map((relPath) => {
+            const full = path.join(srcRoot, relPath);
+            return {
+                relPath,
+                buf: fs.readFileSync(full),
+                exec: Boolean(fs.statSync(full).mode & 0o111)
+            };
+        });
         for (const root of roots) {
-            const dest = path.join(root, 'skills', name, 'SKILL.md');
+            const skillDest = path.join(root, 'skills', name);
+            const marker = path.join(skillDest, 'SKILL.md');
+            let changed = false;
             try {
-                if (fs.existsSync(dest) && fs.readFileSync(dest, 'utf8') === content) {
-                    already.push(dest);
-                    continue;
+                for (const f of files) {
+                    const dest = path.join(skillDest, f.relPath);
+                    let same = false;
+                    if (fs.existsSync(dest)) {
+                        const st = fs.statSync(dest);
+                        same = st.isFile()
+                            && Boolean(st.mode & 0o111) === f.exec
+                            && Buffer.compare(fs.readFileSync(dest), f.buf) === 0;
+                    }
+                    if (!same) {
+                        fs.mkdirSync(path.dirname(dest), { recursive: true });
+                        fs.writeFileSync(dest, f.buf);
+                        fs.chmodSync(dest, f.exec ? 0o755 : 0o644);
+                        changed = true;
+                    }
                 }
-                fs.mkdirSync(path.dirname(dest), { recursive: true });
-                fs.writeFileSync(dest, content);
-                installed.push(dest);
+                (changed ? installed : already).push(marker);
             } catch (e) {
-                return { ok: false, error: `${dest}: ${e.message}` };
+                return { ok: false, error: `${skillDest}: ${e.message}` };
             }
         }
     }
@@ -12025,7 +12054,7 @@ function installAgentSkills(roots) {
 function removeAgentSkills(roots) {
     const removed = [];
     let names = [];
-    try { names = fs.readdirSync(HOP_SKILLS_DIR); } catch (e) { names = ['hop-session', 'hop-manager']; }
+    try { names = fs.readdirSync(HOP_SKILLS_DIR); } catch (e) { names = ['hop-session', 'hop-manager', 'hopa', 'hop-wiki']; }
     for (const root of roots) for (const name of names) {
         const dir = path.join(root, 'skills', name);
         try {

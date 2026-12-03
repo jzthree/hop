@@ -239,7 +239,8 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     const q = filter.trim().toLowerCase();
     const inScope = sessions
       .filter((s) => s.type !== "port")
-      .filter((s) => scope === "all" || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent"));
+      // Your sessions take an agent's one you filed in a folder too, as the wall does.
+      .filter((s) => scope === "all" || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent" || !!s.folderId));
     if (!q) {
       return inScope.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name, undefined, { sensitivity: "base" }));
     }

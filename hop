@@ -10205,7 +10205,15 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 else if (!a.state.isEmpty && (ownBox = strandedOwnBox(cb, a.full))) { /* sent as it is, below */ }
                 else if (!a.state.isEmpty && (stray = strayOtherMessageBox(cb, a.full))) {
                     const to = [...new Set(stray.parts.map((c) => getSessionDisplayName(c.session) || c.session))].join(', ');
-                    const gone = await clearOwnText(entry, cb.session, stray.parts.map((c) => messages.typedText(c)).join(' '));
+                    const ec = await attachTerminalApiClient(cb.session, entry.displayName || cb.session, { actor: 'system', label: 'checkback', typeOnly: true });
+                    let gone = false;
+                    try {
+                        try { await Promise.race([ec?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* clear anyway */ }
+                        await sleepMs(300);
+                        gone = ec ? await clearOwnText(ec, cb.session, stray.parts.map((c) => messages.typedText(c)).join(' ')) : false;
+                    } finally {
+                        if (ec) { try { closeTerminalApiEntry(ec.id); } catch (e) { /* closed */ } }
+                    }
                     log(`[checkback] ${entry.displayName || cb.session}: ${gone ? 'took out' : 'could not take out'} hop's message to ${to} (delivered there already), recalled into its input box`, gone ? YELLOW : RED);
                     return { ok: false, quiet: gone, reason: gone ? null : `waiting: the input box holds hop's message to ${to}, which hop could not take out` };
                 }

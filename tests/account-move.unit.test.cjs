@@ -247,3 +247,15 @@ test('the model on a recorded Claude launch is read, replaced and removed; a pro
   assert.equal(m.withLaunchModel('claude --resume abc', 'opus; rm -rf x'), null);
   assert.equal(m.withLaunchModel('', 'claude-opus-5-5'), null);
 });
+
+test('the account folder an agy launch ran with, from its recorded command', () => {
+  // Started by hand with the folder named: that is its account.
+  assert.equal(m.agyLaunchHomeOf('agy --gemini_dir /Users/j/.gemini_b --dangerously-skip-permissions --model gemini-4-neon-xhigh -i Read the brief'), '/Users/j/.gemini_b');
+  assert.equal(m.agyLaunchHomeOf('agy --gemini_dir=/Users/j/.gemini_b --conversation abc'), '/Users/j/.gemini_b');
+  // None named: the default folder.
+  assert.equal(m.agyLaunchHomeOf('agy --conversation abc'), null);
+  // A word of the prompt is not a flag; nor is a launch that is not agy.
+  assert.equal(m.agyLaunchHomeOf('agy -i use --gemini_dir /x'), null);
+  assert.equal(m.agyLaunchHomeOf('claude --gemini_dir /x'), null);
+  assert.equal(m.agyLaunchHomeOf(''), null);
+});

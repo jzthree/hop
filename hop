@@ -6666,9 +6666,27 @@ async function runAgyArchiveSweep() {
  * the default). A folder that is no longer an account falls back to the
  * default, said in `warning`.
  */
+// Which folder: the account hop put in the room's environment; else the one
+// agy was started with by hand (`agy --gemini_dir ~/.gemini_x …`, recorded
+// by hop's hook) — so long as that launch came after hop last moved the
+// session (accountAt): a move names its account in the environment, and the
+// default's is named there by nothing. Without the record, a session started
+// by hand on another account counted as on the default: hop read the
+// default's usage for it and, at its limit, told it again and again to
+// continue where it had no room (2026-12-03: gru-unet-antigravity, 12 times).
+function agyHomeDirOf(internalName, cfg) {
+    const envDir = cfg?.env?.HOP_AGY_HOME || null;
+    if (envDir) return envDir;
+    const rec = readAgyRecord(internalName);
+    const dir = rec ? accountMove.agyLaunchHomeOf(rec.launchCmd) : null;
+    if (!dir || !fs.existsSync(path.join(dir, agyAccounts.MARKER))) return null;
+    const movedAt = Number(readClaudeSessionMeta(internalName)?.accountAt) || 0;
+    const recAt = Date.parse(rec.updatedAt || '') || 0;
+    return movedAt && recAt <= movedAt ? null : dir;
+}
 function sessionAgyHome(internalName) {
     const cfg = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName);
-    const dir = cfg?.env?.HOP_AGY_HOME;
+    const dir = agyHomeDirOf(internalName, cfg);
     if (!dir || dir === GEMINI_HOME) return null;
     if (!fs.existsSync(path.join(dir, agyAccounts.MARKER))) return { missing: dir };
     return agentHomesLib.describeAgentHome(dir, 'antigravity', os.homedir());
@@ -8228,8 +8246,8 @@ function sessionAgentHome(internalName, agent, config) {
         return agentHomesLib.describeAgentHome(config?.env?.CODEX_HOME || null, 'codex', os.homedir());
     }
     if (agent === 'antigravity') {
-        const dir = config?.env?.HOP_AGY_HOME || null;
-        return dir ? agentHomesLib.describeAgentHome(dir, 'antigravity', os.homedir()) : { dir: GEMINI_HOME, label: 'default', isDefault: true };
+        const dir = agyHomeDirOf(internalName, config);
+        return dir && dir !== GEMINI_HOME ? agentHomesLib.describeAgentHome(dir, 'antigravity', os.homedir()) : { dir: GEMINI_HOME, label: 'default', isDefault: true };
     }
     return null;
 }
@@ -10882,7 +10900,7 @@ async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
     // …and its durable meta, which outlives the daemon (withDurableAccountEnv).
     const accountEnv = { [varName]: home.isDefault ? null : home.dir };
     if (agent === 'antigravity') accountEnv.HOP_AGY_LAUNCHER = home.isDefault ? null : AGY_LAUNCHER;
-    writeClaudeSessionMeta(internalName, { ...(readClaudeSessionMeta(internalName) || {}), accountEnv });
+    writeClaudeSessionMeta(internalName, { ...(readClaudeSessionMeta(internalName) || {}), accountEnv, accountAt: Date.now() });
     const base = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName);
     if (base) setSessionConfig(internalName, { ...base, env: Object.keys(env).length ? env : undefined, updatedAt: new Date().toISOString() });
 

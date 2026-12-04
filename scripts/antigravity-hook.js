@@ -100,6 +100,25 @@ function recordSession(dir, hopSession, payload, launchCmd) {
 
 const modelOf = (payload) => (typeof payload.modelName === "string" && payload.modelName ? payload.modelName.slice(0, 80) : null);
 
+// The account folder a launch names (`--gemini_dir <dir>`), "" for none (the default).
+function launchHomeOf(cmd) {
+  const m = /(?:^|\s)--gemini_dir(?:=|\s+)(\S+)/.exec(String(cmd || "").split(/\s(?:-i|--prompt-interactive|-p|--print|--prompt)(?:\s|=|$)/)[0]);
+  return m ? m[1].replace(/^'(.*)'$/, "$1") : "";
+}
+/**
+ * The same conversation reopened as another account (hop moved it, or it was
+ * started again by hand with another --gemini_dir): the record takes the new
+ * launch, so hop knows which account it runs as. Only then — a launch that
+ * differs in nothing else is left alone (hop edits the recorded --model).
+ */
+function noteAccount(dir, hopSession, payload, cmd) {
+  const file = path.join(dir, `${hopSession}.agy`);
+  const rec = readJson(file);
+  if (!rec || rec.sessionId !== payload.conversationId) return;
+  if (launchHomeOf(rec.launchCmd) === launchHomeOf(cmd)) return;
+  writeDurable(file, JSON.stringify({ ...rec, launchCmd: cmd, updatedAt: new Date().toISOString() }));
+}
+
 /** A /model switch mid-conversation: the record follows it (the rest of the record kept). */
 function noteModel(dir, hopSession, payload) {
   const model = modelOf(payload);
@@ -227,7 +246,10 @@ function main(event, raw, env = process.env, launchCmd = agyLaunchCmd) {
     // the first call also files the record when none names this conversation.
     const rec = readJson(path.join(dir, `${hopSession}.agy`));
     if (!rec || rec.sessionId !== payload.conversationId) recordSession(dir, hopSession, payload, cmd);
-    else noteModel(dir, hopSession, payload);
+    else {
+      noteAccount(dir, hopSession, payload, cmd);
+      noteModel(dir, hopSession, payload);
+    }
   } else if (event === "Stop") {
     // Done only when agy says it is fully idle (not between sub-steps).
     if (payload.fullyIdle !== false) bumpTurn(dir, hopSession, payload);
@@ -243,4 +265,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { main, reply, isPrintMode, notInteractive, argsFromPgrep, AGENT };
+module.exports = { main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };

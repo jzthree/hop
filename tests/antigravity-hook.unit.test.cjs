@@ -192,3 +192,33 @@ test('inside a sandbox that refuses `ps` the hook still files its session', {
     assert.match(rec.launchCmd, /agy --gemini_dir \/h\/\.gemini_b --conversation /);
     assert.ok(read(home, 'prompt', 's_dddddddddd'), 'and the turn was marked begun');
 });
+
+test('a conversation reopened as another account: the record takes the new launch', () => {
+    const { main, launchHomeOf } = require(SCRIPT);
+    assert.strictEqual(launchHomeOf('agy --gemini_dir /h/.gemini_b --conversation x'), '/h/.gemini_b');
+    assert.strictEqual(launchHomeOf('agy --gemini_dir=/h/.gemini_b'), '/h/.gemini_b');
+    assert.strictEqual(launchHomeOf('agy --conversation x'), '');
+    assert.strictEqual(launchHomeOf('agy -i use --gemini_dir /x'), '', 'a word of the prompt');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyhook-'));
+    const env = { HOP_HOME: home, HOP_SESSION: 's_dddddddddd' };
+    const prev = process.env.HOP_HOME;
+    process.env.HOP_HOME = home;
+    const id = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    try {
+        main('SessionStart', JSON.stringify({ conversationId: id }), env, () => 'agy --dangerously-skip-permissions');
+        assert.strictEqual(read(home, 'agy', 's_dddddddddd').launchCmd, 'agy --dangerously-skip-permissions');
+        // Reopened on another account: its first call files the new launch.
+        main('PreInvocation', JSON.stringify({ conversationId: id, invocationNum: 0 }), env, () => `agy --gemini_dir /h/.gemini_b --conversation ${id}`);
+        assert.strictEqual(read(home, 'agy', 's_dddddddddd').launchCmd, `agy --gemini_dir /h/.gemini_b --conversation ${id}`);
+        // Same account, other flags (hop's edit of --model): left alone.
+        const rec = read(home, 'agy', 's_dddddddddd');
+        fs.writeFileSync(path.join(home, 'claude-sessions', 's_dddddddddd.agy'), JSON.stringify({ ...rec, launchCmd: `${rec.launchCmd} --model gemini-4-neon-xhigh` }));
+        main('PreInvocation', JSON.stringify({ conversationId: id, invocationNum: 0 }), env, () => `agy --gemini_dir /h/.gemini_b --conversation ${id}`);
+        assert.match(read(home, 'agy', 's_dddddddddd').launchCmd, /--model gemini-4-neon-xhigh$/);
+        // Back on the default: no folder named.
+        main('PreInvocation', JSON.stringify({ conversationId: id, invocationNum: 0 }), env, () => `agy --conversation ${id}`);
+        assert.strictEqual(read(home, 'agy', 's_dddddddddd').launchCmd, `agy --conversation ${id}`);
+    } finally {
+        if (prev === undefined) delete process.env.HOP_HOME; else process.env.HOP_HOME = prev;
+    }
+});

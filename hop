@@ -6680,7 +6680,14 @@ function agyHomeDirOf(internalName, cfg) {
     const rec = readAgyRecord(internalName);
     const dir = rec ? accountMove.agyLaunchHomeOf(rec.launchCmd) : null;
     if (!dir || !fs.existsSync(path.join(dir, agyAccounts.MARKER))) return null;
-    const movedAt = Number(readClaudeSessionMeta(internalName)?.accountAt) || 0;
+    const meta = readClaudeSessionMeta(internalName);
+    let movedAt = Number(meta?.accountAt) || 0;
+    // Moved by hop before moves were dated: that move stands over every
+    // launch recorded until now (the hook files a later one on another account).
+    if (!movedAt && meta?.accountEnv) {
+        movedAt = Date.now();
+        writeClaudeSessionMeta(internalName, { ...meta, accountAt: movedAt });
+    }
     const recAt = Date.parse(rec.updatedAt || '') || 0;
     return movedAt && recAt <= movedAt ? null : dir;
 }

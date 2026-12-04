@@ -7083,6 +7083,21 @@ async function consumeCodexReset(home) {
 // conversations or runs their hooks. A check never opens a browser: a
 // signed-out agy would open its sign-in page by itself.
 let agyQuotaUnsupported = null;
+const AGY_TOKEN_FILE = path.join('antigravity-cli', 'antigravity-oauth-token');
+function linkAgyDefaultToken(dataDir) {
+    const real = path.join(GEMINI_HOME, AGY_TOKEN_FILE);
+    const here = path.join(dataDir, AGY_TOKEN_FILE);
+    try {
+        if (!fs.existsSync(real)) return;
+        let st = null;
+        try { st = fs.lstatSync(here); } catch (e) { /* none yet */ }
+        if (st && st.isSymbolicLink() && fs.readlinkSync(here) === real) return;
+        // A copy agy wrote here on its own (a refresh) gives way to the default's.
+        if (st) fs.rmSync(here, { force: true });
+        fs.mkdirSync(path.dirname(here), { recursive: true, mode: 0o700 });
+        fs.symlinkSync(real, here);
+    } catch (e) { log(`[account] could not point the Antigravity check at the default's login: ${e?.message || e}`, YELLOW); }
+}
 const agyProbeTag = (home) => (home && !home.isDefault ? crypto.createHash('sha256').update(home.dir).digest('hex').slice(0, 10) : 'default');
 async function probeAgyUsage(home) {
     const bin = agentBinary('agy');
@@ -7098,6 +7113,12 @@ async function probeAgyUsage(home) {
         fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
         fs.rmSync(logFile, { force: true });
     } catch (e) { /* a fresh log is a nicety */ }
+    // agy 1.5.23 keeps the default's login in a file in its folder
+    // (antigravity-cli/antigravity-oauth-token), not only in the keychain: a
+    // check run with hop's own data folder found none there and read the
+    // signed-in default as signed out, every time (2026-12-03). The check's
+    // folder points at the default's token file.
+    if (home.isDefault) linkAgyDefaultToken(dataDir);
     const launch = agyAccounts.launchFor(home, { bin, browser: false, dataDir });
     const signedOut = (finish) => finish({ signedOut: true });
     const reply = await runAgentProbe(launch.file, [...launch.args, '-p', '/quota', '--output-format', 'json', '--print-timeout', '15s', '--log-file', logFile], {
@@ -7197,7 +7218,10 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
     const one = async (agent, h, canRotate) => {
         // cachedOnly: the last reading however old, now; a new one is read meanwhile.
         let reading = null;
-        if (!(h.login && h.login.loggedIn === false)) {
+        // A login that reads as signed out is not asked again — except an
+        // Antigravity one, whose "signed out" is this very check's own last
+        // answer: never asked again, it could never read as signed in.
+        if (agent === 'antigravity' || !(h.login && h.login.loggedIn === false)) {
             if (cachedOnly) {
                 reading = agentUsageCache.get(`${agent}:${h.dir}`) || null;
                 readAgentUsage(agent, h, maxAgeMs).catch(() => {});

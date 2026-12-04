@@ -9895,6 +9895,21 @@ function strandedOwnBox(cb, full) {
     const parts = messages.ownMessagesIn(full.text, mine, { scrolled: full.scrolled === true });
     return parts ? { text: full.text, parts } : null;
 }
+// A hop message to ANOTHER session, already delivered there, sitting whole
+// in this box: hop's own words, recalled from the agent's prompt history
+// (agy keeps one history for every session and account, and an Up arrow in
+// an empty box brings back its entries). Not a draft — nobody typed it here
+// — and not this session's to answer: taken out, never sent. (2026-12-03:
+// one to puffin-cont-antigravity sat in gru-unet-antigravity's box for
+// 4 h, holding three messages behind it as "a long draft".)
+function strayOtherMessageBox(cb, full) {
+    if (!full || !full.found || full.collapsed) return null;
+    const now = Date.now();
+    const others = loadCheckbacks().items.filter((c) => c.session !== cb.session && c.status === 'delivered'
+        && now - (Number(c.deliveredAt) || 0) < 7 * 86_400_000 && messages.typedText(c) !== c.message);
+    const parts = messages.ownMessagesIn(full.text, others);
+    return parts ? { text: full.text, parts } : null;
+}
 // The box that held them has gone: each one still waiting is delivered. The
 // message this pass was for is too, if it was among them; else it goes next.
 function ownBoxSent(cb, ownBox, entry) {
@@ -10161,6 +10176,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         const typed = gated ? messages.typedText(cb) : cb.message;
         let alreadyTyped = false;
         let ownBox = null; // hop's own earlier messages, typed and unsent in the box: { text, parts }
+        let stray = null; // hop's message to another session, recalled into this box: { text, parts }
         let aside = null; // the person's draft, set aside for this message: { text, how, clear?, seen }
         if (gated) {
             const a = await readRoomComposer(cb.session, agent);
@@ -10187,6 +10203,12 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 // pressed Enter): send that rather than wait behind it forever.
                 if (!a.state.isEmpty && boxIsOnly(a.full, typed)) alreadyTyped = true;
                 else if (!a.state.isEmpty && (ownBox = strandedOwnBox(cb, a.full))) { /* sent as it is, below */ }
+                else if (!a.state.isEmpty && (stray = strayOtherMessageBox(cb, a.full))) {
+                    const to = [...new Set(stray.parts.map((c) => getSessionDisplayName(c.session) || c.session))].join(', ');
+                    const gone = await clearOwnText(entry, cb.session, stray.parts.map((c) => messages.typedText(c)).join(' '));
+                    log(`[checkback] ${entry.displayName || cb.session}: ${gone ? 'took out' : 'could not take out'} hop's message to ${to} (delivered there already), recalled into its input box`, gone ? YELLOW : RED);
+                    return { ok: false, quiet: gone, reason: gone ? null : `waiting: the input box holds hop's message to ${to}, which hop could not take out` };
+                }
                 else if (!a.state.isEmpty) {
                     // This very message with someone's typing after it (they typed
                     // as hop did): untangled — hop's text out, the message sent on

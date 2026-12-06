@@ -137,3 +137,13 @@ test("a box holding only hop's own messages, one or several run together, is tol
   const tiny = normalizeCheckback({ session: 's_b', message: 'ok', idle: true, queued: true, from: 'you' }, NOW);
   assert.equal(ownMessagesIn('ok', [tiny]), null);
 });
+
+test("terminal codes and control characters in a message never reach an agent's box as keys", () => {
+  // 2026-12-04: a pasted `hop whoami` carried colour codes and a BEL; BEL is
+  // Ctrl+G to Antigravity, which opened its editor and the message never went.
+  const cb = normalizeCheckback({ session: 's_b', message: 'Verdict:\n\x1b[2mSession: s_x (this terminal)\x1b[0m\n\x07done\r\n\tend', idle: true, queued: true, from: 'you' }, NOW);
+  const t = typedText(cb);
+  assert.equal(t, 'Verdict:\nSession: s_x (this terminal)\ndone\n\tend');
+  assert.doesNotMatch(t, /[\x00-\x08\x0b-\x1f\x7f]/);
+  assert.equal(cb.message.includes('\x07'), true, 'stored as written');
+});

@@ -9915,7 +9915,7 @@ function strandedOwnBox(cb, full) {
     if (!full || !full.found || full.collapsed) return null;
     const now = Date.now();
     const mine = loadCheckbacks().items.filter((c) => c.session === cb.session && (c.status === 'pending'
-        || (c.status === 'delivered' && now - (Number(c.deliveredAt) || 0) < 86_400_000 && messages.typedText(c) !== c.message)));
+        || (c.status === 'delivered' && now - (Number(c.deliveredAt) || 0) < 86_400_000 && !!messages.envelope(messages.senderOf(c)))));
     const parts = messages.ownMessagesIn(full.text, mine, { scrolled: full.scrolled === true });
     return parts ? { text: full.text, parts } : null;
 }
@@ -9930,7 +9930,7 @@ function strayOtherMessageBox(cb, full) {
     if (!full || !full.found || full.collapsed) return null;
     const now = Date.now();
     const others = loadCheckbacks().items.filter((c) => c.session !== cb.session && c.status === 'delivered'
-        && now - (Number(c.deliveredAt) || 0) < 7 * 86_400_000 && messages.typedText(c) !== c.message);
+        && now - (Number(c.deliveredAt) || 0) < 7 * 86_400_000 && !!messages.envelope(messages.senderOf(c)));
     const parts = messages.ownMessagesIn(full.text, others);
     return parts ? { text: full.text, parts } : null;
 }

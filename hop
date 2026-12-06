@@ -7912,6 +7912,42 @@ async function runAccountSweep() {
             }
             log(`[account] ${name}: ${own.label} has Gemini usage again — back on ${model} where it runs${wasStopped ? ', and told to continue' : ''}`, CYAN);
         }
+        // A Claude Code session hop put on Opus for want of Fable goes back
+        // once its own login has Fable room again, between turns. It used to
+        // wait for its next stop at a limit, which a session running well on
+        // Opus never reaches (2026-12-06: seven sessions stayed on Opus 5.5
+        // for three days, three hours past Fable's weekly reset). Claude
+        // Code changes model only by relaunch (claude --resume keeps the
+        // conversation's last model), so only when its turn has ended a
+        // while ago and its box is empty: nothing it is doing, or anything
+        // the person has typed, is lost. One a sweep.
+        for (const [bridgedName, b] of Object.entries(loadAccountsState().bridged || {})) {
+            if (acted) break;
+            if (b.agent !== 'claude' || !b.seen) continue;
+            const entry = idle.find((x) => x.internalName === bridgedName && x.agent === 'claude');
+            if (!entry || continuePending(bridgedName)) continue;
+            if (Date.now() - (Number(entry.lastActivityAt) || 0) < 2 * 60_000) continue;
+            const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome('claude', os.homedir());
+            const own = (await accountsFor('claude', 10 * 60_000)).find((a) => a.dir === homeDir);
+            if (!own || !own.loggedIn || !own.usage || !(own.usageAt > b.at) || Date.now() - own.usageAt > baseRules.maxUsageAgeMs) continue;
+            const room = agentUsage.blockedFor(own.usage, b.from, Date.now());
+            if (room.unknown || room.blocked || room.headroom < baseRules.minHeadroom) continue;
+            const box = await readRoomComposer(bridgedName, 'claude');
+            if (!box || !box.state.found || !box.state.isEmpty || box.working) continue;
+            const name = entry.displayName || bridgedName;
+            const model = b.flag || b.from;
+            const r = await switchSessionModel(bridgedName, model, { why: 'its own model has room again' });
+            const ok = r.status === 200 && r.body?.ok === true;
+            recordAccountAction({ at: Date.now(), kind: ok ? 'model' : 'failed', back: true, model, session: bridgedName, name, agent: 'claude', from: homeDir, to: homeDir, why: ok ? `${own.label} has ${b.from} usage again` : (r.body?.error || 'the relaunch did not happen') });
+            if (ok) {
+                const st = loadAccountsState();
+                st.bridged = { ...(st.bridged || {}) };
+                delete st.bridged[bridgedName];
+                saveAccountsState();
+                log(`[account] ${name}: ${own.label} has ${b.from} usage again — back on it, relaunched between turns`, CYAN);
+            } else log(`[account] ${name}: could not relaunch on ${model}: ${r.body?.error || 'unknown'}`, YELLOW);
+            acted = true;
+        }
         for (const { entry, stop } of stopped) {
             const name = entry.displayName || entry.internalName;
             // Its "continue" from an earlier sweep has not been typed yet
@@ -10432,6 +10468,13 @@ function applyDelivery(cb, r, now, displayName) {
         if (messages.fromItsPerson(cb)) noteTypedInput(cb.session, messages.typedText(cb), true);
         Object.assign(cb, checkbacks.afterDelivery(cb, now));
         delete cb.sendNow; delete cb.failures;
+        // hop's own `/model` in an Antigravity session: the record says so now,
+        // not at the next hook (its turn may be hours off; `hop who` read the old one).
+        const m = cb.from === 'hop' && cb.createdBy === 'system' ? String(cb.message || '').match(/^\/model (\S+)$/) : null;
+        if (m && AGY_LIVE_MODEL_RE.test(m[1])) {
+            const rec = readAgyRecord(cb.session);
+            if (rec && rec.model !== m[1]) { try { writePrivateFile(path.join(CLAUDE_SESSIONS_DIR, `${cb.session}.agy`), JSON.stringify({ ...rec, model: m[1] }), 0o600); } catch (e) { /* next hook */ } }
+        }
         log(`[checkback] ${cb.id} → ${displayName}: ${JSON.stringify(cb.message.slice(0, 80))}${cb.status === 'pending' ? ' (recurs)' : ''}`, DIM);
         return true;
     }

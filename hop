@@ -9919,6 +9919,74 @@ function strandedOwnBox(cb, full) {
     const parts = messages.ownMessagesIn(full.text, mine, { scrolled: full.scrolled === true });
     return parts ? { text: full.text, parts } : null;
 }
+// ---- Antigravity's external editor, opened on hop's own words -----------
+// Ctrl+G in agy's box opens $EDITOR (vim when unset) on the prompt, saved in
+// a temp file jetski-prompt-N.txt; agy waits until the editor exits. A BEL in
+// a message hop typed was that key (2026-12-04: a pasted `hop view` line;
+// vim sat on CEO-antigravity's prompt for an hour and three messages waited
+// as "the input box isn't on screen"). The editor runs with agy's
+// environment, so its HOP_SESSION names the session.
+function agyEditorFor(internalName) {
+    let out = '';
+    try { out = execFileSync('ps', ['-axEwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 4000, maxBuffer: 64 * 1024 * 1024 }); } catch (e) { return null; }
+    const procs = new Map();
+    const editors = [];
+    for (const line of out.split('\n')) {
+        const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+        if (!m) continue;
+        procs.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+        const e = m[3].match(/^(\S+)\s.*?(\/\S*jetski-prompt-[^\s/]+\.txt)(?:\s|$)/);
+        if (e) editors.push({ pid: Number(m[1]), editor: path.basename(e[1]), file: e[2] });
+    }
+    // The editor's own environment may be agy's cleaned one: its HOP_SESSION,
+    // or the nearest ancestor's that has one (agy, a few levels up).
+    const sessionOf = (pid) => {
+        for (let i = 0, p = pid; i < 8 && procs.has(p); i++, p = procs.get(p).ppid) {
+            const m = procs.get(p).command.match(/(?:^|\s)HOP_SESSION=(\S+)/);
+            if (m) return m[1];
+        }
+        return null;
+    };
+    return editors.find((ed) => sessionOf(ed.pid) === internalName) || null;
+}
+// Is what the editor holds hop's own (whole or part of a message hop typed
+// into this session in the last day), not the person's draft?
+function agyEditorHoldsOwn(cb, file) {
+    let text = '';
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return false; }
+    const held = solid(messages.plainText(text));
+    if (!held) return true;
+    const now = Date.now();
+    return loadCheckbacks().items.concat([cb]).some((c) => c.session === cb.session
+        && (c.id === cb.id || c.status === 'pending' || (c.status === 'delivered' && now - (Number(c.deliveredAt) || 0) < 86_400_000))
+        && (held.length >= 8 || held === solid(messages.typedText(c)))
+        && solid(messages.typedText(c)).includes(held));
+}
+const agyEditorsClosed = new Set();
+// Close it with what it holds written back (vim's :wq): the text returns to
+// agy's box, where hop sends it or, if it is not whole, leaves it as a draft.
+async function closeAgyEditor(cb, entry, ed) {
+    const who = entry.displayName || cb.session;
+    if (!/^n?vim?$/.test(ed.editor)) return { ok: false, reason: `waiting: Antigravity's external editor (${ed.editor}) is open on the prompt — save and quit it to go on` };
+    if (!agyEditorHoldsOwn(cb, ed.file)) return { ok: false, reason: "waiting: Antigravity's external editor (vim, Ctrl+G) is open on a draft — save and quit it (:wq) to go on" };
+    if (agyEditorsClosed.has(ed.pid)) return { ok: false, reason: "waiting: hop closed Antigravity's external editor; it is still open" };
+    agyEditorsClosed.add(ed.pid);
+    const ec = await attachTerminalApiClient(cb.session, who, { actor: 'system', label: 'checkback', typeOnly: true });
+    if (!ec) return { ok: false, reason: "waiting: Antigravity's external editor is open on hop's message" };
+    try {
+        try { await Promise.race([ec?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+        await sleepMs(300);
+        sendTerminalInput(ec, '\x1b'); await sleepMs(300);
+        sendTerminalInput(ec, '\x1b'); await sleepMs(300);
+        for (const k of ':wq') { sendTerminalInput(ec, k); await sleepMs(80); }
+        sendTerminalInput(ec, '\r');
+        await sleepMs(1500);
+    } finally {
+        try { closeTerminalApiEntry(ec.id); } catch (e) { /* closed */ }
+    }
+    log(`[checkback] closed Antigravity's external editor in ${who} (vim on hop's own message, opened by a Ctrl+G in it)`, YELLOW);
+    return { ok: false, reason: "waiting: hop closed Antigravity's external editor, opened on hop's message" };
+}
 // A hop message to ANOTHER session, already delivered there, sitting whole
 // in this box: hop's own words, recalled from the agent's prompt history
 // (agy keeps one history for every session and account, and an Up arrow in
@@ -10205,6 +10273,9 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         if (gated) {
             const a = await readRoomComposer(cb.session, agent);
             if (a) {
+                // agy's external editor over the screen (its rows of ~ hide the
+                // box; what is above may still read as a turn running).
+                if (!a.state.found && agent === 'antigravity') { const ed = agyEditorFor(cb.session); if (ed) return await closeAgyEditor(cb, entry, ed); }
                 // A turn just started (the phase had not caught up): wait it out.
                 if (a.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
                 // Past agy's first-run welcome and terms first; the message goes on the next pass.

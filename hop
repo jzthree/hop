@@ -7535,6 +7535,8 @@ function sessionSignInStop(internalName) {
 }
 /** { at, text } when a Claude Code session's last turn ended on its login signed out (agentUsage.claudeSignInStop). */
 function sessionSignedOutStop(internalName) {
+    const screen = notLoggedIn.get(internalName);
+    if (screen && screen.signedOut) return { at: screen.at, text: 'Not logged in · run /login' };
     return sessionStops(internalName, 'claude')?.signIn || null;
 }
 /** How the session's conversation ends, read from its tail: { limit, signIn }, each { at, text } or null. */
@@ -9837,6 +9839,37 @@ async function answerTrustQuestion(internalName, displayName, trust, app = 'Clau
 // passes 20 s apart, from a live agent, is answered under the same rule
 // (answerTrustQuestion): only for the session's own folder, at most three
 // times; any other folder is the person's, and said so once.
+// A claude started while its login was signed out says so on screen ("Not
+// logged in · run /login") and nowhere in its conversation, so no stop is
+// read from it. It keeps that state after the login is signed in again
+// (2026-12-07: angler-codex-claude-cont, started 22:33, the login back at
+// 22:38). Seen on two passes 20 s apart: login signed in again → restarted
+// in place, idle with an empty box, at most once an hour; still signed out
+// → a stop for the account sweep (sessionSignedOutStop), which moves it.
+const NOT_LOGGED_IN_RE = /Not logged in\s*·\s*(?:Please\s+)?run \/login/;
+const notLoggedIn = new Map(); // internalName → { at, signedOut, relaunchedAt }
+async function checkNotLoggedIn(e, grid) {
+    const n = e.internalName;
+    if (!NOT_LOGGED_IN_RE.test(grid)) { notLoggedIn.delete(n); return; }
+    const now = Date.now();
+    const seen = notLoggedIn.get(n) || { at: now, signedOut: false, relaunchedAt: 0 };
+    notLoggedIn.set(n, seen);
+    if (now - seen.at < 20_000) return;
+    const homeDir = e.agentHome?.dir || agentHomesLib.defaultHome('claude', os.homedir());
+    const acc = ((await listAccounts({ agents: ['claude'], maxAgeMs: 10 * 60_000 })).claude || []).find((a) => a.dir === homeDir);
+    if (!acc || !acc.login) return;
+    seen.signedOut = acc.login.loggedIn !== true;
+    if (seen.signedOut) return;
+    if (seen.relaunchedAt && now - seen.relaunchedAt < 3600_000) return;
+    if (now - (Number(e.lastActivityAt) || 0) < 60_000) return;
+    const box = await readRoomComposer(n, 'claude');
+    if (!box || !box.state?.found || !box.state.isEmpty || box.working) return;
+    seen.relaunchedAt = now;
+    const name = e.displayName || n;
+    log(`[account] ${name}: claude says "Not logged in", but ${acc.label} is signed in again — restarting it in place to pick that up`, CYAN);
+    try { await restoreSavedSessions({ includeAgents: true, only: [n], replaceIdleAgent: true }); }
+    catch (err) { log(`[account] ${name}: the restart did not happen: ${err?.message || err}`, YELLOW); }
+}
 const trustSeen = new Map(); // internalName → { at, told }
 let trustSweepBusy = false;
 async function runTrustSweep() {
@@ -9850,6 +9883,7 @@ async function runTrustSweep() {
             live.add(e.internalName);
             let grid = '';
             try { grid = String((await getRoomGridPreviewShared(e.internalName))?.text || ''); } catch (err) { continue; }
+            if (e.agent === 'claude') await checkNotLoggedIn(e, grid);
             if (!/trust this folder/i.test(grid)) { trustSeen.delete(e.internalName); continue; }
             const a = await readRoomComposer(e.internalName, e.agent);
             const trust = (e.agent === 'claude' ? a?.claudeTrust : a?.agyTrust) || null;
@@ -9871,6 +9905,7 @@ async function runTrustSweep() {
             await answerTrustQuestion(e.internalName, name, trust, e.agent === 'claude' ? 'Claude Code' : 'Antigravity');
         }
         for (const k of [...trustSeen.keys()]) if (!live.has(k)) trustSeen.delete(k);
+        for (const k of [...notLoggedIn.keys()]) if (!live.has(k)) notLoggedIn.delete(k);
     } catch (err) {
         log(`[trust] sweep failed: ${err?.message || err}`, YELLOW);
     } finally {

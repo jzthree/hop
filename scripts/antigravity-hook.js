@@ -165,6 +165,32 @@ function lastMessage(payload, { full = false } = {}) {
   return "";
 }
 
+// What was asked: agy's hook payload carries no prompt, so the transcript's
+// last USER_INPUT step, its <USER_REQUEST> without the metadata agy appends.
+// For Answers, which pairs it with the turn's last words (as for Codex).
+function lastUserInput(payload) {
+  const tp = typeof payload.transcriptPath === "string" ? payload.transcriptPath : "";
+  if (!tp) return "";
+  try {
+    const fd = fs.openSync(tp, "r");
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 2 * 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    fs.closeSync(fd);
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes("USER_INPUT")) continue;
+      let rec;
+      try { rec = JSON.parse(lines[i]); } catch { continue; }
+      if (!rec || rec.type !== "USER_INPUT" || typeof rec.content !== "string") continue;
+      const m = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(rec.content);
+      return (m ? m[1] : rec.content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/, "")).trim().slice(0, 64 * 1024);
+    }
+  } catch { /* no transcript */ }
+  return "";
+}
+
 function bumpTurn(dir, hopSession, payload) {
   const file = path.join(dir, `${hopSession}.turn`);
   const prev = readJson(file);
@@ -181,7 +207,8 @@ function bumpTurn(dir, hopSession, payload) {
   try {
     writeDurable(path.join(dir, `${hopSession}.answer`), JSON.stringify({
       sessionId: typeof payload.conversationId === "string" ? payload.conversationId : null,
-      agent: AGENT, count: count + 1, at: new Date().toISOString(), text: lastMessage(payload, { full: true })
+      agent: AGENT, count: count + 1, at: new Date().toISOString(), text: lastMessage(payload, { full: true }),
+      question: lastUserInput(payload) || undefined
     }));
   } catch { /* never disrupt agy */ }
 }
@@ -265,4 +292,5 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };
+module.exports = {
+  lastUserInput, main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };

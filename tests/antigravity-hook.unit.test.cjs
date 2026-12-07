@@ -222,3 +222,18 @@ test('a conversation reopened as another account: the record takes the new launc
         if (prev === undefined) delete process.env.HOP_HOME; else process.env.HOP_HOME = prev;
     }
 });
+
+test("the question for Answers is the transcript's last USER_INPUT, without agy's metadata", () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { lastUserInput } = require('../scripts/antigravity-hook.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyq-'));
+  const tp = path.join(dir, 'transcript.jsonl');
+  const rec = (o) => JSON.stringify(o) + '\n';
+  fs.writeFileSync(tp, rec({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\nfirst\n</USER_REQUEST>' })
+    + rec({ type: 'PLANNER_RESPONSE', content: 'ok' })
+    + rec({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\nis the run done?\nand the plot\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: x\n</ADDITIONAL_METADATA>' })
+    + rec({ type: 'PLANNER_RESPONSE', content: 'Yes.' }));
+  assert.equal(lastUserInput({ transcriptPath: tp }), 'is the run done?\nand the plot');
+  assert.equal(lastUserInput({}), '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

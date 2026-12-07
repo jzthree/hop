@@ -86,7 +86,7 @@ const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {} }) {
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {} }) {
   const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [] };
   const state = { autoSwitch, excluded: [], actions: [] };
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
@@ -110,6 +110,8 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     sessionLimitStop: (name) => stops[name] || null,
     agySessionLimitStop: async (name) => stops[name] || null,
     agyBridgeErrorStop: (name) => errors[name] || null,
+    sessionSignedOutStop: (name) => signedOut[name] || null,
+    signedOutLogged: new Map(),
     agyBridgeErrorLogged: new Map(),
     // The model a login's settings name, and hop's own `/model` typed into a session.
     agyDefaultModel: (dir) => agyDefaults[dir] || null,
@@ -893,4 +895,29 @@ test('Antigravity: left on Opus while its own login has no Gemini room, its read
     assert.deepEqual(env.calls.typed, [], c.why);
     assert.ok(env.state.bridged.s_1, c.why);
   }
+});
+
+test('a session whose login signed out under it moves to a login with room, and is told to continue', async () => {
+  const out = { at: Date.now() - 60_000, text: 'Login expired · Please run /login' };
+  const a = account('a', ROOMY, { login: { loggedIn: false } });
+  const env = sweepEnv({ entries: [live('s_1')], stops: {}, signedOut: { s_1: out }, accounts: [a, account('b', ROOMY)] });
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.match(env.calls.continues[0][1], /after its login was signed out/);
+});
+
+test('signed out with no other login that has room: it waits, and the page says to sign in again', async () => {
+  const out = { at: Date.now() - 60_000, text: 'Login expired · Please run /login' };
+  const env = sweepEnv({ entries: [live('s_1')], stops: {}, signedOut: { s_1: out }, accounts: [account('a', ROOMY, { login: { loggedIn: false } }), account('b', FULL)] });
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, []);
+  assert.match(env.waiting()[0].reason, /signed out — sign it in again/);
+});
+
+test('signed in again since: an ordinary stop — told to continue where it is', async () => {
+  const out = { at: Date.now() - 60_000, text: 'Login expired · Please run /login' };
+  const env = sweepEnv({ entries: [live('s_1')], stops: {}, signedOut: { s_1: out }, accounts: [account('a', ROOMY), account('b', ROOMY)] });
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, []);
+  assert.equal(env.calls.continues.length, 1);
 });

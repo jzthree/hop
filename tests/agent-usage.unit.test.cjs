@@ -382,3 +382,13 @@ test('Antigravity: the model on a screen\'s status line, as agy\'s id for it', (
   assert.equal(u.agyModelId('Claude Opus 5.5 (High)'), 'claude-opus-5-5-high');
   assert.equal(u.agyModelId(''), null);
 });
+
+test("a Claude Code turn ended on its login signed out is read as a sign-in stop", () => {
+  const u = require('../lib/agent-usage');
+  const err = { type: 'assistant', timestamp: '2026-12-06T16:58:48.368Z', isApiErrorMessage: true, error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Login expired · Please run /login' }] } };
+  const user = { type: 'user', message: { content: 'go on' } };
+  const t = (...recs) => recs.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  assert.deepEqual(u.claudeSignInStop(t(user, err)), { at: Date.parse(err.timestamp), text: 'Login expired · Please run /login' });
+  assert.equal(u.claudeSignInStop(t(err, user)), null, 'carried on since');
+  assert.equal(u.claudeLimitStop(t(user, err)), null, 'not a usage limit');
+});

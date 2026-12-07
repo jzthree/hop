@@ -7490,6 +7490,7 @@ const ACCOUNT_SWEEP_STUCK_MS = 10 * 60_000;
 let accountSweepBusy = false;
 let accountSweepStartedAt = 0;
 let accountSweepGen = 0;
+const signedOutLogged = new Map(); // internalName → the stop it was logged for
 let accountWaiting = [];              // sessions stopped with nowhere to go, for the page
 const limitStopCache = new Map();     // conversation file -> { size, mtimeMs, stop }
 function readFileTail(file, bytes = 512 * 1024) {
@@ -7532,6 +7533,10 @@ function sessionLimitStop(internalName, agent) {
 function sessionSignInStop(internalName) {
     return sessionStops(internalName, 'codex')?.signIn || null;
 }
+/** { at, text } when a Claude Code session's last turn ended on its login signed out (agentUsage.claudeSignInStop). */
+function sessionSignedOutStop(internalName) {
+    return sessionStops(internalName, 'claude')?.signIn || null;
+}
 /** How the session's conversation ends, read from its tail: { limit, signIn }, each { at, text } or null. */
 function sessionStops(internalName, agent) {
     try {
@@ -7548,7 +7553,7 @@ function sessionStops(internalName, agent) {
         const hit = limitStopCache.get(file);
         if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.stop;
         const tail = readFileTail(file);
-        const stop = agent === 'claude' ? { limit: agentUsage.claudeLimitStop(tail), signIn: null }
+        const stop = agent === 'claude' ? { limit: agentUsage.claudeLimitStop(tail), signIn: agentUsage.claudeSignInStop(tail) }
             : { limit: agentUsage.codexLimitStop(tail), signIn: agentUsage.codexSignInStop(tail) };
         if (limitStopCache.size > 500) limitStopCache.clear();
         limitStopCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, stop });
@@ -7826,6 +7831,9 @@ async function runAccountSweep() {
             if (phases.get(entry.internalName)?.agentPhase === 'working') continue;
             let stop = entry.agent === 'antigravity' ? await agySessionLimitStop(entry.internalName) : sessionLimitStop(entry.internalName, entry.agent);
             if (!stop && entry.agent === 'antigravity') stop = agyBridgeErrorStop(entry.internalName);
+            // A Claude Code session whose login signed out under it: like a
+            // limit, it waits for good unless moved (or its person signs in).
+            if (!stop && entry.agent === 'claude') { const so = sessionSignedOutStop(entry.internalName); if (so) stop = { ...so, signedOut: true }; }
             // However long ago it stopped: a session is kept running as long as
             // any account can run it (Jian, 2026-11-22). A conversation that
             // has carried on since does not end on the notice, so is not here.
@@ -7990,6 +7998,23 @@ async function runAccountSweep() {
                 waiting.push({ session: entry.internalName, name, agent, reason: `could not go on with ${bridge.to} (${stop.text}); waiting for ${fromName || 'its own model'}`, until: back?.until || null });
                 continue;
             }
+            if (!plan && stop.signedOut) {
+                // Signed in again: an ordinary stop (continue, or move if its
+                // week is full). Still signed out: no room there at all.
+                const own = accountsBy[agent].find((a) => a.dir === homeDir) || null;
+                const accounts = own && own.loggedIn ? accountsBy[agent]
+                    : accountsBy[agent].map((a) => (a.dir === homeDir ? { ...a, loggedIn: false, usage: { reached: true }, usageAt: Date.now() } : a));
+                plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules });
+                if ((plan.action === 'wait' || plan.action === 'none') && !(own && own.loggedIn)) {
+                    const label = own?.label || path.basename(homeDir);
+                    if (signedOutLogged.get(entry.internalName) !== stop.at) {
+                        signedOutLogged.set(entry.internalName, stop.at);
+                        log(`[account] ${name}: its login ${label} is signed out (${stop.text}) and no other login has room — sign ${label} in again`, YELLOW);
+                    }
+                    waiting.push({ session: entry.internalName, name, agent, reason: `its login ${label} is signed out — sign it in again (no other login has room)`, until: null });
+                    continue;
+                }
+            }
             if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
             if (plan.action === 'model') {
                 const r = await switchSessionModel(entry.internalName, plan.launchModel !== undefined ? plan.launchModel : plan.model, { homeDir: plan.move ? plan.target.dir : null, why: plan.back ? 'its own model has room again' : 'no account has room for its model' });
@@ -8013,13 +8038,13 @@ async function runAccountSweep() {
                 log(`[account] ${name}: its account has room again — told to continue`, CYAN);
                 acted = true;
             } else if (plan.action === 'move') {
-                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: 'it stopped at its usage limit' });
+                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : 'it stopped at its usage limit' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
                 // A move that did not happen still counts as a try: the next one waits its turn.
                 recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
                 if (ok) {
-                    queueContinue(entry.internalName, 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
-                    log(`[account] ${name}: stopped at its limit — moved to ${plan.target.label} (${plan.reason}) and told to continue`, CYAN);
+                    queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)' : 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
+                    log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason}) and told to continue`, CYAN);
                 } else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
             } else if (plan.action === 'reset') {
@@ -9803,6 +9828,54 @@ async function answerTrustQuestion(internalName, displayName, trust, app = 'Clau
     trustAnswers.set(internalName, { n: seen.n + 1, at: now });
     log(`[account] ${name}: accepted ${trust.preapproval ? 'pre-approved permissions' : 'workspace trust'} for its own folder (${trust.how})`, CYAN);
     return { ok: false, reason: `waiting: hop answered ${app}'s trust question for this folder` };
+}
+// ---- A trust question left on screen ---------------------------------------
+// The restore watch answers the folder-trust question a relaunched claude or
+// agy asks, but it lives only as long as the daemon that started it: a
+// restart in its first minute left five sessions at the question for good
+// (2026-12-06). This sweep needs no restore behind it. A question seen on two
+// passes 20 s apart, from a live agent, is answered under the same rule
+// (answerTrustQuestion): only for the session's own folder, at most three
+// times; any other folder is the person's, and said so once.
+const trustSeen = new Map(); // internalName → { at, told }
+let trustSweepBusy = false;
+async function runTrustSweep() {
+    if (shuttingDown || trustSweepBusy) return;
+    trustSweepBusy = true;
+    try {
+        const snapshot = await listAllSessionEntriesRuntimeFirst();
+        const live = new Set();
+        for (const e of snapshot.entries || []) {
+            if (e.live !== true || (e.agent !== 'claude' && e.agent !== 'antigravity')) continue;
+            live.add(e.internalName);
+            let grid = '';
+            try { grid = String((await getRoomGridPreviewShared(e.internalName))?.text || ''); } catch (err) { continue; }
+            if (!/trust this folder/i.test(grid)) { trustSeen.delete(e.internalName); continue; }
+            const a = await readRoomComposer(e.internalName, e.agent);
+            const trust = (e.agent === 'claude' ? a?.claudeTrust : a?.agyTrust) || null;
+            if (!trust) { trustSeen.delete(e.internalName); continue; }
+            const seen = trustSeen.get(e.internalName);
+            if (!seen) { trustSeen.set(e.internalName, { at: Date.now(), told: false }); continue; }
+            if (Date.now() - seen.at < 20_000) continue;
+            if (e.agent === 'claude') {
+                // The dialog of a claude that is running, not one left on screen after it exited.
+                const recId = readClaudeSessionRecord(e.internalName)?.sessionId;
+                const fg = getRuntimeSessionMetadata(e.internalName)?.foregroundProcess;
+                if (!((!!recId && claudeProcessRunning(recId)) || (!!fg && !isShellProcName(fg)))) continue;
+            }
+            const name = e.displayName || e.internalName;
+            if (!trust.ours) {
+                if (!seen.told) { seen.told = true; log(`[trust] ${name}: asked to trust ${trust.asked || 'another folder'}, not its own — left for you`, YELLOW); }
+                continue;
+            }
+            await answerTrustQuestion(e.internalName, name, trust, e.agent === 'claude' ? 'Claude Code' : 'Antigravity');
+        }
+        for (const k of [...trustSeen.keys()]) if (!live.has(k)) trustSeen.delete(k);
+    } catch (err) {
+        log(`[trust] sweep failed: ${err?.message || err}`, YELLOW);
+    } finally {
+        trustSweepBusy = false;
+    }
 }
 // A question with one standard answer (lib/standing-answers.js) holds every
 // message for its session, and a Codex session's own work: Claude Code's
@@ -27374,6 +27447,8 @@ async function main() {
         // The account rotation (a no-op until it is turned on in Settings).
         setTimeout(runAccountSweep, 45000).unref?.();
         setInterval(runAccountSweep, ACCOUNT_SWEEP_MS).unref?.();
+        // Trust questions left on screen, whoever relaunched the agent.
+        setInterval(runTrustSweep, 15_000).unref?.();
         // Codex sessions whose helper servers have piled up: restarted while idle.
         setTimeout(runCodexHelperSweep, 5 * 60_000).unref?.();
         setInterval(runCodexHelperSweep, CODEX_HELPER_SWEEP_MS).unref?.();

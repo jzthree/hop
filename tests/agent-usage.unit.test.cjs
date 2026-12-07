@@ -374,6 +374,8 @@ test('Antigravity: the model on a screen\'s status line, as agy\'s id for it', (
   assert.equal(u.agyShownModel(['  done', '────', '> ', '────', '? for shortcuts                         auto · Gemini 4 Neon · high']), 'gemini-4-neon-high');
   assert.equal(u.agyShownModel('esc to cancel        plan · Claude Opus 5.5 · high\n\n'), 'claude-opus-5-5-high');
   assert.equal(u.agyShownModel(['> a draft · with dots · high hopes']), null);
+  // More status after the effort (a background task running).
+  assert.equal(u.agyShownModel(['? for shortcuts            auto · Gemini 4 Neon · xhigh · 1 task(s) running']), 'gemini-4-neon-xhigh');
   assert.equal(u.agyShownModel(['$ ls', 'file.txt']), null);
   assert.equal(u.agyShownModel(null), null);
   assert.equal(u.agyModelId('Gemini 4 Neon (High)'), 'gemini-4-neon-high');

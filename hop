@@ -9207,16 +9207,46 @@ function saveDigestReadsSoon() {
 // Durable in ~/.hop2/checkbacks.json; swept every 15s by the daemon.
 const CHECKBACKS_FILE = path.join(HOME_DIR, 'checkbacks.json');
 let checkbackStore = null;
+// The queue outlives the daemon: every change is written at once (atomic,
+// fsynced), and what fell due while hop was down goes on its next sweep.
+// A file that cannot be read is never taken for an empty queue: the next
+// save would write over every message in it. It is kept aside, and the
+// last good copy (CHECKBACKS_BACKUP, taken at most hourly) is read instead.
+const CHECKBACKS_BACKUP = `${CHECKBACKS_FILE}.bak`;
+const CHECKBACKS_BACKUP_MS = 60 * 60_000;
+let checkbackBackupAt = 0;
+function readCheckbackFile(file) {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!d || !Array.isArray(d.items)) throw new Error('no items list');
+    return d;
+}
 function loadCheckbacks() {
     if (checkbackStore) return checkbackStore;
-    try { checkbackStore = JSON.parse(fs.readFileSync(CHECKBACKS_FILE, 'utf8')); }
-    catch (e) { checkbackStore = { items: [] }; }
-    if (!checkbackStore || !Array.isArray(checkbackStore.items)) checkbackStore = { items: [] };
+    try { checkbackStore = readCheckbackFile(CHECKBACKS_FILE); }
+    catch (e) {
+        checkbackStore = { items: [] };
+        if (e.code !== 'ENOENT') {
+            const aside = `${CHECKBACKS_FILE}.unreadable-${Date.now()}`;
+            try { fs.renameSync(CHECKBACKS_FILE, aside); } catch (e2) { /* still there; overwritten only by a good queue */ }
+            try {
+                checkbackStore = readCheckbackFile(CHECKBACKS_BACKUP);
+                checkbackBackupAt = Date.now();
+                log(`[checkback] ${CHECKBACKS_FILE} could not be read (${e.message}); kept as ${path.basename(aside)}, and the queue taken from its backup`, YELLOW);
+            } catch (e3) {
+                log(`[checkback] ${CHECKBACKS_FILE} could not be read (${e.message}) and has no readable backup; kept as ${path.basename(aside)}`, YELLOW);
+            }
+        }
+    }
     return checkbackStore;
 }
 function saveCheckbacks() {
-    try { writePrivateFile(CHECKBACKS_FILE, JSON.stringify(loadCheckbacks(), null, 1), 0o600); }
+    const text = JSON.stringify(loadCheckbacks(), null, 1);
+    try { writePrivateFile(CHECKBACKS_FILE, text, 0o600); }
     catch (e) { log(`[checkback] could not save: ${e?.message || e}`, YELLOW); }
+    if (Date.now() - checkbackBackupAt > CHECKBACKS_BACKUP_MS) {
+        checkbackBackupAt = Date.now();
+        try { writePrivateFile(CHECKBACKS_BACKUP, text, 0o600); } catch (e) { /* the next hour's */ }
+    }
     // The messages it carries between sessions: their log follows along.
     try { syncMessageLog(); } catch (e) { /* the log is a record, never a blocker */ }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useFrameHistory } from "../utils/frameHistory";
+import { useFrameFind } from "./FrameFind";
 
 // An app in the sidebar: a local web server shown through hop (`hop port`)
 // that its person pinned (`hop pin`, lib/pinned-apps.js) — a wiki, a
@@ -23,6 +24,8 @@ export const AppPage = ({ app, shown, placement, onClose, onUnpin }: Props) => {
   const [confirmUnpin, setConfirmUnpin] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const trail = useFrameHistory(frameRef);
+  // ⌘F / Ctrl+F finds in the app's page (the Mac app has no find of its own).
+  const find = useFrameFind(frameRef);
   // Shown: the keys go to the app. Hidden again: the question is forgotten.
   useEffect(() => {
     if (shown) frameRef.current?.focus({ preventScroll: true });
@@ -51,17 +54,20 @@ export const AppPage = ({ app, shown, placement, onClose, onUnpin }: Props) => {
         )}
         <button type="button" className="views-close" aria-label={`Close ${app.label}`} onClick={onClose}>×</button>
       </header>
+      <div className="app-page-body">
       <iframe
         ref={frameRef}
         key={reloadN}
         className="app-page-frame"
         src={app.target}
         title={app.label}
-        onLoad={trail.onLoad}
+        onLoad={() => { trail.onLoad(); find.onLoad(); }}
         // As Views frames a live server: its own scripts, forms and downloads.
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
         allow="clipboard-read; clipboard-write"
       />
+      {find.bar}
+      </div>
     </div>
   );
 };

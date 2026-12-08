@@ -503,6 +503,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (menuIsOpen()) return;
+      // The find bar over a page (FrameFind) keeps its keys: Esc closes it, not the reader.
+      if ((document.activeElement as HTMLElement | null)?.closest?.(".frame-find")) return;
       // Side by side, the terminal beside the column is live and Esc is a
       // real key there (vim!): answer only keys that start inside Views.
       if (asSide && !keyStartsInside(panelRef.current, event)) return;

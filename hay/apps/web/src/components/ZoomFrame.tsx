@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Mutable
 import { attachZoomGestures, clampWithin, stepWithin, typingIn, zoomKey, type ZoomCommand, type ZoomPoint } from "../utils/zoom";
 import { ZoomTools } from "./ZoomTools";
 import { useFrameHistory } from "../utils/frameHistory";
+import { useFrameFind } from "./FrameFind";
 
 /**
  * A document in Views (a write-up, a page, a notebook, a live server),
@@ -46,6 +47,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
   const zoomRef = useRef(zoom);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const trail = useFrameHistory(frameRef);
+  const find = useFrameFind(frameRef);
   // What is under the fingers, to put back there once the page has rewrapped:
   // the element and where in it (or, over blank margin, where in the whole
   // page), and the spot on screen (sx, sy: frame pixels at zoom 1).
@@ -123,6 +125,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
   const detachRef = useRef<(() => void) | null>(null);
   const onLoad = () => {
     trail.onLoad();
+    find.onLoad();
     detachRef.current?.();
     detachRef.current = null;
     const w = frameWindow();
@@ -162,6 +165,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
           <button type="button" aria-label="Forward in this page" title="Forward in this page" disabled={!trail.forward} onClick={() => trail.go(1)}>›</button>
         </div>
       )}
+      {find.bar}
       <ZoomTools zoom={zoom} min={DOC_MIN_ZOOM} max={DOC_MAX_ZOOM}
                  onStep={(d) => command(d > 0 ? "in" : "out")} onReset={() => command("reset")} resetTitle="Actual size (⌘0)" />
     </div>

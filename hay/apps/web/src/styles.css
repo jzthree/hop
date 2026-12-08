@@ -7576,7 +7576,30 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 .app-page-head .place-title { font-size: 15px; }
 .app-page-head .views-act { text-decoration: none; }
 .app-page-note { font: 500 12.5px/1.3 var(--font-sans); color: var(--ink-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-page-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .app-page-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--wall-bg); }
+/* Find in a framed page (FrameFind.tsx): over the frame's top corner. */
+.frame-find {
+  position: absolute; top: 10px; right: 14px; z-index: 3;
+  display: flex; align-items: center; gap: 2px; padding: 4px 4px 4px 8px;
+  max-width: calc(100% - 28px);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+  font: 500 13px/1 var(--font-sans); color: var(--ink);
+}
+.frame-find-input {
+  width: 190px; min-width: 60px; flex: 1 1 auto; height: 26px; padding: 0 6px;
+  border: 0; outline: 0; background: transparent; color: inherit; font: inherit;
+}
+.frame-find-count { padding: 0 6px; color: var(--ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
+.frame-find-count.none { color: var(--danger, #c0392b); }
+.frame-find button {
+  min-width: 26px; height: 26px; padding: 0 6px; border: 0; border-radius: 7px;
+  background: transparent; color: inherit; font: inherit; font-size: 16px; line-height: 1; cursor: pointer;
+}
+.frame-find button:hover:not(:disabled) { background: var(--bg-alt); }
+.frame-find button:disabled { opacity: 0.35; cursor: default; }
+.frame-find button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (max-width: 640px) { .app-page-head .place-title + .app-page-note { display: none; } }
 .messages-page { display: flex; flex-direction: column; overflow: hidden; }
 .messages-page.sheet { left: 0; z-index: 900; }

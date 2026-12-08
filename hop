@@ -9923,6 +9923,7 @@ async function runTrustSweep() {
 // the message goes on the next pass. Once in 20 s for a session, and four
 // times an hour: a question that keeps coming back is its person's.
 const standingAnswered = new Map(); // internalName → { at, said, times }
+const CLAUDE_ACCOUNT_COPY_RE = /This session belongs to another account|Copy this session to \S/;
 // A conversation Codex's desktop app has open is forked (Jian, 2026-11-29:
 // "i would just choose the fork it (f). to keep it running"). The fork is a
 // new conversation: a goal stays with the one it came from, and hop's record
@@ -9959,8 +9960,9 @@ async function answerStanding(internalName, displayName, agent) {
             // (The conversation the fork leaves behind, for what hop owes this one next.)
             if (step.kind === 'open-elsewhere') noteCodexFork(internalName, name);
             for (const key of step.keys.match(/\x1b\[[A-D]|\r|[a-z]/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
-            if (step.ready) answered = step;
-            await sleepMs(800);
+            // (`more`: its second question follows; both are one answer.)
+            if (step.ready && !step.more) answered = step;
+            await sleepMs(step.ready && step.more ? 2000 : 800);
         }
     } finally {
         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
@@ -10016,9 +10018,14 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
                 goalStatus: /Resume paused goal\?/.test(now) ? codexGoalStatusFor(internalName) : null,
                 goalHeld: /Resume paused goal\?/.test(now) && goalHeld(internalName),
                 threadCwd: /Working directory · resume/.test(now) ? codexThreadCwdFor(internalName) : null
-            } : {})
+            } : {
+                // (Claude Code's copy-to-this-login questions are hop's to
+                // answer for a session hop moved between logins in the last day.)
+                accountMoved: CLAUDE_ACCOUNT_COPY_RE.test(now) && Date.now() - (Number(readClaudeSessionMeta(internalName)?.accountAt) || 0) < 24 * 3600_000
+            })
             : null;
-        if (standing) return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null, standing };
+        // (`hold`: the question is up and is its person's — no keys, no typing.)
+        if (standing) return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null, standing: standing.hold ? null : standing };
         // Any other list Codex draws over its transcript, its box still
         // showing below (the cursor is hidden while one is up): no typing.
         if (agent === 'codex' && r && r.state.found && r.cursorHidden && standingAnswers.listOnScreen(r.screen)) {
@@ -14319,8 +14326,8 @@ async function sweepStuckResumePrompts() {
             // Codex should be pursuing, or what Claude Code has waiting,
             // sits behind the question all the same. Its person gets a
             // minute to answer it themselves first.
-            const standingKind = STANDING_SCREEN_RE.test(screen) || CLAUDE_LIMIT_SCREEN_RE.test(screen) ? sessionAgentKind(s.internalName) : null;
-            const asks = standingKind === 'codex' ? STANDING_SCREEN_RE.test(screen) : standingKind === 'claude' && CLAUDE_LIMIT_SCREEN_RE.test(screen);
+            const standingKind = STANDING_SCREEN_RE.test(screen) || CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen) ? sessionAgentKind(s.internalName) : null;
+            const asks = standingKind === 'codex' ? STANDING_SCREEN_RE.test(screen) : standingKind === 'claude' && (CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen));
             if (asks) {
                 // (The words alone may be the transcript's: the careful read says.)
                 let c = null;

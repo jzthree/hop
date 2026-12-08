@@ -168,3 +168,31 @@ test('any other question gets no key: a permission, credits, feedback, a questio
   assert.equal(listOnScreen(echo), false);
   assert.equal(listOnScreen(GOAL(1)), true);
 });
+
+test("Claude Code's copy-to-this-login questions are answered for a session hop moved, and left alone otherwise", () => {
+  const owner = (sel) => ['❯ an earlier message', '⏺ ok', '▔'.repeat(40), '  This session belongs to another account', '  Started as    another account', '  Logged in as  someone@example.com',
+    ...['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map((t, i) => `  ${i + 1 === sel ? '❯' : ' '} ${t}`), '  Enter to confirm · Esc to exit'];
+  const confirm = (sel) => ['⏺ ok', '▔'.repeat(40), '  Copy this session to someone@example.com?', '  Continuing this conversation in a new account shares its history, including', '  the files that Claude read, with that account.',
+    ...['Continue', 'Go Back'].map((t, i) => `  ${i + 1 === sel ? '❯' : ' '} ${t}`), '  Enter to confirm · Esc to cancel'];
+  const moved = { accountMoved: true };
+  const a = standingStep(owner(1), 'claude', moved);
+  assert.deepEqual([a.kind, a.keys, a.ready, a.more], ['account-copy', DOWN + DOWN, false, true]);
+  const b = standingStep(owner(3), 'claude', moved);
+  assert.deepEqual([b.keys, b.ready, b.more], [ENTER, true, true], 'Enter once it is on Copy; the second question follows');
+  const c = standingStep(confirm(2), 'claude', moved);
+  assert.deepEqual([c.keys, c.ready, c.more], [UP, false, false]);
+  assert.deepEqual([standingStep(confirm(1), 'claude', moved).keys, standingStep(confirm(1), 'claude', moved).ready], [ENTER, true]);
+  // A session hop did not move: the question is up (nothing is typed), the answer is its person's.
+  for (const screen of [owner(1), owner(3), confirm(2), confirm(1)]) {
+    const held = standingStep(screen, 'claude', {});
+    assert.equal(held.hold, true);
+    assert.equal(held.keys, '');
+    assert.equal(held.ready, false);
+  }
+  // The same words quoted in a conversation, a box below them, are not the question.
+  const quoted = [...owner(1), '', '⏺ That is the dialog.', '', '─'.repeat(40), '❯ ', '─'.repeat(40), '  ⏵⏵ bypass permissions on'];
+  assert.equal(standingStep(quoted, 'claude', moved), null);
+  // Its options changed: not the question hop knows.
+  assert.equal(standingStep(owner(1).map((l) => l.replace('Change login', 'Sign in again')), 'claude', moved), null);
+  assert.equal(standingStep(owner(1), 'codex', moved), null);
+});

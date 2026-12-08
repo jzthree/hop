@@ -38,7 +38,7 @@ function questionSweep({ sessions, screens, kinds, standing, firstRun = {} }) {
   const answered = [], typed = [], read = [], stepped = [];
   const sweep = vm.runInNewContext(`let shuttingDown = false; let resumeSweepBusy = false; const YELLOW = '', CYAN = '';
     const RESUME_PROMPT_RE = /Resume from summary/;
-    ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')} ${constSource('AGY_WELCOME_RE')}
+    ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')} ${constSource('CLAUDE_ACCOUNT_COPY_RE')} ${constSource('AGY_WELCOME_RE')}
     const standingSeen = new Map();
     ${fnSource('sweepStuckResumePrompts')}; sweepStuckResumePrompts`, {
     Promise, Map, String,

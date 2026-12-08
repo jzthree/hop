@@ -75,6 +75,10 @@ describe("signing accounts in", () => {
     const d = account({ dir: "/home/u/.claude_y", label: "y", isDefault: false, login: null });
     expect(setupProgress({ claude: [a, b, c, d], codex: [] })).toEqual({ signedIn: 2, total: 4 });
     expect(Array.from(sameLogins([a, b, c, d]).entries())).toEqual([["/home/u/.claude_work", "default"]]);
+    // One email in two workspaces is two logins; in the same one, or one not known, it is one.
+    const inOrg = (dir: string, org: string | null) => account({ dir, label: dir.split("_")[1] || "default", isDefault: !dir.includes("_"), login: { loggedIn: true, email: "a@example.org", org } });
+    expect(sameLogins([inOrg("/home/u/.codex", "ws"), inOrg("/home/u/.codex_me", "personal")]).size).toBe(0);
+    expect(Array.from(sameLogins([inOrg("/home/u/.codex", "ws"), inOrg("/home/u/.codex_me", "ws"), inOrg("/home/u/.codex_old", null)]).entries())).toEqual([["/home/u/.codex_me", "default"], ["/home/u/.codex_old", "default"]]);
   });
   it("names a new account's folder as the host will", () => {
     expect(accountSlug("  Work 2 ")).toBe("work-2");

@@ -19,7 +19,8 @@ export type AccountUsage = {
 };
 export type Account = {
   agent: AgentKind; dir: string; label: string; isDefault: boolean;
-  login: { loggedIn: boolean; email: string | null } | null;
+  /** `org`: which workspace (Codex) or organization (Claude) the login is in; one email can hold several. */
+  login: { loggedIn: boolean; email: string | null; org?: string | null } | null;
   plan: string | null; usage: AccountUsage | null; usageAt: number | null;
   /** Whether a stopped session may be moved here; null where there is no rotation. */
   pooled: boolean | null;
@@ -210,7 +211,9 @@ export const sameLogins = (list: Account[]): Map<string, string> => {
   list.forEach((a, i) => {
     const email = a.login?.loggedIn ? a.login.email?.toLowerCase() : null;
     if (!email) return;
-    const first = list.findIndex((b) => b.login?.loggedIn && b.login.email?.toLowerCase() === email);
+    const org = a.login?.org || null;
+    // (The same email in another workspace or organization is another login.)
+    const first = list.findIndex((b) => b.login?.loggedIn && b.login.email?.toLowerCase() === email && !(org && b.login.org && b.login.org !== org));
     if (first !== i) out.set(a.dir, list[first].isDefault ? "default" : list[first].label);
   });
   return out;

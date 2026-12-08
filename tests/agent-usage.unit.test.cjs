@@ -201,6 +201,11 @@ test('accounts that cannot take it are passed over', () => {
   assert.equal(plan([account('b', room, { pooled: false })]).action, 'wait', 'taken out of the rotation');
   assert.equal(plan([account('b', room, { loggedIn: false })]).action, 'wait', 'logged out');
   assert.equal(plan([account('b', room, { email: 'a@example.org' })]).action, 'wait', 'the same login in another folder');
+  // One email, a personal plan and a workspace's: two logins, each with its own limits.
+  const planOrg = (own, other) => u.planForStop({ stop: STOP, session: { model: 'claude-opus-5-5', homeDir: 'a' }, now: NOW, accounts: [account('a', full, { email: 'a@example.org', org: own }), account('b', room, { email: 'a@example.org', org: other })] });
+  assert.equal(planOrg('personal', 'workspace').action, 'move', 'the same email in another workspace');
+  assert.equal(planOrg('personal', 'personal').action, 'wait', 'the same email and workspace');
+  assert.equal(planOrg('personal', null).action, 'wait', 'a workspace not known: the same login, as before');
   assert.equal(plan([account('b', room, { usageAt: NOW - 3600_000 })]).action, 'wait', 'a stale reading');
   assert.equal(plan([account('b', [row('weekly_all', 95)])]).action, 'wait', 'a few points from its own limit');
   assert.equal(plan([account('b', room)]).action, 'move');

@@ -6864,6 +6864,15 @@ function agentBinary(agent) {
     }
     return agentBinCache[agent].bin;
 }
+// Which workspace (ChatGPT) or organization (Claude) a login is in: one
+// email can hold a personal plan and a workspace's, each with limits of its
+// own (Jian, 2026-12-08: "they can be treated as separate accounts
+// essentially"). A short digest: enough to tell two apart, never the id.
+const loginOrgDigest = (id) => (id ? crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 10) : null);
+/** Codex: the workspace the folder's login chose (auth.json), as a digest; null when signed out or unreadable. */
+function codexWorkspaceOf(dir) {
+    try { return loginOrgDigest(JSON.parse(fs.readFileSync(path.join(dir, 'auth.json'), 'utf8'))?.tokens?.account_id); } catch (e) { return null; }
+}
 function probeAgentLogin(agent, home) {
     // agy has no status command: its usage check says who it is (or that it is signed out).
     if (agent === 'antigravity') return Promise.resolve(agyLoginFromReading(home.dir));
@@ -6883,10 +6892,10 @@ function probeAgentLogin(agent, home) {
             if (agent === 'claude') {
                 try {
                     const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-                    value = { loggedIn: j.loggedIn === true, email: typeof j.email === 'string' ? j.email : null, plan: j.planTier || j.subscriptionType || null };
+                    value = { loggedIn: j.loggedIn === true, email: typeof j.email === 'string' ? j.email : null, plan: j.planTier || j.subscriptionType || null, org: loginOrgDigest(j.orgId) };
                 } catch (e) { value = null; }
             } else if (out.trim()) {
-                value = { loggedIn: /logged in/i.test(out) && !/not logged in/i.test(out), email: null };
+                value = { loggedIn: /logged in/i.test(out) && !/not logged in/i.test(out), email: null, org: codexWorkspaceOf(home.dir) };
             }
             agentLoginCache.set(key, { at: Date.now(), value });
             resolve(value);
@@ -7237,7 +7246,7 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
             : h.login || (usage ? { loggedIn: true, email: usage.email || null } : null);
         return {
             agent, dir: h.dir, label: h.label, isDefault: h.isDefault,
-            login: login ? { loggedIn: login.loggedIn === true, email: login.email || usage?.email || null } : null,
+            login: login ? { loggedIn: login.loggedIn === true, email: login.email || usage?.email || null, org: login.org || (agent === 'codex' ? codexWorkspaceOf(h.dir) : null) } : null,
             plan: h.login?.plan || usage?.plan || null,
             usage, usageAt: reading?.at || null,
             pooled: canRotate ? !state.excluded.includes(h.dir) : null,
@@ -7409,12 +7418,15 @@ async function confirmSignIn(job, home) {
         return;
     }
     job.email = login.email || reading?.usage?.email || job.email || null;
+    const myOrg = login.org || (job.agent === 'codex' ? codexWorkspaceOf(home.dir) : null);
     if (job.email) {
         for (const other of listAgentHomes(job.agent)) {
             if (other.dir === home.dir) continue;
             const theirs = job.agent === 'antigravity' ? agyLoginFromReading(other.dir) : agentLoginCache.get(`${job.agent}:${other.dir}`)?.value;
             const theirEmail = theirs?.email || cachedAgentUsage(job.agent, other.dir)?.usage?.email || null;
-            if (theirEmail && theirEmail.toLowerCase() === job.email.toLowerCase()) { job.duplicateOf = other.isDefault ? 'default' : other.label; break; }
+            // (The same email in another workspace or organization is another login.)
+            const theirOrg = theirs?.org || (job.agent === 'codex' ? codexWorkspaceOf(other.dir) : null);
+            if (theirEmail && theirEmail.toLowerCase() === job.email.toLowerCase() && !(myOrg && theirOrg && myOrg !== theirOrg)) { job.duplicateOf = other.isDefault ? 'default' : other.label; break; }
         }
     }
     endSignIn(job, 'done');
@@ -7885,7 +7897,7 @@ async function runAccountSweep() {
         const accountsFor = async (agent, maxAgeMs) => {
             if (!accountsBy[agent]) {
                 const list = (await listAccounts({ agents: [agent], maxAgeMs }))[agent];
-                accountsBy[agent] = list.map((a) => ({ dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, pooled: a.pooled !== false, spendFirst: a.spendFirst === true, usage: a.usage, usageAt: a.usageAt, lastResetAt: lastResetAt(a.dir) }));
+                accountsBy[agent] = list.map((a) => ({ dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null, pooled: a.pooled !== false, spendFirst: a.spendFirst === true, usage: a.usage, usageAt: a.usageAt, lastResetAt: lastResetAt(a.dir) }));
             }
             return accountsBy[agent];
         };

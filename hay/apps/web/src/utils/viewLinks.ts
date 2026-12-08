@@ -9,10 +9,18 @@ export type ViewLink = { session: string; name: string };
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
+// This hop's other names (/api/instance viewHosts): the page loaded from one
+// of them (the Mac app's local address, a second domain) still opens a link
+// that carries another in its reader.
+const OWN_HOSTS = new Set<string>();
+export const addOwnHosts = (hosts: unknown): void => {
+  if (Array.isArray(hosts)) hosts.forEach((h) => { if (typeof h === "string" && h) OWN_HOSTS.add(h.toLowerCase()); });
+};
+
 export const parseViewLink = (href: string, here: { host: string; origin: string } = window.location): ViewLink | null => {
   let url: URL;
   try { url = new URL(href, here.origin); } catch { return null; }
-  if (url.host !== here.host && !LOOPBACK.has(url.hostname)) return null;
+  if (url.host !== here.host && !LOOPBACK.has(url.hostname) && !OWN_HOSTS.has(url.hostname.toLowerCase())) return null;
   const m = /^\/view\/([^/]+)\/([^/]+?)(?:\/inline)?\/?$/.exec(url.pathname);
   if (!m) return null;
   try {

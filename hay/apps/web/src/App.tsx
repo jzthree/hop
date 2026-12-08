@@ -27,7 +27,7 @@ import { claimOnAttach, claimOnClick, isPlainClick } from "./utils/sizeClaim";
 import { installDragSelect } from "./utils/dragSelect";
 import { enableViewBlocks } from "./utils/viewBlocks";
 import { CheckbacksPanel } from "./components/CheckbacksPanel";
-import { parseViewLink, wantsNewTab } from "./utils/viewLinks";
+import { addOwnHosts, parseViewLink, wantsNewTab } from "./utils/viewLinks";
 import { ShortcutsPanel } from "./components/ShortcutsPanel";
 import { SessionRail, RailIcon, type ClosedSession, type RailNavItem, type Scope as RailScope } from "./components/SessionRail";
 import { CodexAppPanel } from "./components/CodexAppPanel";
@@ -1028,6 +1028,23 @@ const App = () => {
     if (view) setViewsOpen({ session: view.session, item: view.name });
     else window.open(url, "_blank", "noopener");
   });
+  // The same for a `hop view` link anywhere else on the page (an answer, a
+  // briefing, a message): a plain click opens the reader, not a tab. After
+  // the page's own handlers, and never over one that already took the click.
+  useEffect(() => {
+    fetch("/api/instance", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => addOwnHosts(d?.viewHosts)).catch(() => {});
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || wantsNewTab(e) || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || a.hasAttribute("download")) return;
+      const view = parseViewLink(a.getAttribute("href") || "");
+      if (!view) return;
+      e.preventDefault();
+      setViewsOpen({ session: view.session, item: view.name });
+    };
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, []);
   const [codexAppOpen, setCodexAppOpen] = useState(false);
   // The machine's desktop through hop: offered on the wall once `hop desktop
   // on` has been run there; checked on load and each time the wall opens.

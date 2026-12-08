@@ -16336,6 +16336,10 @@ function startAuthProxy(authEmitter) {
                 host,
                 canonicalHost,
                 canonicalUrl: canonicalHost ? `https://${canonicalHost}` : null,
+                // Every name this hop's own `hop view` links may carry (the
+                // CLI prints the tunnel's): the page opens those in its Views
+                // reader whichever of the names it was itself loaded from.
+                viewHosts: Array.from(new Set([canonicalHost, (() => { try { return new URL(isServerRunning()?.url || '').hostname.toLowerCase(); } catch (e) { return null; } })()].filter(Boolean))),
                 // False means "you are pointed at a hostname that is no longer
                 // this instance's front door" — the client's cue to migrate.
                 isCanonical: !canonicalHost || host === canonicalHost,

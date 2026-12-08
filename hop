@@ -6852,12 +6852,17 @@ function agentBinary(agent) {
     // A stand-in, in tests (the same variables the launches honour).
     const standIn = process.env[`HOP_${String(agent).toUpperCase()}_BIN`];
     if (standIn && path.isAbsolute(standIn)) return standIn;
-    if (!(agent in agentBinCache)) {
+    // Found once, it is kept. Not found is asked again after a minute: the
+    // lookup runs a login shell with five seconds to answer, and one that
+    // timed out as a busy Mac started the daemon used to stand for good
+    // (Antigravity gone from the accounts until the next restart).
+    const had = agentBinCache[agent];
+    if (!had || (!had.bin && Date.now() - had.at > 60_000)) {
         let bin = null;
         try { bin = execSync(`/bin/zsh -lc 'whence -p ${agent}'`, { encoding: 'utf8', timeout: 5000 }).trim().split('\n').pop() || null; } catch (e) { bin = null; }
-        agentBinCache[agent] = bin;
+        agentBinCache[agent] = { bin, at: Date.now() };
     }
-    return agentBinCache[agent];
+    return agentBinCache[agent].bin;
 }
 function probeAgentLogin(agent, home) {
     // agy has no status command: its usage check says who it is (or that it is signed out).

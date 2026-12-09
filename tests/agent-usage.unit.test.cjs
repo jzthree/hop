@@ -397,3 +397,19 @@ test("a Claude Code turn ended on its login signed out is read as a sign-in stop
   assert.equal(u.claudeSignInStop(t(err, user)), null, 'carried on since');
   assert.equal(u.claudeLimitStop(t(user, err)), null, 'not a usage limit');
 });
+
+test('an agy quota notice whose countdown names a meter at 99% counts that meter as full', () => {
+  const stopAt = NOW - 5 * 60_000;
+  const week = (pct, reset) => ({ id: 'gemini-weekly', window: 'week', label: 'Gemini week', percent: pct, resetsAt: reset, model: null, models: ['Gemini 4 Neon'] });
+  const five = { id: 'gemini-5h', window: '5h', label: 'Gemini 5-hour', percent: 27, resetsAt: NOW + 3 * 3600_000, model: null, models: ['Gemini 4 Neon'] };
+  const acct = (dir, w) => ({ dir, loggedIn: true, email: `${dir}@example.org`, pooled: true, usage: { available: true, meters: [w, five] }, usageAt: NOW - 60_000 });
+  const reset = stopAt + (88 * 3600 + 27 * 60 + 54) * 1000 + 40_000;
+  const stop = { at: stopAt, text: '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 88h27m54s.' };
+  const session = { model: 'gemini-4-neon-high', homeDir: 'a' };
+  const plan = u.planForStop({ stop, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] });
+  assert.equal(plan.action, 'move');
+  assert.equal(plan.target.dir, 'b');
+  // No countdown, or one that fits no meter: the meters decide as before.
+  assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
+  assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 2h0m0s.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
+});

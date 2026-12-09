@@ -37,6 +37,7 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
         window.backgroundColor = NSColor(name: nil) { a in
             a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(red: 0.075, green: 0.071, blue: 0.094, alpha: 1) : NSColor(red: 0.97, green: 0.97, blue: 0.98, alpha: 1)
         }
+        window.appearance = HopTheme.appearance
         window.contentView = webView
         window.center()
         window.setFrameAutosaveName(frameName)
@@ -272,6 +273,8 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
         case "badge":
             let n = (m["count"] as? Int) ?? 0
             NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
+        case "theme":
+            HopTheme.set(m["mode"] as? String)
         case "start-daemon":
             (NSApp.delegate as? AppDelegate)?.startLocalDaemon()
         case "retry":
@@ -287,6 +290,25 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
             if let path = m["path"] as? String, path.hasPrefix("/") { (NSApp.delegate as? AppDelegate)?.showMain(path: path) }
         default: break
         }
+    }
+}
+
+/// hop's own theme (the page's light / dark / system), so the windows'
+/// title bars match the page and not only the Mac's appearance. Kept for the
+/// next launch, so a window opens in it before its page has loaded.
+enum HopTheme {
+    private static let key = "HopThemeMode"
+    static var appearance: NSAppearance? {
+        switch UserDefaults.standard.string(forKey: key) {
+        case "dark": return NSAppearance(named: .darkAqua)
+        case "light": return NSAppearance(named: .aqua)
+        default: return nil
+        }
+    }
+    static func set(_ mode: String?) {
+        let mode = ["dark", "light"].contains(mode ?? "") ? mode! : "system"
+        UserDefaults.standard.set(mode, forKey: key)
+        for w in NSApp.windows where w.contentView is WKWebView { w.appearance = appearance }
     }
 }
 

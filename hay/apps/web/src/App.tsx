@@ -891,6 +891,8 @@ const App = () => {
   }, [notifyBells]);
   useEffect(() => {
     localStorage.setItem("hay_theme", themeMode);
+    // The Mac app's title bar follows hop's theme, not only the Mac's.
+    try { (window as { hopNative?: { post?: (m: unknown) => void } }).hopNative?.post?.({ type: "theme", mode: themeMode }); } catch { /* not the app */ }
     const root = document.documentElement;
     if (themeMode === "system") {
       root.removeAttribute("data-theme");

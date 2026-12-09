@@ -142,8 +142,8 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                               return (
                                 <div key={c} className={"use-td use-cell" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "") + (scoped && agent === "claude" ? " scoped" : "")}
                                      title={`${m.label}: ${meterNote(m, now)}${m.models?.length ? `\n${m.models.join(", ")}` : ""}`}>
-                                  <span className="use-cell-text"><b>{m.idle ? "–" : `${pct}%`}</b>{shortReset(m.resetsAt, now) && <i>{shortReset(m.resetsAt, now)}</i>}</span>
-                                  <span className="use-bar" role="meter" aria-label={`${m.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span style={{ width: `${pct}%` }} /></span>
+                                  <span className="use-cell-text"><b>{m.idle ? "–" : `${100 - pct}%`}</b>{shortReset(m.resetsAt, now) && <i>{shortReset(m.resetsAt, now)}</i>}</span>
+                                  <span className="use-bar" role="meter" aria-label={`${m.label} left`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={100 - pct}><span style={{ width: `${100 - pct}%` }} /></span>
                                 </div>
                               );
                             })}

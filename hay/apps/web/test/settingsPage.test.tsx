@@ -234,8 +234,8 @@ describe("Settings › Signed in, when there are many", () => {
       for (const title of ["Claude Code", "Codex", "Antigravity"]) expect(s.getByText(title)).toBeTruthy();
       expect(s.getByText("fable@example.org · Max 20x")).toBeTruthy();
       expect(s.getByText("4 sessions")).toBeTruthy();
-      expect(s.getByRole("meter", { name: "Fable week used" }).getAttribute("aria-valuenow")).toBe("100");
-      expect(s.getByText(/^100% · resets/)).toBeTruthy();
+      expect(s.getByRole("meter", { name: "Fable week left" }).getAttribute("aria-valuenow")).toBe("0");
+      expect(s.getByText(/^0% left · resets/)).toBeTruthy();
       expect(s.getByText("not started")).toBeTruthy();
       expect(s.getByText("2 banked resets")).toBeTruthy();
       // The signed-out one has no meters, and a way in.

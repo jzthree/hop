@@ -256,13 +256,14 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                         {!out && a.usage && a.usage.meters.length > 0 && (
                           <div className="acct-meters">
                             {a.usage.meters.map((m) => {
-                              const pct = Math.min(100, Math.round(m.percent));
+                              const gone = m.resetsAt !== null && m.resetsAt <= now;
+                              const pct = gone ? 0 : Math.min(100, Math.round(m.percent));
                               return (
                                 <div key={m.id} className={"acct-meter" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "")}
                                      title={m.models?.length ? m.models.join(", ") : undefined}>
                                   <span className="acct-meter-label">{m.label}</span>
-                                  <span className="acct-bar" role="meter" aria-label={`${m.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-                                    <span style={{ width: `${pct}%` }} />
+                                  <span className="acct-bar" role="meter" aria-label={`${m.label} left`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={100 - pct}>
+                                    <span style={{ width: `${100 - pct}%` }} />
                                   </span>
                                   <span className="acct-meter-note">{meterNote(m, now)}</span>
                                 </div>

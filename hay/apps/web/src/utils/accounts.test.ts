@@ -20,12 +20,12 @@ describe("the Accounts page's words", () => {
   });
 
   it("says how full a limit is and when it resets", () => {
-    expect(meterNote(meter({ percent: 41.6, resetsAt: at(18, 15, 10) }), NOW)).toMatch(/^42% · resets 3:10/);
-    expect(meterNote(meter({ percent: 100, resetsAt: at(20, 16) }), NOW)).toMatch(/^100% · resets \w{3} 4:00/);
-    expect(meterNote(meter({ percent: 76, resetsAt: at(30, 16) }), NOW)).toMatch(/^76% · resets Nov 30$/);
-    expect(meterNote(meter({ percent: 130 }), NOW)).toBe("100%");
+    expect(meterNote(meter({ percent: 41.6, resetsAt: at(18, 15, 10) }), NOW)).toMatch(/^58% left · resets 3:10/);
+    expect(meterNote(meter({ percent: 100, resetsAt: at(20, 16) }), NOW)).toMatch(/^0% left · resets \w{3} 4:00/);
+    expect(meterNote(meter({ percent: 76, resetsAt: at(30, 16) }), NOW)).toMatch(/^24% left · resets Nov 30$/);
+    expect(meterNote(meter({ percent: 130 }), NOW)).toBe("0% left");
     expect(meterNote(meter({ idle: true }), NOW)).toBe("not started");
-    expect(meterNote(meter({ percent: 100, resetsAt: NOW - 1000 }), NOW)).toBe("0% · reset");
+    expect(meterNote(meter({ percent: 100, resetsAt: NOW - 1000 }), NOW)).toBe("100% left · reset");
   });
 
   it("says what the rotation is waiting for", () => {

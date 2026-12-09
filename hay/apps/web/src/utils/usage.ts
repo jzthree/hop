@@ -88,7 +88,7 @@ export function accountMark(a: Account, now: number, staleMs = STALE_MS): Accoun
   const state: MarkState = out ? "out" : !a.usage || !meters.length ? "unread"
     : !a.usageAt || now - a.usageAt > staleMs ? "stale" : "ok";
   const plan = accountPlan(a);
-  const parts = out ? ["signed out"] : meters.filter((m) => live(m, now) || m.idle).map((m) => `${m.label} ${m.idle ? "not started" : `${Math.round(used(m, now))}%`}`);
+  const parts = out ? ["signed out"] : meters.filter((m) => live(m, now) || m.idle).map((m) => `${m.label} ${m.idle ? "not started" : `${100 - Math.round(used(m, now))}% left`}`);
   return {
     dir: a.dir, agent: a.agent, name, pies, state,
     full: !out && pies.some((p) => p.percent >= 100),
@@ -104,15 +104,45 @@ export function usageMarks(data: AccountsOverview | null, now: number, limit = I
   return out.slice(0, limit);
 }
 
-/** The pie wedge from 12 o'clock, clockwise, as an SVG path; "" for 0%, a full circle at 100%. */
-export function wedgePath(cx: number, cy: number, r: number, percent: number): string {
-  const p = Math.max(0, Math.min(100, percent));
-  if (p <= 0) return "";
-  if (p >= 100) return `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.001} ${cy - r} Z`;
-  const a = (p / 100) * 2 * Math.PI;
-  const x = cx + r * Math.sin(a), y = cy - r * Math.cos(a);
-  const f = (n: number) => Math.round(n * 1000) / 1000;
-  return `M ${cx} ${cy} L ${cx} ${cy - r} A ${r} ${r} 0 ${p > 50 ? 1 : 0} 1 ${f(x)} ${f(y)} Z`;
+/**
+ * How high water stands in a circle holding `fraction` of its area, as a
+ * share of the diameter (0 empty, 1 full). Not the fraction itself: a
+ * circle is narrow at the bottom and top, so half full is half way up but
+ * a tenth full is about a fifth of the way. (The same holds for a half
+ * circle cut top to bottom: each half holds half the water.)
+ */
+export function waterHeight(fraction: number): number {
+  const f = Math.max(0, Math.min(1, fraction));
+  if (f <= 0) return 0;
+  if (f >= 1) return 1;
+  // The segment below a chord at height t·r over the bottom, as a share of the disc.
+  const share = (t: number) => (Math.acos(1 - t) - (1 - t) * Math.sqrt(Math.max(0, 2 * t - t * t))) / Math.PI;
+  let lo = 0, hi = 2;
+  for (let i = 0; i < 48; i++) { const mid = (lo + hi) / 2; if (share(mid) < f) lo = mid; else hi = mid; }
+  return (lo + hi) / 4;
+}
+
+/**
+ * The water in a circle as an SVG path: `percent` of its area, from the
+ * bottom. `side` fills only the left or right half (two meters, one circle):
+ * each half then holds `percent` of its own area. "" for none.
+ */
+export function waterPath(cx: number, cy: number, r: number, percent: number, side: "both" | "left" | "right" = "both"): string {
+  const f = Math.max(0, Math.min(100, percent)) / 100;
+  if (f <= 0) return "";
+  const n = (v: number) => Math.round(v * 1000) / 1000;
+  const bottom = `${n(cx)} ${n(cy + r)}`;
+  if (f >= 1) {
+    if (side === "left") return `M ${n(cx)} ${n(cy - r)} A ${r} ${r} 0 0 0 ${bottom} Z`;
+    if (side === "right") return `M ${n(cx)} ${n(cy - r)} A ${r} ${r} 0 0 1 ${bottom} Z`;
+    return `M ${n(cx)} ${n(cy - r)} A ${r} ${r} 0 1 1 ${n(cx - 0.001)} ${n(cy - r)} Z`;
+  }
+  const h = waterHeight(f) * 2 * r;
+  const y = cy + r - h;
+  const w = Math.sqrt(Math.max(0, r * r - (y - cy) * (y - cy)));
+  if (side === "left") return `M ${n(cx)} ${n(y)} L ${n(cx - w)} ${n(y)} A ${r} ${r} 0 0 0 ${bottom} Z`;
+  if (side === "right") return `M ${n(cx)} ${n(y)} L ${n(cx + w)} ${n(y)} A ${r} ${r} 0 0 1 ${bottom} Z`;
+  return `M ${n(cx - w)} ${n(y)} A ${r} ${r} 0 ${h > r ? 1 : 0} 0 ${n(cx + w)} ${n(y)} Z`;
 }
 
 /** Rows × columns for n marks in a square mark: 1, 2 side by side, 2×2, 3×2, 3×3. */

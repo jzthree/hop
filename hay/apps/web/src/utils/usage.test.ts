@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Account } from "./accounts";
-import { accountGroups, accountMark, accountName, accountOf, costLine, costText, dollars, folderName, markGrid, tokenAccounts, tokens, usageMarks, wedgePath } from "./usage";
+import { accountGroups, accountMark, accountName, accountOf, costLine, costText, dollars, folderName, markGrid, tokenAccounts, tokens, usageMarks, waterHeight, waterPath } from "./usage";
 
 const NOW = Date.parse("2026-11-28T17:00:00Z");
 const H = 3600_000;
@@ -23,7 +23,7 @@ describe("account marks", () => {
     ]);
     expect(m.full).toBe(true);
     expect(m.state).toBe("ok");
-    expect(m.title).toBe("a@b.org · Team · 5-hour 27% · Week 25% · Fable week 100%");
+    expect(m.title).toBe("a@b.org · Team · 5-hour 73% left · Week 75% left · Fable week 0% left");
   });
 
   it("a window that has reset is empty; one not started counts nothing", () => {
@@ -144,11 +144,19 @@ describe("an account is a login, whatever folders are signed in to it", () => {
 });
 
 describe("drawing", () => {
-  it("wedges from 12 o'clock, clockwise", () => {
-    expect(wedgePath(10, 10, 5, 0)).toBe("");
-    expect(wedgePath(10, 10, 5, 25)).toBe("M 10 10 L 10 5 A 5 5 0 0 1 15 10 Z");
-    expect(wedgePath(10, 10, 5, 75)).toMatch(/A 5 5 0 1 1 5 10 Z$/);
-    expect(wedgePath(10, 10, 5, 100)).toMatch(/^M 10 5 A 5 5 0 1 1/);
+  it("water: its area is the share left, not its height", () => {
+    // The area under a chord at height h (share of the diameter), measured by strips.
+    const area = (h: number) => { let a = 0; const n = 20000; for (let i = 0; i < n; i++) { const y = -1 + ((i + 0.5) / n) * 2 * h; a += 2 * Math.sqrt(Math.max(0, 1 - y * y)) * (2 * h / n); } return a / Math.PI; };
+    for (const f of [0.05, 0.1, 0.25, 0.5, 0.75, 0.9]) expect(area(waterHeight(f))).toBeCloseTo(f, 3);
+    expect(waterHeight(0.5)).toBeCloseTo(0.5, 6);
+    expect(waterHeight(0.1)).toBeGreaterThan(0.15);
+    expect([waterHeight(0), waterHeight(1), waterHeight(-1), waterHeight(2)]).toEqual([0, 1, 0, 1]);
+    expect(waterPath(10, 10, 5, 0)).toBe("");
+    expect(waterPath(10, 10, 5, 50)).toBe("M 5 10 A 5 5 0 0 0 15 10 Z");
+    expect(waterPath(10, 10, 5, 50, "left")).toBe("M 10 10 L 5 10 A 5 5 0 0 0 10 15 Z");
+    expect(waterPath(10, 10, 5, 50, "right")).toBe("M 10 10 L 15 10 A 5 5 0 0 1 10 15 Z");
+    expect(waterPath(10, 10, 5, 90)).toMatch(/ A 5 5 0 1 0 /);
+    expect(waterPath(10, 10, 5, 100)).toMatch(/^M 10 5 A 5 5 0 1 1/);
   });
   it("grids", () => {
     expect([1, 2, 3, 4, 5, 6, 7, 9].map((n) => markGrid(n))).toEqual([

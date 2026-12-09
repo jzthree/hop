@@ -1,28 +1,33 @@
-import { markGrid, wedgePath, type AccountMark, type Pie } from "../utils/usage";
+import { markGrid, waterPath, type AccountMark, type Pie } from "../utils/usage";
 
-// One account's pies (pellet's mark, inside hop): a colored rim, the used
-// share as a wedge from 12 o'clock. Claude's two overlap — amber for its
-// account-wide limits, orchid for Fable's — the smaller drawn on top and a
-// little inset so equal shares still show both. A dashed rim: no usage
-// known; muted: the last reading, or signed out.
+// One account's mark (pellet's, inside hop): a circle that is full while
+// the account has all its usage left and empties as it is used, the water's
+// area the share left. Claude's two limits split it down the middle — amber
+// on the left for its account-wide limits, orchid on the right for Fable's —
+// each half holding its own share. A dashed rim: no usage known; muted: the
+// last reading, or signed out.
 
 const color = (agent: AccountMark["agent"], kind: Pie["kind"]) =>
   agent === "codex" ? "var(--use-codex)" : agent === "antigravity" ? "var(--use-agy)" : kind === "scoped" ? "var(--use-fable)" : "var(--use-claude)";
 
 export const AccountPies = ({ mark, cx, cy, r }: { mark: AccountMark; cx: number; cy: number; r: number }) => {
   const muted = mark.state !== "ok";
-  const pies = [...mark.pies].sort((a, b) => b.percent - a.percent);
+  const overall = mark.pies.find((p) => p.kind === "overall") || null;
+  const scoped = mark.pies.find((p) => p.kind === "scoped") || null;
   const rim = color(mark.agent, mark.pies[0]?.kind || "overall");
   const sw = Math.max(0.7, r / 6);
+  const inner = Math.max(0.5, r - sw / 2);
+  const left = (p: Pie) => 100 - Math.max(0, Math.min(100, p.percent));
+  const water: { kind: Pie["kind"]; d: string }[] = overall && scoped
+    ? [{ kind: "overall", d: waterPath(cx, cy, inner, left(overall), "left") }, { kind: "scoped", d: waterPath(cx, cy, inner, left(scoped), "right") }]
+    : mark.pies[0] ? [{ kind: mark.pies[0].kind, d: waterPath(cx, cy, inner, left(mark.pies[0])) }] : [];
   return (
     <g opacity={muted ? 0.45 : 1}>
-      <circle cx={cx} cy={cy} r={r} fill="var(--use-well)" stroke={rim} strokeWidth={sw}
+      <circle cx={cx} cy={cy} r={r} fill="var(--use-well)" />
+      {water.map((w) => (w.d ? <path key={w.kind} d={w.d} fill={color(mark.agent, w.kind)} /> : null))}
+      {overall && scoped && <line x1={cx} y1={cy - inner} x2={cx} y2={cy + inner} stroke="var(--use-well)" strokeWidth={Math.max(0.5, sw * 0.6)} />}
+      <circle cx={cx} cy={cy} r={r} fill="none" stroke={rim} strokeWidth={sw}
               strokeDasharray={mark.state === "unread" || mark.state === "out" ? `${r / 2.2} ${r / 3}` : undefined} />
-      {pies.map((p, i) => {
-        const inset = i === 0 ? 0 : Math.max(0.6, r * 0.16);
-        const d = wedgePath(cx, cy, r - inset, p.percent);
-        return d ? <path key={p.kind} d={d} fill={color(mark.agent, p.kind)} stroke={i ? "var(--use-well)" : "none"} strokeWidth={i ? sw * 0.6 : 0} /> : null;
-      })}
       {mark.state === "stale" && <line x1={cx - r * 0.7} y1={cy + r * 0.7} x2={cx + r * 0.7} y2={cy - r * 0.7} stroke="var(--ink-muted)" strokeWidth={sw} />}
     </g>
   );

@@ -51,7 +51,7 @@ let once = UsageMark.from(overview: shared, now: now)
 check(once.map(\.name) == ["me@x.org", "other@x.org", "unread", "out", "me@x.org", "me@x.org"], "a login once, named by the login: \(once.map(\.name))")
 check(once[0].pies[0].percent == 26 && once[0].state == .ok, "the latest of its folders' readings")
 check(once[4].pies[0].percent == 3 && once[5].agent == "claude", "another plan, and another agent, are their own")
-check(once[0].line == "Codex me@x.org: Week 26%", "the hover line names the login: \(once[0].line)")
+check(once[0].line == "Codex me@x.org: Week 74% left", "the hover line names the login: \(once[0].line)")
 
 let marks = UsageMark.from(overview: overview, now: now)
 check(marks.map(\.agent) == ["codex", "codex", "claude", "claude", "claude", "antigravity"], "provider order")
@@ -61,7 +61,9 @@ check(marks[2].pies.count == 2 && marks[2].pies[0] == (false, 27) && marks[2].pi
 check(marks[3].state == .stale, "an old reading is the last reading")
 check(marks[4].state == .out, "signed out")
 check(marks[5].pies[0].percent == 66.6, "antigravity: the fullest model group")
-check(marks[2].line == "Claude team: 5-hour 27% · Week 25% · Fable week 100%", "the hover line: \(marks[2].line)")
+check(marks[2].line == "Claude team: 5-hour 73% left · Week 75% left · Fable week 0% left", "the hover line: \(marks[2].line)")
+
+check(abs(UsageMark.waterHeight(0.5) - 0.5) < 1e-9 && UsageMark.waterHeight(0.1) > 0.15 && UsageMark.waterHeight(1) == 1, "water height by area")
 
 let img = UsageMark.image(marks)
 check(img.size == NSSize(width: 28, height: 22), "menu-bar size")

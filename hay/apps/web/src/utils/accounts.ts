@@ -76,8 +76,8 @@ export const resetTime = (at: number, now: number): string => {
 export const meterNote = (m: UsageMeter, now: number): string => {
   if (m.idle) return "not started";
   // A window that has already reset is empty until something is spent in it.
-  if (m.resetsAt !== null && m.resetsAt <= now) return "0% · reset";
-  const pct = `${Math.min(100, Math.round(m.percent))}%`;
+  if (m.resetsAt !== null && m.resetsAt <= now) return "100% left · reset";
+  const pct = `${100 - Math.min(100, Math.round(m.percent))}% left`;
   return m.resetsAt ? `${pct} · resets ${resetTime(m.resetsAt, now)}` : pct;
 };
 

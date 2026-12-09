@@ -2,8 +2,9 @@ import AppKit
 import WebKit
 
 // hop in the menu bar: every agent account's usage as pellet drew it — one
-// circle per account, its used share a wedge from 12 o'clock (Codex teal,
-// Claude amber with Fable's week in orchid, Antigravity blue) — so pellet
+// circle per account, full while its usage is all there and emptying as it
+// is used, the water's area the share left (Codex teal, Claude amber with
+// Fable's week in orchid on the right half, Antigravity blue) — so pellet
 // can retire. A click opens hop's usage panel (`?usage=only`, the same one
 // ⌘⇧U shows in the window) in a popover; a right-click has the rest.
 //
@@ -103,7 +104,7 @@ struct UsageMark {
                     : (at == nil || now.timeIntervalSince(at!) > staleAfter) ? .stale : .ok
                 let parts = signedOut ? ["signed out"] : meters.map { m -> String in
                     let label = m["label"] as? String ?? ""
-                    return (m["idle"] as? Bool) == true ? "\(label) not started" : "\(label) \(Int(used(m).rounded()))%"
+                    return (m["idle"] as? Bool) == true ? "\(label) not started" : "\(label) \(100 - Int(used(m).rounded()))% left"
                 }
                 let title = agent == "codex" ? "Codex" : agent == "claude" ? "Claude" : "Antigravity"
                 out.append(UsageMark(agent: agent, name: name, pies: pies, state: state,
@@ -117,6 +118,18 @@ struct UsageMark {
         agent == "codex" ? UsageColor.codex : agent == "antigravity" ? UsageColor.agy : scoped ? UsageColor.fable : UsageColor.claude
     }
 
+    /// How high water stands in a circle holding `fraction` of its area, as a
+    /// share of the diameter (web/src/utils/usage.ts's waterHeight).
+    static func waterHeight(_ fraction: Double) -> Double {
+        let f = min(1, max(0, fraction))
+        if f <= 0 { return 0 }
+        if f >= 1 { return 1 }
+        func share(_ t: Double) -> Double { (acos(1 - t) - (1 - t) * sqrt(max(0, 2 * t - t * t))) / Double.pi }
+        var lo = 0.0, hi = 2.0
+        for _ in 0..<48 { let mid = (lo + hi) / 2; if share(mid) < f { lo = mid } else { hi = mid } }
+        return (lo + hi) / 4
+    }
+
     /// Its pies in a circle at `center` (AppKit's coordinates: y up).
     func draw(center c: NSPoint, radius r: CGFloat) {
         NSGraphicsContext.saveGraphicsState()
@@ -126,21 +139,30 @@ struct UsageMark {
         let circle = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
         NSColor.labelColor.withAlphaComponent(0.12 * alpha).setFill()
         circle.fill()
-        // Larger share underneath; the smaller on top, a little inset, so equal shares still show both.
-        for (i, pie) in pies.sorted(by: { $0.percent > $1.percent }).enumerated() where pie.percent > 0 {
-            let rr = r - (i == 0 ? 0 : max(0.7, r * 0.18))
-            let path = NSBezierPath()
-            if pie.percent >= 100 {
-                path.appendOval(in: NSRect(x: c.x - rr, y: c.y - rr, width: 2 * rr, height: 2 * rr))
-            } else {
-                path.move(to: c)
-                path.line(to: NSPoint(x: c.x, y: c.y + rr))
-                // From 12 o'clock, clockwise (angles in degrees, counter-clockwise from 3 o'clock).
-                path.appendArc(withCenter: c, radius: rr, startAngle: 90, endAngle: 90 - CGFloat(pie.percent) * 3.6, clockwise: true)
-                path.close()
-            }
+        // Water, its area the share left: one circle, or for Claude's two
+        // limits the left half (account-wide) and the right half (Fable's).
+        let inner = max(0.5, r - rimWidth / 2)
+        let overall = pies.first(where: { !$0.scoped }), scoped = pies.first(where: { $0.scoped })
+        let halves: [(pie: (scoped: Bool, percent: Double), side: CGFloat?)] = overall != nil && scoped != nil
+            ? [(overall!, -1), (scoped!, 1)] : pies.prefix(1).map { ($0, nil) }
+        for (pie, side) in halves {
+            let left = 1 - min(100, max(0, pie.percent)) / 100
+            guard left > 0 else { continue }
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(ovalIn: NSRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: 2 * inner)).addClip()
+            if let side { NSBezierPath(rect: NSRect(x: side < 0 ? c.x - inner : c.x, y: c.y - inner, width: inner, height: 2 * inner)).addClip() }
+            let h = UsageMark.waterHeight(left) * 2 * inner
             color(scoped: pie.scoped).withAlphaComponent(alpha).setFill()
-            path.fill()
+            NSBezierPath(rect: NSRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: h)).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if halves.count == 2 {
+            let split = NSBezierPath()
+            split.move(to: NSPoint(x: c.x, y: c.y - inner))
+            split.line(to: NSPoint(x: c.x, y: c.y + inner))
+            split.lineWidth = max(0.5, rimWidth * 0.6)
+            NSColor.labelColor.withAlphaComponent(0.12 * alpha).setStroke()
+            split.stroke()
         }
         let rim = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
         rim.lineWidth = rimWidth

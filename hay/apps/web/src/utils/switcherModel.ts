@@ -39,6 +39,9 @@ export type ViewsSummary = {
   latestPath?: string;
 };
 
+/** A short line another program put on the session (hop badge): a job monitor's count, CI. */
+export type SessionBadge = { key: string; text: string; tone: "ok" | "warn" | "bad" | null; link: string | null };
+
 export type SwitcherSession = {
   name: string;
   displayName: string;
@@ -86,6 +89,8 @@ export type SwitcherSession = {
   // Short human-readable line describing the session's work, written by
   // `hop ai tagline`. Absent unless the user has run it.
   tagline?: string;
+  // Lines other programs put on it (hop badge), e.g. a job monitor's count.
+  badges?: SessionBadge[];
   // Parked: hidden from the wall (still running unless also archived).
   parked?: boolean;
   // Archived: process stopped, but reopening resumes the conversation.

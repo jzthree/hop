@@ -1,3 +1,5 @@
+import type { SessionBadge } from "../utils/switcherModel";
+import { badgesTitle } from "./SessionBadges";
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ContextMenu, menuIsOpen, type MenuItem, type MenuRequest } from "./ContextMenu";
@@ -24,6 +26,7 @@ export type RailSession = {
   archived?: boolean;
   active?: boolean;
   tagline?: string;
+  badges?: SessionBadge[];
   lastActivityAt?: number;
   attentionReason?: string;
   agentPhase?: "working" | "done" | null;
@@ -388,7 +391,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
                   openSessionMenu(s, r.left + 24, r.bottom);
                 }
               } : undefined}
-              title={s.tagline || s.displayName || s.name}>
+              title={[s.tagline || s.displayName || s.name, badgesTitle(s.badges)].filter(Boolean).join("\n")}>
         <span className={`rail-dot ${dotClass(s)}`} aria-hidden="true" />
         <span className={"rail-name" + (wantsYou(s) || s.unread ? " strong" : "")}>{s.displayName || s.name}</span>
         {(s.parked || s.archived) && <span className="rail-mark" aria-label="parked" title="Parked">☾</span>}

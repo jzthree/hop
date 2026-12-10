@@ -74,7 +74,7 @@ import { pulseItemsFor, usePulse, type PulseAction } from "./utils/pulseFeed";
 import { QueueCard, normalizeQueued, type QueuedMessage } from "./components/QueueCard";
 import { sendToSession } from "./utils/quickReply";
 import { agyCursorAt, agyWalkTo, boxIndexAt, clickTargetAfter, hasWideChars, inputBoxRows, mouseClick, selectedCharCount, selectionInBox, type Selection } from "./utils/inputBox";
-import type { ViewsSummary } from "./utils/switcherModel";
+import type { ViewsSummary, SessionBadge } from "./utils/switcherModel";
 import { isAppCtrlEnter, isFullscreenChord, isQueueChord } from "./utils/fullscreenChord";
 import { queueTypedInput, tabQueues, terminalSaysWorking } from "./utils/queueInput";
 import { isLocalLinkUrl, localLinkFailed, localWsBase, startLocalLink } from "./utils/localLink";
@@ -430,6 +430,7 @@ type SessionInfo = {
   bellUnseen?: boolean;
   // Server-provided display metadata (see SwitcherSession).
   tagline?: string;
+  badges?: SessionBadge[];
   parked?: boolean;
   archived?: boolean;
   views?: ViewsSummary;
@@ -4013,6 +4014,13 @@ const App = () => {
           // the tagline/parked features looked dead while their component
           // tests (which inject sessions directly) stayed green.
           tagline: typeof s.tagline === "string" ? s.tagline : undefined,
+          // Lines other programs put on it (hop badge).
+          badges: Array.isArray(s.badges) && s.badges.length
+            ? s.badges.filter((b: any) => b && typeof b.text === "string").map((b: any) => ({
+                key: String(b.key || ""), text: b.text,
+                tone: b.tone === "ok" || b.tone === "warn" || b.tone === "bad" ? b.tone : null,
+                link: typeof b.link === "string" && /^https?:\/\//i.test(b.link) ? b.link : null }))
+            : undefined,
           parked: s.parked === true,
           archived: s.archived === true,
           hasLocalCli: s.hasLocalCli === true,

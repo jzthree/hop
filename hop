@@ -53,6 +53,7 @@ const checkbacks = require('./lib/checkbacks');
 const claudeFirstRunLib = require('./lib/claude-firstrun');
 const standingAnswers = require('./lib/standing-answers');
 const pinnedAppsLib = require('./lib/pinned-apps');
+const sessionBadgesLib = require('./lib/session-badges');
 const agyHook = require('./scripts/antigravity-hook.js');
 const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
@@ -7702,6 +7703,74 @@ function continueMessageFor(internalName, message) {
     if (forkedFrom && forkedFrom === readTurnInfo(internalName)?.sessionId) return message;
     return codexGoalStatusFor(internalName) === 'usage_limited' ? '/goal resume' : message;
 }
+// ---- Badges other programs put on a session (`hop badge`) --------------------
+// A short line on a session from a program outside hop: a job monitor's
+// "6 running · 2 queued", CI's "build red". Kept in session-badges.json; the
+// rules (keys, expiry, replacing a key on every session at once) are in
+// lib/session-badges.js. Read on every GET /api/sessions, so it is cached by
+// the file's mtime; the daemon is its only writer.
+const BADGES_FILE = path.join(HOME_DIR, 'session-badges.json');
+let badgesCache = { mtimeMs: -1, store: sessionBadgesLib.empty() };
+function loadBadges() {
+    let st;
+    try { st = fs.statSync(BADGES_FILE); } catch (e) { badgesCache = { mtimeMs: -1, store: sessionBadgesLib.empty() }; return badgesCache.store; }
+    if (st.mtimeMs !== badgesCache.mtimeMs) {
+        let raw = null;
+        try { raw = JSON.parse(fs.readFileSync(BADGES_FILE, 'utf8')); } catch (e) { /* a damaged file reads as empty */ }
+        badgesCache = { mtimeMs: st.mtimeMs, store: sessionBadgesLib.normalize(raw) };
+    }
+    return badgesCache.store;
+}
+function saveBadges(store) {
+    sessionBadgesLib.prune(store);
+    writePrivateFile(BADGES_FILE, JSON.stringify(store));
+    badgesCache = { mtimeMs: -1, store };
+}
+/** A live session by either of its names, or null. */
+function badgeSession(name) {
+    const session = resolveSessionInternalName(String(name || ''), String(name || ''));
+    return session && (getEffectiveSessionConfig(session) || hopSessionExists(session)) ? session : null;
+}
+/**
+ * POST /api/sessions/badge. { session, key, text | {text,tone,link,ttl}, clear }
+ * sets or clears one; { key, all: { session: text | {...} }, ttl } puts that
+ * key on exactly those sessions. `by`: the session that asked, if any.
+ */
+function applyBadgeRequest(input, by) {
+    const store = loadBadges();
+    const opts = { by: by || null, ttlDefault: input.ttl != null ? (sessionBadgesLib.parseTtl(input.ttl) ?? undefined) : undefined };
+    if (input.all !== undefined) {
+        if (!input.all || typeof input.all !== 'object' || Array.isArray(input.all)) return { error: 'all is { "session": "text" | { text, tone, link } }.' };
+        const map = {}, unknown = [];
+        for (const [name, v] of Object.entries(input.all)) {
+            const session = badgeSession(name);
+            if (session) map[session] = v; else unknown.push(name);
+        }
+        const r = sessionBadgesLib.replaceKey(store, input.key, map, opts);
+        if (r.error) return r;
+        try { saveBadges(store); } catch (e) { return { error: `Could not save it: ${e.message}` }; }
+        const errors = Object.fromEntries(Object.entries(r.errors).map(([s, e]) => [getSessionDisplayName(s) || s, e]));
+        return { ok: true, key: r.key, set: r.set, cleared: r.cleared, unknown, errors };
+    }
+    const session = badgeSession(input.session);
+    if (!session) return { error: `No session named "${String(input.session || '').slice(0, 80)}".` };
+    const shown = getSessionDisplayName(session) || session;
+    if (input.clear) {
+        const n = sessionBadgesLib.clear(store, session, input.key == null || input.key === '' ? null : input.key);
+        try { saveBadges(store); } catch (e) { return { error: `Could not save it: ${e.message}` }; }
+        return { ok: true, session: shown, cleared: n };
+    }
+    const value = input.text !== undefined && typeof input.text === 'object' ? input.text
+        : { text: input.text, tone: input.tone, link: input.link, ttl: input.ttl };
+    const r = sessionBadgesLib.set(store, session, input.key, value, opts);
+    if (r.error) return r;
+    try { saveBadges(store); } catch (e) { return { error: `Could not save it: ${e.message}` }; }
+    return { ok: true, session: shown, key: r.key, badge: r.badge };
+}
+function badgesFor(internalName) {
+    return sessionBadgesLib.forSession(loadBadges(), internalName) || undefined;
+}
+
 // ---- Goals hop leaves stopped (`hop goal hold`) ------------------------------
 // Jian, 2026-11-29, of two Codex goal runs: "lets stop both goals then - i
 // feel codex in goals mode generally perform poolry". Both had just stopped
@@ -17737,6 +17806,8 @@ happens until someone clicks it.
                 // working / done + whether the human has opened it since the
                 // turn ended (server-side seen witness, so every device agrees).
                 ...(phaseBySession.get(s.internalName) || { agentPhase: null, turnSeen: true, turnAt: null }),
+                // Lines other programs put on it (hop badge): a job monitor's count, CI.
+                badges: badgesFor(s.internalName),
                 // Scheduled check-backs waiting on this session (hop checkback).
                 checkbacks: pendingCheckbacksFor(s.internalName) || undefined,
                 // Messages waiting for its turn to end (the strip above the terminal).
@@ -19823,6 +19894,19 @@ happens until someone clicks it.
                 const r = input && typeof input === 'object'
                     ? setGoalHold(input.session, input.hold !== false, { note: typeof input.note === 'string' ? input.note : '', by: fromSession ? (getSessionDisplayName(fromSession) || fromSession) : (resolveActor(req) === 'agent' ? 'an agent' : 'you') })
                     : { error: 'Invalid request body' };
+                res.writeHead(r.error ? 400 : 200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(r));
+            });
+            return;
+        }
+        if (parsedUrl.pathname === '/api/sessions/badge' && req.method === 'POST') {
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; if (body.length > 256 * 1024) req.destroy(); });
+            req.on('end', () => {
+                let input;
+                try { input = JSON.parse(body || '{}'); } catch (e) { input = null; }
+                const by = input && input.fromSession ? badgeSession(input.fromSession) : null;
+                const r = input && typeof input === 'object' ? applyBadgeRequest(input, by) : { error: 'Invalid request body' };
                 res.writeHead(r.error ? 400 : 200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(r));
             });
@@ -23308,6 +23392,7 @@ const HELP_SECTIONS = [
         `hop port <port> [name]    Expose a local web server (live proxy, WebSocket-safe); --standalone to detach`,
         `hop pin <name|port> [label]  Give a server shown with hop port its own place in the sidebar`,
         `hop unpin <name|port>     Take it off the sidebar (it stays in its session's Views)`,
+        `hop badge <session> "text"  Put a short line on a session from a program (a job count); hop badge --help`,
         `hop goal hold <session>   Leave that session's Codex goal stopped: hop no longer resumes it after a usage limit`,
         `hop goal release <session>  Lift the hold; hop goal lists the holds`,
     ] },
@@ -25401,6 +25486,75 @@ async function main() {
 
     // `hop pin <name|port> [label]` / `hop unpin <name|port>`: a server shown
     // with hop port gets a place of its own in the sidebar (lib/pinned-apps.js).
+    // `hop badge`: a short line on a session from a program outside hop
+    // (lib/session-badges.js). One session, or one key on every session at once.
+    if (process.argv[2] === 'badge') {
+        const args = process.argv.slice(3);
+        const flags = {}, positional = [];
+        const valued = new Set(['--key', '--tone', '--link', '--ttl', '--replace']);
+        for (let i = 0; i < args.length; i++) {
+            const a = args[i];
+            if (valued.has(a)) { flags[a.slice(2)] = args[++i]; continue; }
+            const eq = a.match(/^--(key|tone|link|ttl|replace)=(.*)$/);
+            if (eq) { flags[eq[1]] = eq[2]; continue; }
+            if (a === '--clear' || a === '--list' || a === '--json') { flags[a.slice(2)] = true; continue; }
+            if (a === '-h' || a === '--help') { flags.help = true; continue; }
+            positional.push(a);
+        }
+        const usage = [
+            'Usage: hop badge <session> "<text>" [--key K] [--tone ok|warn|bad] [--link URL] [--ttl 30m]',
+            '       hop badge <session> --clear [--key K]',
+            '       hop badge --key K --replace FILE|-   JSON {"session": "text" | {"text","tone","link"}}: these sessions,',
+            '                                            and no other, carry key K',
+            '       hop badge --list [--json]',
+            'A badge is a short line a program puts on a session (a job count, a build). It expires after --ttl',
+            '(default 30m), so a program that stops saying it leaves nothing stale. --key defaults to "status".'
+        ].join('\n');
+        if (flags.help) { console.log(usage); process.exit(0); }
+        const state = isServerRunning();
+        if (!state) { printNotRunningError(); process.exit(1); }
+        const fromSession = process.env.HOP_SESSION || undefined;
+        if (flags.list) {
+            let res;
+            try { res = await callLocalApi(state, '/api/sessions', 'GET'); } catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
+            const rows = (res?.data?.sessions || []).filter((x) => Array.isArray(x.badges) && x.badges.length)
+                .map((x) => ({ session: x.displayName || x.name, internalName: x.internalName, badges: x.badges }));
+            if (flags.json) { console.log(JSON.stringify(rows, null, 2)); process.exit(0); }
+            if (!rows.length) { console.log('No session has a badge.'); process.exit(0); }
+            for (const r of rows) for (const b of r.badges) console.log(`${r.session}  [${b.key}${b.tone ? ' ' + b.tone : ''}]  ${b.text}`);
+            process.exit(0);
+        }
+        let body;
+        if (flags.replace !== undefined) {
+            if (!flags.key) { log('--replace needs --key (the line it replaces on every session).', YELLOW); process.exit(1); }
+            let text;
+            try { text = flags.replace === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(flags.replace, 'utf8'); }
+            catch (e) { log(`Could not read ${flags.replace}: ${e.message}`, RED); process.exit(1); }
+            let all;
+            try { all = JSON.parse(text || '{}'); } catch (e) { log(`Not JSON: ${e.message}`, RED); process.exit(1); }
+            body = { key: flags.key, all, ttl: flags.ttl, fromSession };
+        } else {
+            if (!positional[0] || (!flags.clear && positional.length < 2)) { log(usage, YELLOW); process.exit(1); }
+            body = flags.clear
+                ? { session: positional[0], key: flags.key, clear: true, fromSession }
+                : { session: positional[0], key: flags.key, text: positional.slice(1).join(' '), tone: flags.tone, link: flags.link, ttl: flags.ttl, fromSession };
+        }
+        let res;
+        try { res = await callLocalApi(state, '/api/sessions/badge', 'POST', body); } catch (e) { log(`Failed: ${e.message}`, RED); process.exit(1); }
+        if (!res || res.status !== 200 || !res.data?.ok) { log(res?.data?.error || 'Failed.', RED); process.exit(1); }
+        const d = res.data;
+        if (body.all) {
+            console.log(`"${d.key}" is on ${d.set} session${d.set === 1 ? '' : 's'}; taken off ${d.cleared}.`);
+            if (d.unknown?.length) log(`No such session: ${d.unknown.join(', ')}`, YELLOW);
+            for (const [n, e] of Object.entries(d.errors || {})) log(`${n}: ${e}`, YELLOW);
+        } else if (body.clear) {
+            console.log(d.cleared ? `Took ${d.cleared} badge${d.cleared === 1 ? '' : 's'} off ${d.session}.` : `${d.session} had no such badge.`);
+        } else {
+            console.log(`${d.session} shows "${d.badge.text}" (${d.key}) until ${new Date(d.badge.expiresAt).toLocaleTimeString()}.`);
+        }
+        process.exit(0);
+    }
+
     if (process.argv[2] === 'pin' || process.argv[2] === 'unpin') {
         const unpin = process.argv[2] === 'unpin';
         const positional = process.argv.slice(3).filter((a) => !a.startsWith('-'));

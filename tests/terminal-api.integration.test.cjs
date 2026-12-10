@@ -666,6 +666,45 @@ test('websocket attach to an unknown session refuses instead of creating one', a
 // taken forever — while nothing displayed it. Renaming anything to B failed
 // with 409 "Session name already in use", with no way to free the name short
 // of restarting the daemon.
+// hop badge: a program's short line on a session, in every client's list.
+test('a badge set on a session shows in the session list; replacing a key takes it off the others', async () => {
+  const a = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions',
+    { name: 'BadgeA', type: 'terminal', cwd: tempDir, startRuntime: true });
+  const b = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions',
+    { name: 'BadgeB', type: 'terminal', cwd: tempDir, startRuntime: true });
+  const aId = a.data.internalName, bId = b.data.internalName;
+  const badgesOf = async (id) => {
+    const list = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+    return list.data.sessions.find((x) => x.internalName === id)?.badges;
+  };
+  const one = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/badge',
+    { session: 'BadgeA', key: 'gpu', text: '6 running · 2 queued', tone: 'ok', ttl: '15m' });
+  assert.equal(one.status, 200, JSON.stringify(one.data));
+  assert.deepEqual((await badgesOf(aId)).map((x) => [x.key, x.text, x.tone]), [['gpu', '6 running · 2 queued', 'ok']]);
+
+  const bad = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/badge',
+    { session: 'BadgeA', key: 'gpu', text: 'x', link: 'javascript:alert(1)' });
+  assert.equal(bad.status, 400);
+  const none = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/badge',
+    { session: 'NoSuchSession', key: 'gpu', text: 'x' });
+  assert.equal(none.status, 400);
+
+  // One call per cycle: B gets the line, A (not listed) loses it.
+  const all = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/badge',
+    { key: 'gpu', all: { BadgeB: { text: '1 failed', tone: 'bad' }, Nobody: 'x' } });
+  assert.equal(all.status, 200, JSON.stringify(all.data));
+  assert.equal(all.data.set, 1);
+  assert.equal(all.data.cleared, 1);
+  assert.deepEqual(all.data.unknown, ['Nobody']);
+  assert.equal(await badgesOf(aId), undefined);
+  assert.equal((await badgesOf(bId))[0].text, '1 failed');
+
+  const cleared = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/badge',
+    { session: bId, clear: true });
+  assert.equal(cleared.data.cleared, 1);
+  assert.equal(await badgesOf(bId), undefined);
+});
+
 test('a display name freed by a later rename can be reused', async () => {
   const one = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions',
     { name: 'AliasOne', type: 'terminal', cwd: tempDir, startRuntime: true });

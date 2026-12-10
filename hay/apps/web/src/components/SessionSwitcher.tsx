@@ -41,6 +41,7 @@ import {
   type SwitcherSortMode,
   insertAfter, describeAccount, type AgentHome, type AgentHomes, shortModelName,
   meaningfulTailIndices, shortRelativeTime, phoneAttentionLabel, fleetSummaryCompact } from "../utils/switcherModel";
+import { SessionBadges } from "./SessionBadges";
 import { scanKeyboardProtocol } from "../utils/keyboardProtocol";
 import { IS_MAC, isAppCtrlEnter, isFullscreenChord, isQueueChord } from "../utils/fullscreenChord";
 import { queueTypedInput, tabQueues, terminalSaysWorking } from "../utils/queueInput";
@@ -3336,6 +3337,7 @@ export const SessionSwitcher = ({
             way the name can't. Hidden at dense zooms where the card has no
             room for a second text line. */}
         {s.tagline && <div className="switcher-card-tagline" title={s.tagline}>{s.tagline}</div>}
+        <SessionBadges badges={s.badges} className="switcher-card-badges" />
         {interactiveTiles && tileWsBase && s.active && s.type !== "port" && (tileIsTerminal(key) || focusedKey === key || current) ? (
           <div className="switcher-preview switcher-preview-live">
             <LiveTile
@@ -3512,6 +3514,7 @@ export const SessionSwitcher = ({
           {wants && <div className="phone-row-why">{phoneAttentionLabel(s)}</div>}
           {s.tagline ? <div className="phone-row-tagline">{s.tagline}</div>
             : dirPath(s) ? <div className="phone-row-tagline dir">{`\u200E${dirPath(s)}\u200E`}</div> : null}
+          <SessionBadges badges={s.badges} className="phone-row-badges" />
           {lines.length > 0 && (
             <pre className="phone-row-preview" aria-hidden="true">
               {lines.map((i) => {

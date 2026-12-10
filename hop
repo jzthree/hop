@@ -10466,6 +10466,24 @@ async function putDraftBack(entry, session, agent, aside, { sent = false } = {})
     return ok;
 }
 const deliveriesInFlight = new Set();
+// One message typed into a session at a time. deliveriesInFlight keeps one
+// message from being typed twice; it did not keep two messages apart: a
+// queued one released by the end of a turn (the sweep) and one sent at that
+// moment (attemptQueuedNow) were typed into the CEO's box together, one inside
+// the other (2026-12-10 21:12:51, 82 ms apart). The second waits for a later
+// pass; by then the first has started a turn, so it goes in when that ends.
+// A lock older than DELIVERY_LOCK_STALE_MS (a delivery that hung) is ignored.
+const deliveringInto = new Map(); // session → { id, at }
+const DELIVERY_LOCK_STALE_MS = 5 * 60_000;
+function takeDeliveryLock(session, id, now = Date.now()) {
+    const held = deliveringInto.get(session);
+    if (held && held.id !== id && now - held.at < DELIVERY_LOCK_STALE_MS) return false;
+    deliveringInto.set(session, { id, at: now });
+    return true;
+}
+function releaseDeliveryLock(session, id) {
+    if (deliveringInto.get(session)?.id === id) deliveringInto.delete(session);
+}
 // agy reads keys that reach it together as one paste, in which an Enter is a
 // line break: two Enters in one write left a line break in an empty box and
 // sent nothing (measured, agy 1.5.20). And it takes a long message in
@@ -10519,6 +10537,7 @@ function senderFields(fromSession, actor) {
  */
 async function deliverIntoAgent(cb, entry, phase, opts = {}) {
     if (deliveriesInFlight.has(cb.id)) return { ok: false, quiet: true };
+    if (!takeDeliveryLock(cb.session, cb.id)) return { ok: false, quiet: true };
     // Typed while a turn runs: a forced check-back, or one into a Codex goal
     // run (opts.intoGoalRun: the sweep's call, see checkbacks.goalRunDue).
     const intoBusy = cb.force === true || opts.intoGoalRun === true;
@@ -10689,6 +10708,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         }
     } finally {
         deliveriesInFlight.delete(cb.id);
+        releaseDeliveryLock(cb.session, cb.id);
     }
 }
 // What a delivery attempt does to the record. False when nothing changed.

@@ -488,6 +488,51 @@
     });
   }
 
+  // An interactive figure: ![what it shows](figs/name.html) or ![what it shows](figs/name.html "height=900").
+  // It runs in a sandboxed frame (the server gives it no origin: it cannot reach the wiki's sign-in or /api/).
+  // The frame starts at a phone-friendly height; a figure may ask for its own with
+  // parent.postMessage({ wikiFigHeight: <px> }, '*'). The reader's theme is sent to it on load and on change as
+  // { wikiTheme: 'dark' | 'light' }. ⤢ fills the window with it (Esc returns); ↗ opens it on its own.
+  function embedFigure(im, url) {
+    var alt = im.getAttribute('alt') || 'Interactive figure';
+    var hm = /height\s*=\s*(\d+)/.exec(im.getAttribute('title') || '');
+    var fig = document.createElement('figure'); fig.className = 'wembed';
+    var bar = document.createElement('div'); bar.className = 'wembed-bar ui';
+    var cap = document.createElement('span'); cap.className = 'wembed-cap'; cap.textContent = alt;
+    var full = document.createElement('button'); full.type = 'button'; full.className = 'wembed-btn'; full.textContent = '⤢'; full.title = 'Fill the window (Esc to return)'; full.setAttribute('aria-label', full.title);
+    var open = document.createElement('a'); open.className = 'wembed-btn'; open.href = url; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.textContent = '↗'; open.title = 'Open on its own'; open.setAttribute('aria-label', open.title);
+    bar.appendChild(cap); bar.appendChild(full); bar.appendChild(open);
+    var fr = document.createElement('iframe');
+    fr.setAttribute('sandbox', 'allow-scripts allow-downloads');
+    fr.setAttribute('loading', 'lazy'); fr.setAttribute('title', alt); fr.setAttribute('referrerpolicy', 'no-referrer');
+    fr.src = url;
+    if (hm) fr.style.height = Math.max(200, Math.min(4000, +hm[1])) + 'px';
+    fr.addEventListener('load', function () { sendTheme(fr); });
+    full.addEventListener('click', function () { fig.classList.toggle('full'); document.body.classList.toggle('wembed-open', fig.classList.contains('full')); });
+    fig.appendChild(bar); fig.appendChild(fr);
+    var p = im.parentNode;
+    if (p && p.tagName === 'P' && p.textContent.trim() === '' && p.children.length === 1) p.replaceWith(fig); else im.replaceWith(fig);
+  }
+  function themeNow() {
+    var t = document.documentElement.getAttribute('data-theme');
+    return t === 'dark' || t === 'light' ? t : (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  }
+  function sendTheme(fr) { try { fr.contentWindow.postMessage({ wikiTheme: themeNow() }, '*'); } catch (e) { /* gone */ } }
+  function allEmbeds() { return Array.prototype.slice.call(document.querySelectorAll('figure.wembed iframe')); }
+  new MutationObserver(function () { allEmbeds().forEach(sendTheme); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  if (window.matchMedia) { try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { allEmbeds().forEach(sendTheme); }); } catch (e) { /* old engine */ } }
+  window.addEventListener('message', function (ev) {
+    var d = ev.data; if (!d || typeof d !== 'object' || typeof d.wikiFigHeight !== 'number') return;
+    allEmbeds().forEach(function (fr) {
+      if (fr.contentWindow === ev.source && !fr.closest('figure.full')) fr.style.height = Math.max(200, Math.min(6000, Math.round(d.wikiFigHeight))) + 'px';
+    });
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    var f = document.querySelector('figure.wembed.full'); if (!f) return;
+    f.classList.remove('full'); document.body.classList.remove('wembed-open'); ev.stopPropagation();
+  }, true);
+
   function md(text, base) {
     if (!window.marked || !window.DOMPurify) return '<pre>' + esc(text) + '</pre>';
     var html = window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: false }), { FORBID_TAGS: ['style', 'form', 'input', 'iframe', 'script', 'object', 'embed'], FORBID_ATTR: ['style', 'onerror', 'onclick'] });
@@ -501,6 +546,7 @@
     box.querySelectorAll('img').forEach(function (im) {
       var src = im.getAttribute('src') || '';
       if (/^(https?:|data:|\/\/)/.test(src)) { im.replaceWith(document.createTextNode('[external image not shown]')); return; }
+      if (/\.html?$/i.test(src.split('#')[0])) { embedFigure(im, 'files/' + norm(src)); return; }
       im.setAttribute('src', 'files/' + norm(src)); im.setAttribute('loading', 'lazy');
       if (!im.closest('a')) { var a = document.createElement('a'); a.href = '#/v/' + encodeURIComponent('files/' + norm(src)); a.className = 'figlink'; a.title = 'Open at full size'; im.replaceWith(a); a.appendChild(im); }
     });

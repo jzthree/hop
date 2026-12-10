@@ -455,10 +455,19 @@ def check_page(path):
             f = find_img(path, src)
             if not f.startswith(PAGES) or not os.path.isfile(f):
                 err.append(f"image {src}: file not found next to the page or in <line>/figs/")
+            elif re.search(r"\.html?$", f, re.I):
+                # An interactive figure: one self-contained HTML file in figs/, shown in a sandboxed frame.
+                if os.path.basename(os.path.dirname(f)) != "figs":
+                    err.append(f"interactive figure {src}: put the HTML file in figs/")
+                elif os.path.getsize(f) > 15_000_000:
+                    err.append(f"interactive figure {src}: over 15 MB; thin its data or round its numbers")
+                elif re.search(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(|new\s+(XMLHttpRequest|WebSocket|EventSource)\b",
+                               open(f, encoding="utf-8", errors="replace").read()):
+                    warn.append(f"interactive figure {src}: it loads data over the network, which its frame blocks; put the data inside the file")
             elif os.path.getsize(f) > 1_500_000:
                 err.append(f"image {src}: over 1.5 MB; export a smaller PNG or SVG")
             elif not re.search(r"\.(png|jpe?g|gif|webp|svg)$", f, re.I):
-                err.append(f"image {src}: use PNG, JPG, WebP, or SVG")
+                err.append(f"image {src}: use PNG, JPG, WebP, or SVG (or a self-contained .html for an interactive figure)")
             if l in stripped_body:
                 nxt = next((x for x in lines[i + 1:] if x.strip()), "")
                 if not re.match(r"\*\*Figure\b", nxt.strip()):

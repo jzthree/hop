@@ -236,6 +236,15 @@ body.viewing .vmd>p,body.viewing .vmd>ul,body.viewing .vmd>ol,body.viewing .vmd>
 .figbar button:hover{border-color:var(--muted)}
 .figbar .zv{min-width:3.4em;text-align:center;font-variant-numeric:tabular-nums;color:var(--ink2)}
 .figbar .hint{margin-left:6px}
+figure.wembed{margin:12px 0 6px;border:1px solid var(--rule);border-radius:6px;overflow:hidden;background:var(--panel)}
+.wembed-bar{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;border-bottom:1px solid var(--rule);font-size:13px}
+.wembed-cap{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8}
+.wembed-btn{flex:none;min-width:30px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--rule);border-radius:5px;background:transparent;color:inherit;font:inherit;cursor:pointer;text-decoration:none}
+figure.wembed iframe{display:block;width:100%;height:min(78vh,820px);min-height:320px;border:0;background:#fff}
+figure.wembed.full{position:fixed;inset:0;z-index:1000;margin:0;border-radius:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) env(safe-area-inset-bottom,0) env(safe-area-inset-left,0)}
+figure.wembed.full iframe{flex:1;height:auto!important;min-height:0}
+body.wembed-open{overflow:hidden}
+@media (max-width:640px){figure.wembed iframe{height:72vh}}
 .figstage{display:flex;overflow:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--rule);border-radius:6px;background:var(--panel);cursor:grab;min-height:240px}
 .figstage.pan{cursor:grabbing;user-select:none}
 .figstage img{display:block;flex:none;margin:auto;max-width:none;height:auto;border-radius:0;background:#fff;-webkit-user-drag:none;user-select:none}

@@ -25,8 +25,16 @@ IMG = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 CSP_APP = (
     "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; "
     "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-    "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
+# An interactive figure (figs/<name>.html, shown in a page by ![what it shows](figs/<name>.html)): its own scripts run,
+# in a sandbox with no origin of its own, so it cannot read the wiki's sign-in, its pages or its /api/, and it fetches
+# nothing from the network: everything it shows is inside the file (scripts from the usual CDNs excepted).
+FIG_HTML_MAX = 15_000_000
+CSP_FIG = ("sandbox allow-scripts allow-downloads; default-src 'none'; "
+           "script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; "
+           "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; "
+           "img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src data: blob:; base-uri 'none'; form-action 'none'")
 READLOG, ROUND_N = "readlog", 5
 
 STOP = set(
@@ -833,6 +841,9 @@ class WikiHandler(BaseHTTPRequestHandler):
                 ln0 = rel_f.split("/")[0]
                 p = safe(PAGES, os.path.join(ln0, "figs", os.path.basename(rel_f)))
             allowed_ext = IMG | {".csv", ".tsv", ".json", ".txt", ".md"}
+            if p and os.path.isfile(p) and os.path.splitext(p)[1].lower() in (".html", ".htm") \
+                    and os.path.basename(os.path.dirname(p)) == "figs" and os.path.getsize(p) <= FIG_HTML_MAX:
+                return self.send_json(200, open(p, "rb").read(), "text/html", {"Content-Security-Policy": CSP_FIG})
             if not p or not os.path.isfile(p) or os.path.splitext(p)[1].lower() not in allowed_ext:
                 return self.send_json(404, "not found", "text/plain")
             return self.send_json(

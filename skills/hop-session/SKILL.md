@@ -293,6 +293,24 @@ Don't answer in passing mid-turn and end on a progress note. Questions
 from other sessions and from hop's check-backs are not kept there; answer
 those as usual.
 
+## Never stop processes by pattern
+
+Every session on this machine shares one process table, and a pattern
+match reaches all of them. On macOS, `pkill`/`pgrep` stop reading options at
+the first word that is not one, so in `pkill -f "pattern" -U 501 -n` the
+`-U`, `501` and `-n` become more patterns: `-n` matches every Codex
+(`--no-daemon`) and many other agents. On 2026-12-10 one such line ended 20
+live sessions. Stop a process by the pid you started it with, or let its
+owner stop it:
+
+- a private hop you started for a test: `HOP_HOME=<that dir> hop stop --all`
+  (only that home's daemon, host and terminals); better, use the test
+  harness (`tests/*.integration.test.cjs`), which cleans up after itself;
+- a background job: `kill <pid>` with the pid you saved when you started it.
+
+Never `pkill`, `killall` or `kill $(pgrep …)`; if you must look, run `pgrep`
+first and read what it lists, with every option before the pattern.
+
 ## Phone-friendly output
 
 Key summaries should survive a ~46-column phone wrap: prefer short lines and

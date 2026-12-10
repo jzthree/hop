@@ -13,6 +13,15 @@ Guidance for agents working on hop2.
 - State files here should remain private (permissions matter).
 - Be careful with migrations: preserve backward compatibility where possible.
 
+## Testing with a private daemon
+- Prefer the integration tests (`tests/*.integration.test.cjs`): they start a daemon in a temp `HOP_HOME` with fake
+  agent binaries (`HOP_CLAUDE_BIN`, `HOP_CODEX_BIN`, `HOP_AGY_BIN`, `CODEX_HOME`, `HOP_GEMINI_HOME`) and clean up.
+- By hand: start it with `env -u HOP_SESSION HOP_HOME=<tmp> HOP_NO_TUNNEL=1 HOP_NO_UPDATE_CHECK=1 node hop --daemon`
+  and stop it with `HOP_HOME=<tmp> hop stop --all`, which touches only that home.
+- Never `pkill`/`killall`/`kill $(pgrep …)` by pattern. On macOS options after the pattern become patterns:
+  `pkill -f "node hop --daemon" -U 501 -n` also matched `-n`, which ended every live Codex session
+  (`--no-daemon`) and the Antigravity sessions launched with `--model gemini-4-neon-…` (2026-12-10, 20 sessions).
+
 ## Change discipline
 - Keep changes focused and consistent with existing patterns.
 - Avoid unrelated refactors; minimize surface area.

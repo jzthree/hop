@@ -10132,6 +10132,13 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         if (agent === 'codex' && r && r.state.found && r.cursorHidden && standingAnswers.listOnScreen(r.screen)) {
             return { ...r, state: { ...r.state, found: false, menu: true }, working: false, agyWelcome, claudeFirstRun: null };
         }
+        // Codex's full-transcript view with its Find line at the bottom: no
+        // box, and what is typed goes into the Find line. (A 1,656-character
+        // message ended up there, its end as the search, and hop counted it
+        // delivered — H3k9me3-codex, 2026-12-11.) Esc steps out.
+        if (agent === 'codex' && r && codexFindUp(now)) {
+            return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun: null, codexFind: true };
+        }
         // Its trust question looks the same way ("❯ No, exit"): no box either.
         // What it names, against the session's own folder, says whose it is.
         // (A dialog's rows, not its words in a reply: an agent that quoted the
@@ -10142,6 +10149,11 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         }
         return r ? { ...r, working: screenSaysWorking(text), agyWelcome, claudeFirstRun } : null;
     } catch (e) { return null; }
+}
+/** Codex's Find line in its full-transcript view, at the bottom of the screen now. */
+function codexFindUp(screenNow) {
+    const tail = String(screenNow || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join('\n');
+    return /^Find:/m.test(tail) && /full transcript · esc cancel|No (?:more )?matches|Type to find|Searching(?: earlier history)?…|enter accept/.test(tail);
 }
 const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 // Identity of text read back off a screen: whitespace is the app's wrapping
@@ -10481,6 +10493,30 @@ async function putDraftBack(entry, session, agent, aside, { sent = false } = {})
     return ok;
 }
 const deliveriesInFlight = new Set();
+/**
+ * Out of Codex's transcript Find: Esc, read, again while it is still up (at
+ * most three). Only while the Find line shows — an Esc at Codex's own empty
+ * box starts its edit-the-last-message mode. → whether the box is back.
+ */
+async function leaveCodexFind(session, displayName) {
+    const e = await attachTerminalApiClient(session, displayName, { actor: 'system', label: 'checkback', typeOnly: true });
+    try {
+        try { await Promise.race([e?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (err) { /* try anyway */ }
+        for (let i = 0; i < 3; i++) {
+            const r = await readRoomComposer(session, 'codex');
+            if (!r || !r.codexFind) {
+                const back = !!r && r.full.found;
+                log(`[checkback] ${displayName}: ${back ? "out of Codex's transcript Find, its input box back" : "Codex's transcript Find is gone, its input box not yet on screen"}`, DIM);
+                return { ok: false, quiet: back, reason: back ? null : "waiting: the agent's input box isn't on screen" };
+            }
+            await sendTerminalInput(e, '\x1b');
+            await sleepMs(800);
+        }
+    } finally {
+        if (e) { try { closeTerminalApiEntry(e.id); } catch (err) { /* closed */ } }
+    }
+    return { ok: false, reason: "waiting: Codex's transcript Find is on screen and Esc did not close it" };
+}
 // One message typed into a session at a time. deliveriesInFlight keeps one
 // message from being typed twice; it did not keep two messages apart: a
 // queued one released by the end of a turn (the sweep) and one sent at that
@@ -10590,6 +10626,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 if (a.claudeTrust) return await answerTrustQuestion(cb.session, entry.displayName, a.claudeTrust);
                 if (a.agyTrust) return await answerTrustQuestion(cb.session, entry.displayName, a.agyTrust, 'Antigravity');
                 if (a.standing) return await answerStanding(cb.session, entry.displayName, agent);
+                if (a.codexFind) return await leaveCodexFind(cb.session, entry.displayName || cb.session);
                 // Any other list to choose from (a permission prompt, a
                 // question the agent asks): its person's to answer. No key goes in.
                 if (a.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };
@@ -10683,6 +10720,16 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         // (The text was still arriving: Codex's pause counts from its end.)
                         if (agent === 'codex' && t !== first) await sleepMs(CODEX_KEY_AFTER_TEXT_MS);
                     }
+                    // Gone from under the text (Codex's Find came up as it was
+                    // typed): no Enter into whatever is there. Out of it, and
+                    // hop's text out of the box, then again on a later pass.
+                    if (t && !t.full.found) {
+                        if (t.codexFind) await leaveCodexFind(cb.session, entry.displayName || cb.session);
+                        const r2 = await readRoomComposer(cb.session, agent);
+                        if (r2 && r2.full.found && !r2.state.isEmpty) await clearOwnText(e2, cb.session, typed);
+                        log(`[checkback] ${cb.id}: ${entry.displayName || cb.session}'s input box went off screen as it was typed${t.codexFind ? " (Codex's transcript Find)" : ''}; not sent`, YELLOW);
+                        return { ok: false, unsent: true, reason: "the input box went off screen as it was typed, so it was not sent; trying again" };
+                    }
                     if (t && t.full.found) {
                         if (t.state.isEmpty) return { ok: false, reason: "the message didn't reach the input box; trying again" };
                         if (boxJoinedTyping(t.full, typed)) {
@@ -10700,9 +10747,17 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                             // submit) means the message went. A pasted block in it
                             // reads like hop's own collapsed text: never press Enter on it.
                             if (aside && r && r.full.found && solid(r.full.text) === solid(aside.text)) return false;
+                            // No box on screen proves nothing: it is not "empty".
+                            if (r && r.codexFind) return 'unseen';
                             return !!r && !r.state.isEmpty && boxStillHolds(r.full, sending);
                         })()
                         : await composerStillHolds(cb.session, typed);
+                    if (still === 'unseen') {
+                        const r = await readRoomComposer(cb.session, agent);
+                        if (r?.codexFind) await leaveCodexFind(cb.session, entry.displayName || cb.session);
+                        log(`[checkback] ${cb.id}: after Enter ${entry.displayName || cb.session}'s input box was not on screen${r?.codexFind ? " (Codex's transcript Find)" : ''}; not counted as sent`, YELLOW);
+                        return { ok: false, unsent: true, reason: "the input box was not on screen after Enter, so hop cannot say it went; trying again" };
+                    }
                     if (!still) return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
                     if (attempt < 2) sendTerminalInput(e2, submitKey);
                 }

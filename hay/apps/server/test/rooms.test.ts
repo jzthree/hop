@@ -1064,6 +1064,25 @@ describe("Room", () => {
       expect(snapshot.mouseReporting).toBe(true);
     });
 
+    // An app that writes its conversation inline (agy) fills the grid's
+    // 1,000 lines of history; every open sent all of it (~120 KB) for the
+    // phone to parse. An opening snapshot carries 300, and says there is more.
+    it("an opening snapshot carries 300 lines of history and says there is more", async () => {
+      const { room, pty } = await setup("inline-history");
+      for (let i = 1; i <= 900; i++) pty().emit(`line ${i} of the conversation\r\n`);
+      const socket = new FakeSocket();
+      room.attachClient(
+        { id: "phone", name: "Phone", colorIndex: 0, cols: 80, rows: 24, replayBytes: 200_000 },
+        socket
+      );
+      const snapshot = await waitForSnapshot(socket);
+      const text = String(snapshot.data);
+      expect(text).toContain("line 900 of");
+      expect(text).toContain("line 590 of");
+      expect(text).not.toContain("line 500 of");
+      expect(snapshot.capped).toBe(true);
+    });
+
     it("tracks TUI rows before they age out of the grid hydration tail", async () => {
       const { room, pty } = await setup("early-grid");
       pty().emit("\x1b[?1002h\x1b[?1006h");

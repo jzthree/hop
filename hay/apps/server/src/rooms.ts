@@ -230,6 +230,16 @@ const SERIALIZED_MAX_REQUEST = 524_288;
 // to infer cappedness from raw snapshot SIZE, which a few-KB serialized
 // snapshot never trips).
 const SERIALIZED_CAPPED_HINT_BYTES = 262_144;
+// Scrollback in an opening snapshot (web full screen, the phone app). The
+// grid keeps 1,000 lines; an app that writes its conversation inline (agy)
+// fills them, and every open sent ~120 KB the phone parsed while it watched
+// it scroll by ("goes through the entire history", 2026-12-11) — a
+// full-screen Claude sends ~8 KB. Deeper history: the web's scroll-to-top
+// reload. HAY_ATTACH_SCROLLBACK tunes it.
+const ATTACH_SCROLLBACK = (() => {
+  const env = Number(process.env.HAY_ATTACH_SCROLLBACK);
+  return Number.isFinite(env) && env >= 0 ? Math.floor(env) : 300;
+})();
 
 // Size ownership: the size belongs to whoever is ACTIVELY TYPING (Jian,
 // 2026-10-01: "use the terminal with the active user input's size"). A real
@@ -769,7 +779,7 @@ export class Room extends EventEmitter {
     // Scrollback rides along in proportion to the ask: a tile's ~64KB request
     // wants the screen (plus enough history for a casual scroll-up), while
     // the web full screen's ~384KB request wants the grid's full depth.
-    const serializedScrollback = replayRequest !== null && replayRequest <= 131_072 ? 200 : undefined;
+    const serializedScrollback = replayRequest !== null && replayRequest <= 131_072 ? Math.min(200, ATTACH_SCROLLBACK) : ATTACH_SCROLLBACK;
     if (gridForAttach) {
       // Everything already in the ring at THIS moment will be in the
       // serialized screen; everything after it will not (grid writes queue
@@ -812,7 +822,9 @@ export class Room extends EventEmitter {
           // In-band RIS: every client applies the serialized screen onto a
           // clean slate, including ones that don't reset on their own.
           data: "\x1bc" + serialized + modeSeq + catchUp,
-          capped: this.outputBytes > SERIALIZED_CAPPED_HINT_BYTES,
+          // (Or more scrollback in the grid than this carried: the web's
+          // scroll-to-top reload offers itself.)
+          capped: this.outputBytes > SERIALIZED_CAPPED_HINT_BYTES || (gridForAttach.scrollbackLines?.() ?? 0) > serializedScrollback,
           ...snapshotFlags()
         } satisfies ServerMessage));
         client.awaitingSnapshot = false;

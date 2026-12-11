@@ -101,6 +101,8 @@ export type ScreenGrid = {
    * many history lines ride along (tiles need far fewer than a full screen).
    */
   serialize(callback: (data: string | null) => void, scrollback?: number): void;
+  /** History lines the grid holds above its screen. */
+  scrollbackLines?(): number;
   dispose(): void;
 };
 
@@ -222,6 +224,9 @@ export const createScreenGrid = (cols: number, rows: number): ScreenGrid | null 
       } catch {
         callback(null);
       }
+    },
+    scrollbackLines() {
+      try { return Math.max(0, (term.buffer?.active.length ?? 0) - (term.rows ?? 0)); } catch { return 0; }
     },
     dispose() {
       if (disposed) return;

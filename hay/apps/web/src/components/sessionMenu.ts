@@ -61,7 +61,7 @@ export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[]
   const name = s.displayName || s.name;
   const current = s.folderId || null;
   const file = (id: string | null, label: string) => { if (id !== current) void actions.moveToFolder(ctx, s, id, label); };
-  const accounts = s.agent === "claude" || s.agent === "codex" ? homes[s.agent] || [] : [];
+  const accounts = s.agent === "claude" || s.agent === "codex" ? homes[s.agent] || [] : s.agent === "antigravity" ? homes.antigravity || [] : [];
   const sep: MenuItem = { kind: "separator" };
   const items: MenuItem[] = [];
   if (lead?.length) items.push(...lead, sep);

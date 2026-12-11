@@ -31,3 +31,14 @@ describe("opening a session elsewhere", () => {
     expect(labels()).not.toContain("Open in new tab");
   });
 });
+
+describe("the account a session runs as", () => {
+  const home = (dir: string, label: string, isDefault = false) => ({ dir, label, isDefault, login: { loggedIn: true } });
+  const menu = (agent: string) => sessionMenuItems(
+    { name: "s1", displayName: "s1", type: "terminal", agent, agentHome: home("/h/.gemini", "default", true) } as never,
+    { ...deps, homes: { claude: [], codex: [], antigravity: [home("/h/.gemini", "default", true), home("/h/.gemini_b", "b")] } } as never);
+  it("is offered for an Antigravity session with more than one account", () => {
+    const item = menu("antigravity").find((i) => "label" in i && String(i.label).startsWith("Account:"));
+    expect(item && "items" in item ? item.items?.length : 0).toBe(2);
+  });
+});

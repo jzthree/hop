@@ -11,6 +11,7 @@ export type ActionTarget = {
   parked?: boolean;
   createdBy?: "user" | "agent";
   agentPermitted?: boolean;
+  agent?: string | null;
 };
 export type ActionContext = { notice: (text: string) => void; refresh: () => void };
 
@@ -50,7 +51,7 @@ export const forkSession = async ({ notice, refresh }: ActionContext, s: ActionT
 };
 
 export const switchAccount = async ({ notice, refresh }: ActionContext, s: ActionTarget, home: AgentHome) => {
-  if (home.login && !home.login.loggedIn && !window.confirm(`The ${home.label} account is logged out. Switch anyway? You will need to run /login in the session.`)) return;
+  if (home.login && !home.login.loggedIn && !window.confirm(`The ${home.label} account is logged out. Switch anyway? You will need to ${s.agent === "antigravity" ? "sign it in from Settings → Accounts" : "run /login in the session"}.`)) return;
   notice(`Moving ${labelOf(s)} to the ${home.label} account…`);
   try {
     const res = await post("/api/sessions/agent-home", { name: keyOf(s), home: home.dir });

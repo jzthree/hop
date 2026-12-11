@@ -413,3 +413,16 @@ test('an agy quota notice whose countdown names a meter at 99% counts that meter
   assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
   assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 2h0m0s.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
 });
+
+test('an account whose meters cover other models only has no room for this one', () => {
+  const au = require('../lib/agent-usage');
+  const now = Date.parse('2026-12-11T03:46:00Z');
+  const hydrogenOnly = { available: true, meters: [{ id: 'gemini-weekly', window: 'week', percent: 0, resetsAt: now + 7 * 86400_000, model: null, models: ['Gemini 4 Hydrogen'] }] };
+  const neon = au.blockedFor(hydrogenOnly, 'gemini-4-neon-xhigh', now);
+  assert.equal(neon.blocked, true);
+  assert.equal(neon.notServed, true);
+  assert.equal(au.blockedFor(hydrogenOnly, 'gemini-4-hydrogen-high', now).blocked, false);
+  // A meter for every model (Claude's overall, Codex's) still governs any model.
+  const general = { available: true, meters: [{ id: 'week', percent: 20, resetsAt: now + 86400_000, model: null }] };
+  assert.equal(au.blockedFor(general, 'claude-opus-5-5', now).blocked, false);
+});

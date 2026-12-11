@@ -426,3 +426,19 @@ test('an account whose meters cover other models only has no room for this one',
   const general = { available: true, meters: [{ id: 'week', percent: 20, resetsAt: now + 86400_000, model: null }] };
   assert.equal(au.blockedFor(general, 'claude-opus-5-5', now).blocked, false);
 });
+
+test("agy's quota notice wrapped in a narrow pane keeps its countdown", () => {
+  const au = require('../lib/agent-usage');
+  const screen = [
+    'some output',
+    '⚠ Individual quota reached. Please upgrade your subscription to increase your',
+    'limits. Resets in 41h14m13s. Error ID: 49646191-64e0-4fb5-86d4-537329800591-5365',
+    '',
+    '> ',
+    'auto · Gemini 4 Neon · xhigh'
+  ].join('\n');
+  assert.equal(au.agyLimitStop(screen).text, '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 41h14m13s.');
+  const wide = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h18m34s.\n> ';
+  assert.equal(au.agyLimitStop(wide).text, '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h18m34s.');
+  assert.equal(au.agyLimitStop('RESOURCE_EXHAUSTED (code 429)\n> ').text, 'RESOURCE_EXHAUSTED (code 429)');
+});

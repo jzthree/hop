@@ -53,6 +53,7 @@ import { sendToSession } from "../utils/quickReply";
 import { DigestCard } from "./DigestCard";
 import { hasUnseenViews, loadViewsSeen } from "./ViewsPanel";
 import { onAccountsMaybeChanged } from "../utils/accountsChanged";
+import { sendColors } from "../utils/viewerColors";
 
 // Full-screen, in-app session switcher (mobile-first). Hot sessions — current,
 // attention, most recent — are preview cards; the tail is compact rows grouped
@@ -1206,6 +1207,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
         if (disposed || ws !== sock) return;
         reconnectAttempt = 0;
         markLive();
+        sendColors(sock, theme as { background?: string; foreground?: string } | undefined);
         claimFitOnFocus(sock);
         window.setTimeout(() => rescaleRef.current(), 30);
         const cutoff = Date.now() - 15000;

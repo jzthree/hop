@@ -36,7 +36,9 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("take_control") }),
   z.object({ type: z.literal("release_control") }),
   z.object({ type: z.literal("ping"), t: z.number() }),
-  z.object({ type: z.literal("kill_session") })
+  z.object({ type: z.literal("kill_session") }),
+  // The viewer's terminal colors changed (a theme switch): hex, no '#'.
+  z.object({ type: z.literal("colors"), bg: z.string().regex(/^[0-9a-fA-F]{6}$/), fg: z.string().regex(/^[0-9a-fA-F]{6}$/).optional() })
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;

@@ -107,6 +107,13 @@ export function setDefaultViewerColors(bg?: string | null, fg?: string | null): 
   return changed;
 }
 export const getDefaultViewerColors = () => ({ ...viewerColors });
+/** Whether a background (hex, no '#') is dark: its relative luminance under 0.5 (Rec. 709 weights). */
+export function isDarkHex(hex: string): boolean {
+  const n = parseInt(hex, 16);
+  if (!Number.isFinite(n)) return true;
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.5;
+}
 
 export type RoomCreateOptions = {
   cwd: string;
@@ -179,7 +186,7 @@ const OUTPUT_BATCH_MAX_MS = 16;
 // DEC private modes worth restoring on adopt: cursor keys, mouse (any
 // flavour and encoding), focus events, alternate screen, bracketed paste,
 // cursor visibility.
-const TRACKED_DEC_MODES = new Set(["1", "25", "47", "1000", "1002", "1003", "1004", "1005", "1006", "1015", "1047", "1049", "2004"]);
+const TRACKED_DEC_MODES = new Set(["1", "25", "47", "1000", "1002", "1003", "1004", "1005", "1006", "1015", "1047", "1049", "2004", "2031"]);
 
 const MAX_BUFFER_SIZE = (() => {
   const env = Number(process.env.HAY_SNAPSHOT_BUFFER_BYTES);
@@ -884,6 +891,9 @@ export class Room extends EventEmitter {
       case "kill_session":
         this.kill(client.name);
         break;
+      case "colors":
+        this.setClientColors(message.bg, message.fg);
+        break;
       default:
         break;
     }
@@ -1535,6 +1545,8 @@ export class Room extends EventEmitter {
     if (!answersColors) {
       if (/\x1b\]10;\?(?:\x07|\x1b\\)/.test(data)) reply += osc(10, this.clientFg);
       if (/\x1b\]11;\?(?:\x07|\x1b\\)/.test(data)) reply += osc(11, this.clientBg);
+      // "Dark or light?" (CSI ?996n), the query that goes with mode 2031.
+      if (data.includes("\x1b[?996n")) reply += `\x1b[?997;${isDarkHex(this.clientBg) ? 1 : 2}n`;
     }
     // The rest xterm.js answers itself, so only a room nobody watches does.
     if (this.clients.size > 0) {
@@ -1779,11 +1791,28 @@ export class Room extends EventEmitter {
    * far behind to be worth replaying comes back as `reset: true` with a
    * bounded tail and a fresh cursor — the caller re-seeds.
    */
-  /** Remember the viewer's terminal colors for headless OSC 10/11 answers. */
+  /**
+   * Remember the viewer's terminal colors for headless OSC 10/11 answers.
+   * When the background flips between dark and light (a theme switch) and
+   * the app asked to hear of it (DEC mode 2031: Claude Code's "Auto (match
+   * terminal)" theme), tell it now, as a real terminal would: CSI ?997;1n
+   * dark, ;2n light. It then asks the colors again and gets the new ones.
+   * xterm.js sends no such notice itself. Not when a real terminal is
+   * attached (a local CLI): that one speaks for itself.
+   */
   setClientColors(bg?: string | null, fg?: string | null) {
+    const wasDark = isDarkHex(this.clientBg);
     if (bg && HEX6.test(bg)) this.clientBg = bg.toLowerCase();
     if (fg && HEX6.test(fg)) this.clientFg = fg.toLowerCase();
     setDefaultViewerColors(bg, fg);
+    const dark = isDarkHex(this.clientBg);
+    if (dark !== wasDark && this.decModes.get("2031") === true && !this.ended && !this.hasLocalTerminal()) {
+      try { this.pty.write(`\x1b[?997;${dark ? 1 : 2}n`); } catch { /* pty gone */ }
+    }
+  }
+
+  private hasLocalTerminal() {
+    return [...this.clients.values()].some((client) => client.source === "local-cli");
   }
 
   getOutputSince(

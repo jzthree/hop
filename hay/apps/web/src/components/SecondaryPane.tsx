@@ -10,6 +10,7 @@ import { getMathTip } from "../utils/mathTooltip";
 import type { Side } from "../utils/paneTree";
 import { currentWsBase, noteSocketClosed } from "../utils/localLink";
 import { watchLiveness } from "../utils/socketLiveness";
+import { sendColors } from "../utils/viewerColors";
 
 // A lightweight additional pane: its own WS attach + xterm for one session,
 // typing forwarded when focused. A FOCUSED pane claims its box size (crisp
@@ -68,6 +69,8 @@ export const SecondaryPane = ({
   const boxRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const themeRef = useRef(theme as { background?: string; foreground?: string });
+  themeRef.current = theme as { background?: string; foreground?: string };
   const [status, setStatus] = useState<"connecting" | "connected" | "ended" | "closed">("connecting");
   const [scale, setScale] = useState(1);
   const [activity, setActivity] = useState(false);
@@ -130,6 +133,7 @@ export const SecondaryPane = ({
       ws.onopen = () => {
         opened = true;
         everConnected = true;
+        sendColors(ws, themeRef.current);
         attempt = 0; // a healed link earns a fresh immediate retry next time
         window.clearTimeout(chromeTimer);
         setStatus("connected");
@@ -251,6 +255,14 @@ export const SecondaryPane = ({
   useEffect(() => {
     if (termRef.current) termRef.current.options.fontSize = fontSize;
   }, [fontSize]);
+  // A theme switch reaches this pane at once, as it does the main terminal.
+  useEffect(() => {
+    const t = termRef.current;
+    if (!t) return;
+    t.options.theme = theme as never;
+    t.refresh(0, t.rows - 1);
+    sendColors(wsRef.current, theme as { background?: string; foreground?: string });
+  }, [theme]);
 
   useEffect(() => {
     if (focused) { termRef.current?.focus(); setActivity(false); }

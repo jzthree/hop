@@ -80,6 +80,7 @@ import { queueTypedInput, tabQueues, terminalSaysWorking } from "./utils/queueIn
 import { isLocalLinkUrl, localLinkFailed, localWsBase, startLocalLink } from "./utils/localLink";
 import { watchLiveness } from "./utils/socketLiveness";
 import { onAccountsMaybeChanged } from "./utils/accountsChanged";
+import { sendColors } from "./utils/viewerColors";
 
 const createRoomId = () => `room-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -764,6 +765,16 @@ const App = () => {
     return notificationsSupported && saved === "true";
   });
   type ThemeMode = "system" | "light" | "dark";
+  // The device's own light/dark, for the "system" theme: the page's CSS
+  // follows it by itself, the terminals only when told (a re-render).
+  const [osDark, setOsDark] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq) return;
+    const on = () => setOsDark(mq.matches);
+    try { mq.addEventListener("change", on); } catch { mq.addListener?.(on); }
+    return () => { try { mq.removeEventListener("change", on); } catch { mq.removeListener?.(on); } };
+  }, []);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     return (localStorage.getItem("hay_theme") as ThemeMode) || "system";
   });
@@ -917,8 +928,9 @@ const App = () => {
         (t as any).clearTextureAtlas();
       }
       t.refresh(0, t.rows - 1);
+      sendColors(wsRef.current, newTheme);
     }
-  }, [themeMode]);
+  }, [themeMode, osDark]);
   useEffect(() => {
     try { localStorage.removeItem("hay_session_switch_mode"); } catch { /* private window */ }
   }, []);

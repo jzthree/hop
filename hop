@@ -10155,7 +10155,10 @@ function codexFindUp(screenNow) {
     const tail = String(screenNow || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join('\n');
     if (/^Find:/m.test(tail) && /full transcript · esc cancel|No (?:more )?matches|Type to find|Searching(?: earlier history)?…|enter accept/.test(tail)) return true;
     // The transcript view itself: "↑/↓ read · f3 find · Tab link · ⌃x [ select · Esc close".
-    return /(?:↑\/↓ read|f3 find)\b.*\bEsc close\s*$/im.test(tail);
+    if (/(?:↑\/↓ read|f3 find)\b.*\bEsc close\s*$/im.test(tail)) return true;
+    // Its side pane (a file list): "enter open · esc back · ↑/↓ move · ⌃x - hide pane".
+    // (Never an approval's "esc to cancel": Esc there would decline it.)
+    return /\besc back\b.*\bhide pane\s*$/im.test(tail);
 }
 const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 // Identity of text read back off a screen: whitespace is the app's wrapping

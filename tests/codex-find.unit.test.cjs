@@ -28,3 +28,8 @@ test('a reply that mentions Find, or the usual box, is not it', () => {
 test("Codex's transcript view without Find is recognized too", () => {
   assert.equal(codexFindUp('    persists, the site explains binding\n \n ↑/↓ read · f3 find · Tab link · ⌃x [ select · Esc close'), true);
 });
+
+test("Codex's side pane is recognized, an approval prompt is not", () => {
+  assert.equal(codexFindUp('| ·PLAN.md  Code/h3k9\n ↓\n enter open · esc back · ↑/↓ move · ⌃x - hide pane'), true);
+  assert.equal(codexFindUp('Allow command?\n› 1. Yes\n  2. No\n Press enter to confirm or esc to cancel'), false);
+});

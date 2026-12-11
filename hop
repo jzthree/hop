@@ -10825,6 +10825,9 @@ async function sessionEntryAndPhase(internalName) {
 /** Try one queued message now (just queued, or "send now"). */
 async function attemptQueuedNow(cb) {
     try {
+        // Not ahead of an older message still waiting for the same session
+        // ("send now" aside: the person asked for that one).
+        if (cb.queued && !cb.sendNow && !cb.ifStopped && cb.createdBy !== 'system' && checkbacks.olderQueuedWaiting(loadCheckbacks().items, cb)) return;
         const { entry, phase } = await sessionEntryAndPhase(cb.session);
         if (!entry) return;
         if (!checkbacks.mayDeliver(cb, { phase })) return;
@@ -10880,6 +10883,7 @@ async function runCheckbackSweep() {
         };
         // A long wait's worth goes in a few a sweep, not all at once.
         const goalSent = new Map();
+        const queuedBefore = new Map(); // session → the queued message this sweep came to last
         for (const cb of pending) {
             // Held earlier because typing joined it: hop now untangles those.
             if (cb.paused === 'mixed') { delete cb.paused; delete cb.pausedAt; dirty = true; }
@@ -10895,6 +10899,18 @@ async function runCheckbackSweep() {
             // Sent (or cancelled) since this sweep began — by a queued send,
             // or a sweep left running behind this one.
             if (cb.status !== 'pending') continue;
+            // Queued messages go into a session in the order they were sent:
+            // none goes past an older one still waiting. (The first of two
+            // only got Codex out of its transcript view; the same sweep then
+            // typed the second, and they arrived the wrong way round —
+            // H3k9me3-codex, 2026-12-11.)
+            // (hop's own continue after a usage limit goes ahead of what that
+            // limit holds back.)
+            if (cb.queued && !cb.sendNow && !cb.ifStopped && cb.createdBy !== 'system') {
+                const before = queuedBefore.get(cb.session);
+                if (before && before.status === 'pending' && !before.paused) continue;
+                queuedBefore.set(cb.session, cb);
+            }
             const entry = entryBy.get(cb.session);
             const phase = phaseBy.get(cb.session)?.agentPhase ?? (entry ? null : undefined);
             const ctx = { phase, idleSince: entry ? Number(entry.lastActivityAt) || 0 : 0 };

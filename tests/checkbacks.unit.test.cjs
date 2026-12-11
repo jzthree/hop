@@ -120,3 +120,14 @@ test('in a goal run a message that has waited goes into Codex\'s queue; one that
   assert.equal(goalRunDue({ ...msg, paused: true }, NOW + H), false);
   assert.equal(goalRunDue({ ...msg, status: 'delivered' }, NOW + H), false);
 });
+
+test('a queued message waits behind an older one for the same session', () => {
+  const { olderQueuedWaiting } = require('../lib/checkbacks');
+  const a = { id: 'a', queued: true, session: 's', status: 'pending', createdAt: 1 };
+  const b = { id: 'b', queued: true, session: 's', status: 'pending', createdAt: 2 };
+  const other = { id: 'c', queued: true, session: 't', status: 'pending', createdAt: 0 };
+  assert.equal(olderQueuedWaiting([a, b, other], b), true);
+  assert.equal(olderQueuedWaiting([a, b, other], a), false);
+  assert.equal(olderQueuedWaiting([{ ...a, status: 'delivered' }, b], b), false);
+  assert.equal(olderQueuedWaiting([{ ...a, paused: 'held' }, b], b), false);
+});

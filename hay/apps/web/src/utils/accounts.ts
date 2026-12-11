@@ -179,6 +179,8 @@ export type SignInJob = {
   /** Another folder of the same agent holds this same login. */
   duplicateOf: string | null;
   message: string | null; endedAt: number | null;
+  /** Google's page to verify an account it refused (Antigravity). */
+  verifyUrl?: string | null;
 };
 
 /** Where a sign-in stands, in one line. */

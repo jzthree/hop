@@ -75,3 +75,21 @@ test('the launcher script runs plain agy for the default and refuses a folder ho
   }
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test("Google's refusal of an account is read from agy's log, with its verify page", () => {
+  const { ineligibleFromLog } = require('../lib/agy-accounts');
+  const log = [
+    'I1210 18:25:13 something',
+    '            "validation_url": "https://accounts.google.com/v3/signin/continue?plt=abc",',
+    'W1210 18:25:14.046957 server_oauth.go:187] Account ineligible: Your current account is not eligible for Antigravity. Verify your account to continue.',
+    'Alternatively, try signing in with another personal Google account.'
+  ].join('\n');
+  const r = ineligibleFromLog(log);
+  assert.equal(r.reason, 'Your current account is not eligible for Antigravity. Verify your account to continue.');
+  assert.equal(r.url, 'https://accounts.google.com/v3/signin/continue?plt=abc');
+  assert.equal(r.final, true);
+  const soft = ineligibleFromLog('E1210 errorreport.go:282] PERMISSION_DENIED (code 403): Verify your account to continue.');
+  assert.equal(soft.final, false);
+  assert.equal(soft.url, null);
+  assert.equal(ineligibleFromLog('I1210 authenticated successfully as a@b.org'), null);
+});

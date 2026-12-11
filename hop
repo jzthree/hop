@@ -7376,7 +7376,8 @@ function signInView(job) {
         id: job.id, agent: job.agent, dir: job.dir, label: job.label, startedAt: job.startedAt,
         state: job.state, url: read.url, wantsCode: job.state === 'running' && read.wantsCode,
         lines: read.lines, email: job.email || null, duplicateOf: job.duplicateOf || null,
-        message: job.message || null, endedAt: job.endedAt || null
+        message: job.message || null, endedAt: job.endedAt || null,
+        verifyUrl: job.verifyUrl || null
     };
 }
 /** The CLI and its environment for signing `home` in. */
@@ -7397,6 +7398,14 @@ function signInLaunch(agent, home, { email = null, logFile = null } = {}) {
     const l = agyAccounts.launchFor(home, { bin, browser: true });
     return { file: l.file, args: [...l.args, ...(logFile ? ['--log-file', logFile] : [])], env };
 }
+/** Google's refusal of the account being signed in to Antigravity, from its log (kept on the job for the page). */
+function agyRefusal(job) {
+    if (!job.logFile) return null;
+    let refused = null;
+    try { refused = agyAccounts.ineligibleFromLog(fs.readFileSync(job.logFile, 'utf8')); } catch (e) { return null; }
+    if (refused?.url) job.verifyUrl = refused.url;
+    return refused;
+}
 function endSignIn(job, state, message = null) {
     if (job.state !== 'running') return;
     job.state = state;
@@ -7415,7 +7424,8 @@ async function confirmSignIn(job, home) {
     let login = job.agent === 'antigravity' ? agyLoginFromReading(home.dir) : await probeAgentLogin(job.agent, home);
     if (job.agent === 'codex' && login && !login.email) login = { ...login, email: reading?.usage?.email || null };
     if (!login || login.loggedIn !== true) {
-        endSignIn(job, 'failed', 'The sign-in ended, but the account still reads as signed out');
+        const refused = job.agent === 'antigravity' ? agyRefusal(job) : null;
+        endSignIn(job, 'failed', refused ? `Google refused this account: ${refused.reason}` : 'The sign-in ended, but the account still reads as signed out');
         return;
     }
     job.email = login.email || reading?.usage?.email || job.email || null;
@@ -7482,6 +7492,11 @@ function startSignIn(agent, dir, { email = null } = {}) {
         job.poll = setInterval(() => {
             let email = null;
             try { email = agyAccounts.emailFromLog(fs.readFileSync(logFile, 'utf8')); } catch (e) { return; }
+            if (!email && job.state === 'running') {
+                // Only Google's final word ends it early (a 403 alone may pass).
+                const refused = agyRefusal(job);
+                if (refused?.final) { endSignIn(job, 'failed', `Google refused this account: ${refused.reason}`); return; }
+            }
             if (!email || job.state !== 'running') return;
             clearInterval(job.poll);
             job.email = email;

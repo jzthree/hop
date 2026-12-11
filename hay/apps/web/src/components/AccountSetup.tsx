@@ -358,6 +358,12 @@ const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onCan
         <span className="acct-signin-title">{AGENT_TITLE[job.agent]} · {job.label}</span>
         <span className="acct-signin-state">{signInStatus(job)}</span>
       </div>
+      {job.state === "failed" && job.verifyUrl && (
+        <div className="acct-signin-actions">
+          <a className="set-btn accent" href={job.verifyUrl} target="_blank" rel="noreferrer">Verify the account with Google</a>
+          <span className="set-note">Open it signed in as that Google account, finish, then sign in here again.</span>
+        </div>
+      )}
       {running && (
         <ol className="acct-signin-steps">
           <li className={job.url ? "" : "waiting"}>

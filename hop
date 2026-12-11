@@ -10150,10 +10150,12 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         return r ? { ...r, working: screenSaysWorking(text), agyWelcome, claudeFirstRun } : null;
     } catch (e) { return null; }
 }
-/** Codex's Find line in its full-transcript view, at the bottom of the screen now. */
+/** Codex's full-transcript view (or the Find line in it), at the bottom of the screen now. */
 function codexFindUp(screenNow) {
     const tail = String(screenNow || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join('\n');
-    return /^Find:/m.test(tail) && /full transcript · esc cancel|No (?:more )?matches|Type to find|Searching(?: earlier history)?…|enter accept/.test(tail);
+    if (/^Find:/m.test(tail) && /full transcript · esc cancel|No (?:more )?matches|Type to find|Searching(?: earlier history)?…|enter accept/.test(tail)) return true;
+    // The transcript view itself: "↑/↓ read · f3 find · Tab link · ⌃x [ select · Esc close".
+    return /(?:↑\/↓ read|f3 find)\b.*\bEsc close\s*$/im.test(tail);
 }
 const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 // Identity of text read back off a screen: whitespace is the app's wrapping
@@ -10506,7 +10508,7 @@ async function leaveCodexFind(session, displayName) {
             const r = await readRoomComposer(session, 'codex');
             if (!r || !r.codexFind) {
                 const back = !!r && r.full.found;
-                log(`[checkback] ${displayName}: ${back ? "out of Codex's transcript Find, its input box back" : "Codex's transcript Find is gone, its input box not yet on screen"}`, DIM);
+                log(`[checkback] ${displayName}: ${back ? "out of Codex's transcript view, its input box back" : "Codex's transcript view is gone, its input box not yet on screen"}`, DIM);
                 return { ok: false, quiet: back, reason: back ? null : "waiting: the agent's input box isn't on screen" };
             }
             await sendTerminalInput(e, '\x1b');
@@ -10515,7 +10517,7 @@ async function leaveCodexFind(session, displayName) {
     } finally {
         if (e) { try { closeTerminalApiEntry(e.id); } catch (err) { /* closed */ } }
     }
-    return { ok: false, reason: "waiting: Codex's transcript Find is on screen and Esc did not close it" };
+    return { ok: false, reason: "waiting: Codex's transcript view is on screen and Esc did not close it" };
 }
 // One message typed into a session at a time. deliveriesInFlight keeps one
 // message from being typed twice; it did not keep two messages apart: a

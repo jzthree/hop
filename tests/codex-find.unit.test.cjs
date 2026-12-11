@@ -24,3 +24,7 @@ test('a reply that mentions Find, or the usual box, is not it', () => {
   assert.equal(codexFindUp('Find: the bug was in the parser\n\n› Ask Codex to do anything\n  GPT high · ~/x\n  ? for shortcuts'), false);
   assert.equal(codexFindUp('› Ask Codex to do anything\n  ? for shortcuts'), false);
 });
+
+test("Codex's transcript view without Find is recognized too", () => {
+  assert.equal(codexFindUp('    persists, the site explains binding\n \n ↑/↓ read · f3 find · Tab link · ⌃x [ select · Esc close'), true);
+});

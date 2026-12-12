@@ -111,11 +111,29 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
         return false
     }
 
+    /// A link to hop's public address (https://hop.zhoulab.io/s/…, as agents
+    /// print them and pages share them) while this window talks to this Mac's
+    /// hop: the same page here, on this Mac's address, where the app is
+    /// signed in. It used to open in the browser.
+    static func localHopURL(for url: URL) -> URL? {
+        guard ServerChoice.current == .local, let d = LocalDaemon.read(), let pub = d.publicURL,
+              url.scheme == "https", let host = url.host?.lowercased(), host == pub.host?.lowercased(),
+              url.port == nil || url.port == pub.port || url.port == 443 else { return nil }
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) ?? URLComponents()
+        parts.scheme = "http"; parts.host = "127.0.0.1"; parts.port = d.port
+        return parts.url
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         if action.shouldPerformDownload { decisionHandler(.download); return }
         // Only the main frame's own pages stay here; a link elsewhere (a
         // paper, GitHub, a Nebula on another host) opens in the browser.
+        if action.targetFrame?.isMainFrame != false, let here = Self.localHopURL(for: url) {
+            decisionHandler(.cancel)
+            webView.load(URLRequest(url: here))
+            return
+        }
         if action.targetFrame?.isMainFrame != false, !isHop(url), url.scheme?.hasPrefix("http") == true {
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
@@ -180,6 +198,11 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = action.request.url else { return nil }
+        // hop's public address, "in a new tab": a new hop window on this Mac's address.
+        if let here = Self.localHopURL(for: url) {
+            _ = (NSApp.delegate as? AppDelegate)?.openWindow(url: here, configuration: nil)
+            return nil
+        }
         // hop's own page "in a new tab" (a session, a view): a new hop window.
         if isHop(url) {
             let controller = (NSApp.delegate as? AppDelegate)?.openWindow(url: url, configuration: configuration)

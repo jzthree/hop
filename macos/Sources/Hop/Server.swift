@@ -36,6 +36,9 @@ enum ServerChoice: Equatable {
 struct LocalDaemon {
     let port: Int
     let secret: String
+    /// hop's public address (its tunnel, e.g. https://hop.zhoulab.io): links
+    /// agents print and pages share point there.
+    var publicURL: URL? = nil
 
     var base: URL { URL(string: "http://127.0.0.1:\(port)/")! }
 
@@ -51,7 +54,8 @@ struct LocalDaemon {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let secret = obj["sessionSecret"] as? String, !secret.isEmpty else { return nil }
         let port = (obj["port"] as? Int) ?? Int(obj["port"] as? String ?? "") ?? 0
-        return port > 0 ? LocalDaemon(port: port, secret: secret) : nil
+        let pub = (obj["url"] as? String).flatMap { URL(string: $0) }.flatMap { $0.host != nil && $0.scheme == "https" ? $0 : nil }
+        return port > 0 ? LocalDaemon(port: port, secret: secret, publicURL: pub) : nil
     }
 
     /// Is it answering?

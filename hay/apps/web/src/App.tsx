@@ -3136,7 +3136,17 @@ const App = () => {
       const buf = terminal.buffer.active;
       return { len: buf.length, rows: terminal.rows, y: buf.viewportY, base: buf.baseY };
     };
+    // At most once a frame. The terminal fires onScroll for every line that
+    // scrolls into history, and this reads the track's height (a forced
+    // layout) then writes the thumb's style: an agy snapshot, 300 lines of
+    // history with no mouse mode (so the bar shows), forced 300 layouts in a
+    // row on every switch, and its streaming output one per line after.
+    let overlayFrame = 0;
     const syncOverlayScrollbar = () => {
+      if (overlayFrame) return;
+      overlayFrame = window.requestAnimationFrame(() => { overlayFrame = 0; syncOverlayScrollbarNow(); });
+    };
+    const syncOverlayScrollbarNow = () => {
       const track = termScrollbarRef.current;
       const thumb = termScrollbarThumbRef.current;
       if (!track || !thumb) return;
@@ -3206,7 +3216,7 @@ const App = () => {
     // Buffer growth while following doesn't always fire onScroll — a light
     // interval keeps the thumb honest.
     const overlayInterval = window.setInterval(syncOverlayScrollbar, 700);
-    (terminal as any).__overlayScrollbarCleanup = () => window.clearInterval(overlayInterval);
+    (terminal as any).__overlayScrollbarCleanup = () => { window.clearInterval(overlayInterval); if (overlayFrame) window.cancelAnimationFrame(overlayFrame); };
     const thumbEl = termScrollbarThumbRef.current;
     if (thumbEl) {
       thumbEl.addEventListener("pointerdown", (ev) => {

@@ -10301,6 +10301,19 @@ function strayOtherMessageBox(cb, full) {
     const parts = messages.ownMessagesIn(full.text, others);
     return parts ? { text: full.text, parts } : null;
 }
+// hop's own message to this session that its sender then withdrew (`hop send`
+// cancelled, often to send a corrected one), still typed in the box and never
+// sent: taken out, not sent, and not set aside as a draft to come back. Two
+// sat that way in Claude boxes on 2026-12-12, one with its correction
+// waiting behind it.
+function withdrawnOwnBox(cb, full) {
+    if (!full || !full.found || full.collapsed) return null;
+    const now = Date.now();
+    const gone = loadCheckbacks().items.filter((c) => c.session === cb.session && c.status === 'cancelled'
+        && Number(c.firedAt) > 0 && now - (Number(c.cancelledAt) || 0) < 7 * 86_400_000);
+    const parts = messages.ownMessagesIn(full.text, gone, { scrolled: full.scrolled === true });
+    return parts ? { text: full.text, parts } : null;
+}
 // The box that held them has gone: each one still waiting is delivered. The
 // message this pass was for is too, if it was among them; else it goes next.
 function ownBoxSent(cb, ownBox, entry) {
@@ -10654,6 +10667,19 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                     }
                     log(`[checkback] ${entry.displayName || cb.session}: ${gone ? 'took out' : 'could not take out'} hop's message to ${to} (delivered there already), recalled into its input box`, gone ? YELLOW : RED);
                     return { ok: false, quiet: gone, reason: gone ? null : `waiting: the input box holds hop's message to ${to}, which hop could not take out` };
+                }
+                else if (!a.state.isEmpty && (stray = withdrawnOwnBox(cb, a.full))) {
+                    const ec = await attachTerminalApiClient(cb.session, entry.displayName || cb.session, { actor: 'system', label: 'checkback', typeOnly: true });
+                    let gone = false;
+                    try {
+                        try { await Promise.race([ec?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* clear anyway */ }
+                        await sleepMs(300);
+                        gone = ec ? await clearOwnText(ec, cb.session, stray.parts.map((c) => messages.typedText(c)).join(' ')) : false;
+                    } finally {
+                        if (ec) { try { closeTerminalApiEntry(ec.id); } catch (e) { /* closed */ } }
+                    }
+                    log(`[checkback] ${entry.displayName || cb.session}: ${gone ? 'took out' : 'could not take out'} a hop message its sender had withdrawn (${stray.parts.map((c) => c.id).join(', ')})`, gone ? YELLOW : RED);
+                    return { ok: false, quiet: gone, reason: gone ? null : "waiting: the input box holds a hop message its sender withdrew, which hop could not take out" };
                 }
                 else if (!a.state.isEmpty) {
                     // This very message with someone's typing after it (they typed

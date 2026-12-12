@@ -402,3 +402,25 @@ test("Codex: a box scrolled past its top says so, by the dim ↑ that ends its f
   const short = ['• Done.', '', '› fix the axis labels', '', '  GPT-6 high · ~/project'].join('\r\n') + '\x1b[3;22H';
   assert.equal((await composer.readComposerFromSerialized(short, 120, 12, { cursorGhost: false })).full.scrolled, false);
 });
+
+test("Claude's box scrolled by a tall message (top rule '↑ N more', no ❯ on screen) is read as the box", async () => {
+  const composer = require('../lib/composer');
+  const rule = '─'.repeat(78);
+  const rows = [];
+  for (let i = 0; i < 12; i++) rows.push(`transcript line ${i}`);
+  rows.push('─── ↑ 21 more ' + '─'.repeat(64));
+  rows.push('  the third paragraph of the message, wrapped by the app over');
+  rows.push('  several rows, each indented under where the prompt glyph was.');
+  rows.push('  Signed: lane B.');
+  rows.push(rule);
+  rows.push('⏵⏵ auto mode on (shift+tab to cycle)');
+  const screen = '\x1b[2J\x1b[H' + rows.join('\r\n') + `\x1b[${rows.length - 2};19H`;
+  const r = await composer.readComposerFromSerialized(screen, 80, 20);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.strategy, 'scrolled');
+  assert.equal(r.full.scrolled, true);
+  assert.match(r.full.text, /^the third paragraph[\s\S]*Signed: lane B\.$/);
+  // No gap after the arrow, as another session drew it.
+  const tight = screen.replace('─── ↑ 21 more ', '───↑ 8 more');
+  assert.equal((await composer.readComposerFromSerialized(tight, 80, 20)).state.strategy, 'scrolled');
+});

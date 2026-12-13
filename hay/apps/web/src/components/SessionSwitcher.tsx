@@ -3237,7 +3237,7 @@ export const SessionSwitcher = ({
         tabIndex={0}
         data-nav-index={navIndexByKey.get(key)}
         data-session-key={key}
-        className={`switcher-card${current ? " current" : ""}${activeNow ? " active-now" : ""}${phase ? ` phase-${phase}` : ""}${needsYou ? " needs-you" : ""}${kbdSelected ? " kbd-selected" : ""}${focusedKey === key ? " focused" : ""}${dragKey === key ? " dragging" : ""}${draggable ? " draggable" : ""}${fileDropKey === key ? " file-drop" : ""}`}
+        className={`switcher-card${current ? " current" : ""}${activeNow ? " active-now" : ""}${phase ? ` phase-${phase}` : ""}${needsYou ? " needs-you" : ""}${kbdSelected ? " kbd-selected" : ""}${focusedKey === key ? " focused" : ""}${dragKey === key ? " dragging" : ""}${draggable ? " draggable" : ""}${fileDropKey === key ? " file-drop" : ""}${originScope === "all" && s.createdBy === "agent" ? " agent-made" : ""}`}
         draggable={draggable}
         onDragStart={draggable ? (e) => { setDragKey(key); e.dataTransfer.effectAllowed = "move"; } : undefined}
         onDragEnter={draggable ? () => { if (dragKey && dragKey !== key) moveManual(dragKey, key); } : undefined}
@@ -3479,7 +3479,7 @@ export const SessionSwitcher = ({
         tabIndex={0}
         data-nav-index={navIndexByKey.get(key)}
         data-session-key={key}
-        className={`phone-row${wants ? " wants" : ""}${isCurrentSession(s) ? " current" : ""}${finePointer && navIndexByKey.get(key) === kbdIndex ? " kbd-selected" : ""}`}
+        className={`phone-row${wants ? " wants" : ""}${originScope === "all" && s.createdBy === "agent" ? " agent-made" : ""}${isCurrentSession(s) ? " current" : ""}${finePointer && navIndexByKey.get(key) === kbdIndex ? " kbd-selected" : ""}`}
         onClick={(e) => {
           if ((e.target as HTMLElement | null)?.closest?.("button, a, input")) return;
           handleTap(s);
@@ -3491,6 +3491,7 @@ export const SessionSwitcher = ({
         <div className="phone-row-body">
           <div className="phone-row-head">
             <span className="phone-row-name">{s.displayName}</span>
+            {originScope === "all" && s.createdBy === "agent" && <span className="switcher-chip agent" title="Started by an agent">AGENT</span>}
             {app && <span className={`phone-row-app app-${app.replace(/[^a-z0-9]/gi, "")}`}>{app}</span>}
             {scheduled > 0 && (
               <button type="button" className="phone-row-checkbacks"
@@ -4191,6 +4192,7 @@ export const SessionSwitcher = ({
                     >
                       {dots(s)}
                       <span className="switcher-row-name">{s.displayName}</span>
+                      {originScope === "all" && s.createdBy === "agent" && <span className="switcher-chip agent" title="Started by an agent">AGENT</span>}
                       <span className="switcher-chip">{s.active ? "PARKED" : "STOPPED"}</span>
                       {s.tagline && <span className="switcher-row-dir">{s.tagline}</span>}
                       <span className="switcher-row-meta">{meta(s)}</span>

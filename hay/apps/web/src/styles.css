@@ -8072,3 +8072,32 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 a.session-badge:hover { text-decoration: underline; }
 .phone-row-badges { margin-top: 2px; }
 .switcher-overlay.tile-micro .session-badge { font-size: 9px; padding: 0 4px; }
+
+/* Agent-started sessions in the "all" view (Jian, Dec 12: "some visual
+   indicator for the agent session when i show all sessions"). The grey 8px
+   AGENT tag was easy to miss: a teal tag, and the card or row itself marked
+   (dashed teal outline, tinted head; a teal edge on a list row), so a mixed
+   wall sorts itself at a glance. Teal, not the violet accent, which already
+   means "current". */
+:root { --agent-tone: #13a39a; }
+.switcher-chip.agent {
+  font-size: 9px;
+  border: 1px solid color-mix(in srgb, var(--agent-tone) 60%, transparent);
+  background: color-mix(in srgb, var(--agent-tone) 16%, transparent);
+  color: var(--agent-tone);
+}
+.switcher-card.agent-made {
+  border: 1px dashed color-mix(in srgb, var(--agent-tone) 65%, var(--card-line));
+  background: color-mix(in srgb, var(--agent-tone) 5%, var(--card-bg));
+}
+.switcher-card.agent-made .switcher-card-head {
+  margin: -4px -6px 0; padding: 4px 6px; border-radius: 7px;
+  background: color-mix(in srgb, var(--agent-tone) 11%, transparent);
+}
+.phone-row.agent-made { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--agent-tone) 75%, transparent); }
+.phone-row.agent-made .phone-row-name { opacity: 0.88; }
+.rail-row.agent-made { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--agent-tone) 75%, transparent); }
+.rail-mark.rail-agent {
+  font-size: 9.5px; font-weight: 650; letter-spacing: 0.02em; line-height: 1; padding: 2px 5px; border-radius: 4px;
+  color: var(--agent-tone); background: color-mix(in srgb, var(--agent-tone) 14%, transparent);
+}

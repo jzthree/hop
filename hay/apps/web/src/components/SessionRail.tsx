@@ -378,7 +378,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     }
     const chosen = !searchSlot && filter.trim().length > 0 && visible[sel] === s;
     return (
-      <button key={keyOf(s)} type="button" className={"rail-row" + (current ? " current" : "") + (chosen ? " kbd" : "")}
+      <button key={keyOf(s)} type="button" className={"rail-row" + (current ? " current" : "") + (chosen ? " kbd" : "") + (scope === "all" && s.createdBy === "agent" ? " agent-made" : "")}
               ref={chosen ? (el) => el?.scrollIntoView?.({ block: "nearest" }) : undefined}
               aria-current={current ? "true" : undefined} onClick={() => onPick(s)}
               // Out of the filter at the press (Safari never focuses a clicked button).
@@ -394,6 +394,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
               title={[s.tagline || s.displayName || s.name, badgesTitle(s.badges)].filter(Boolean).join("\n")}>
         <span className={`rail-dot ${dotClass(s)}`} aria-hidden="true" />
         <span className={"rail-name" + (wantsYou(s) || s.unread ? " strong" : "")}>{s.displayName || s.name}</span>
+        {scope === "all" && s.createdBy === "agent" && <span className="rail-mark rail-agent" title="Started by an agent">agent</span>}
         {(s.parked || s.archived) && <span className="rail-mark" aria-label="parked" title="Parked">☾</span>}
         {!!s.checkbacks && (
           <span className="rail-mark rail-sched" title={`${s.checkbacks} check-back${s.checkbacks === 1 ? "" : "s"} scheduled`}>

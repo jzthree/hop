@@ -100,3 +100,10 @@ test('usage-limit question: always 1, Stop and wait — Enter once the ❯ is on
   assert.equal(limitMenuStep(LIMIT(1).replace('Stop and wait for limit to reset', 'Switch to usage credits now')), null);
   assert.equal(firstRunStep(LIMIT(1)), null, 'not a first-run screen');
 });
+
+test('a conversation resumed under another login is copied to it and continued', () => {
+  const { firstRunStep } = require('../lib/claude-firstrun');
+  const scr = ['This session belongs to another account', '', 'Started as    another account', 'Logged in as  person@example.org (Lab)', '',
+    '❯ Exit Claude Code', '  Change login', '  Copy to person@example.org (Lab) and continue', '', 'enter to confirm · esc to exit'].join('\n');
+  assert.deepEqual(firstRunStep(scr), { kind: 'other-account', keys: '\x1b[B\x1b[B\r' });
+});

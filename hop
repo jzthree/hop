@@ -6866,13 +6866,35 @@ function agentBinary(agent) {
     // lookup runs a login shell with five seconds to answer, and one that
     // timed out as a busy Mac started the daemon used to stand for good
     // (Antigravity gone from the accounts until the next restart).
+    // Only the first lookup waits; asking again (not found a minute ago)
+    // happens in the background. Each ask is a login shell — about a second,
+    // three or more on a busy Mac — and an agent that is not installed was
+    // asked every minute on the event loop, every keystroke waiting behind it.
     const had = agentBinCache[agent];
-    if (!had || (!had.bin && Date.now() - had.at > 60_000)) {
+    if (had && had.warming) return null; // the start-up lookup is still out
+    if (!had) {
         let bin = null;
         try { bin = execSync(`/bin/zsh -lc 'whence -p ${agent}'`, { encoding: 'utf8', timeout: 5000 }).trim().split('\n').pop() || null; } catch (e) { bin = null; }
         agentBinCache[agent] = { bin, at: Date.now() };
+    } else if (!had.bin && !had.asking && Date.now() - had.at > 60_000) {
+        had.asking = true;
+        execFile('/bin/zsh', ['-lc', `whence -p ${agent}`], { encoding: 'utf8', timeout: 5000 }, (err, out) => {
+            const bin = err ? null : (String(out || '').trim().split('\n').pop() || null);
+            agentBinCache[agent] = { bin, at: Date.now() };
+        });
     }
     return agentBinCache[agent].bin;
+}
+/** At start: every agent's lookup, in the background, so no sweep waits on one. */
+function warmAgentBinaries() {
+    if (!agentBinCache) agentBinCache = {};
+    for (const agent of ['claude', 'codex', 'agy']) {
+        if (agentBinCache[agent]) continue;
+        agentBinCache[agent] = { bin: null, at: Date.now(), warming: true };
+        execFile('/bin/zsh', ['-lc', `whence -p ${agent}`], { encoding: 'utf8', timeout: 10_000 }, (err, out) => {
+            agentBinCache[agent] = { bin: err ? null : (String(out || '').trim().split('\n').pop() || null), at: Date.now() };
+        });
+    }
 }
 // Which workspace (ChatGPT) or organization (Claude) a login is in: one
 // email can hold a personal plan and a workspace's, each with limits of its
@@ -8599,10 +8621,71 @@ function sessionAgentKind(internalName, foregroundProcess = getRuntimeSessionMet
 // complete (a conversation only grows) is the one the session writes.
 const codexRolloutFindCache = new Map(); // id -> { file, at }
 const CODEX_ROLLOUT_FIND_TTL_MS = 15_000;
+// An index of every rollout by thread id, rebuilt in the background. The
+// sweeps asked for each Codex session's rollout (and each parent's) by
+// walking every day folder of every Codex home on the event loop — 1–2 s at
+// a time, every sweep, while every keystroke waited behind it (Jian,
+// 2026-12-12: "typing lag very often"; profiled). Built with async reads; a
+// lookup is a map hit, plus a look at the newest day folders for a thread
+// started since the last build.
+const codexRolloutIndex = { map: null, at: 0, building: false };
+const ROLLOUT_NAME_ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
+async function rebuildCodexRolloutIndex() {
+    if (codexRolloutIndex.building) return;
+    codexRolloutIndex.building = true;
+    try {
+        const map = new Map(); // id -> [file per root, newest day first]
+        const fsp = fs.promises;
+        const desc = async (d) => { try { return (await fsp.readdir(d)).sort().reverse(); } catch (e) { return []; } };
+        for (const root of codexRolloutRoots()) {
+            const sessions = path.join(root, 'sessions');
+            const seen = new Set();
+            for (const y of await desc(sessions)) for (const m of await desc(path.join(sessions, y))) for (const d of await desc(path.join(sessions, y, m))) {
+                const dir = path.join(sessions, y, m, d);
+                for (const n of await desc(dir)) {
+                    const id = (n.match(ROLLOUT_NAME_ID_RE) || [])[1];
+                    if (!id || seen.has(id)) continue;
+                    seen.add(id);
+                    if (!map.has(id)) map.set(id, []);
+                    map.get(id).push(path.join(dir, n));
+                }
+            }
+        }
+        codexRolloutIndex.map = map;
+        codexRolloutIndex.at = Date.now();
+    } catch (e) { /* the old index stands */ }
+    finally { codexRolloutIndex.building = false; }
+}
+/** This thread's rollout in the newest day folders of each home: one begun since the index was built. */
+function recentCodexRolloutCopies(sessionId) {
+    const out = [];
+    const desc = (d) => { try { return fs.readdirSync(d).sort().reverse(); } catch (e) { return []; } };
+    for (const root of codexRolloutRoots()) {
+        const sessions = path.join(root, 'sessions');
+        let left = 2;
+        for (const y of desc(sessions).slice(0, 1)) for (const m of desc(path.join(sessions, y)).slice(0, 2)) for (const d of desc(path.join(sessions, y, m))) {
+            if (left-- <= 0) break;
+            const dir = path.join(sessions, y, m, d);
+            const name = desc(dir).find((n) => n.endsWith('.jsonl') && n.includes(sessionId) && !n.includes(`${sessionId}_`));
+            if (name) { out.push(path.join(dir, name)); left = 0; break; }
+        }
+    }
+    return out;
+}
 function findCodexRolloutById(sessionId) {
     if (!sessionId || !/^[A-Za-z0-9-]{8,}$/.test(sessionId)) return null;
     const hit = codexRolloutFindCache.get(sessionId);
     if (hit && Date.now() - hit.at < CODEX_ROLLOUT_FIND_TTL_MS && (!hit.file || fs.existsSync(hit.file))) return hit.file;
+    if (!codexRolloutIndex.map || Date.now() - codexRolloutIndex.at > 60_000) void rebuildCodexRolloutIndex();
+    if (codexRolloutIndex.map) {
+        const indexed = (codexRolloutIndex.map.get(sessionId) || []).filter((f) => fs.existsSync(f));
+        const copies = indexed.length ? indexed : recentCodexRolloutCopies(sessionId);
+        const file = copies.length > 1 ? accountMove.newestCopy(copies) : (copies[0] || null);
+        if (codexRolloutFindCache.size > 2000) codexRolloutFindCache.clear();
+        codexRolloutFindCache.set(sessionId, { file, at: Date.now() });
+        return file;
+    }
+    // Before the first index (just started): the walk, as before.
     const copies = [];
     for (const root of codexRolloutRoots()) {
         const sessions = path.join(root, 'sessions');
@@ -14391,13 +14474,23 @@ function cleanTaglineText(raw) {
     return t;
 }
 
+// The branch, as last read: read again in the background at most once a
+// minute per folder. A git per session per sweep, waited on, held the event
+// loop (and every keystroke) a quarter second at a time.
+const taglineBranchCache = new Map(); // cwd -> { branch, at, asking }
 function taglineGitBranch(cwd) {
     if (!cwd) return '';
-    try {
-        return execSync('git rev-parse --abbrev-ref HEAD 2>/dev/null', {
-            cwd, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore']
-        }).trim();
-    } catch (e) { return ''; }
+    let c = taglineBranchCache.get(cwd);
+    if (!c) { c = { branch: '', at: 0, asking: false }; taglineBranchCache.set(cwd, c); }
+    if (!c.asking && Date.now() - c.at > 60_000) {
+        c.asking = true;
+        execFile('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 5000 }, (err, out) => {
+            c.branch = err ? '' : String(out || '').trim();
+            c.at = Date.now();
+            c.asking = false;
+        });
+    }
+    return c.branch;
 }
 
 // The visible screen is a keyhole — it shows the last minute, so a
@@ -18679,6 +18772,33 @@ happens until someone clicks it.
         // room grid — the switch-time fast first paint. The client writes it
         // into a fresh terminal immediately; the WS snapshot supersedes it.
         // Other machines: which are set up and connected; a session made on one.
+        // A CPU profile of this daemon, taken in-process (no inspector port):
+        // what blocked the event loop while keystrokes waited. For a person
+        // or the hop CLI; written under logs/, path returned.
+        if (parsedUrl.pathname === '/api/debug/cpu-profile' && req.method === 'POST') {
+            if (resolveActor(req) === 'agent' && String(req.headers[VIA_HEADER] || '') !== 'cli') { res.writeHead(403); res.end(); return; }
+            const secs = Math.max(5, Math.min(300, Number(parsedUrl.query.secs) || 60));
+            const inspector = require('inspector');
+            const session = new inspector.Session();
+            const post = (m, a) => new Promise((ok, no) => session.post(m, a || {}, (e, r) => (e ? no(e) : ok(r))));
+            try {
+                session.connect();
+                await post('Profiler.enable');
+                await post('Profiler.setSamplingInterval', { interval: 1000 });
+                await post('Profiler.start');
+                await sleepMs(secs * 1000);
+                const { profile } = await post('Profiler.stop');
+                const out = path.join(HOME_DIR, 'logs', `daemon-${Date.now()}.cpuprofile`);
+                fs.mkdirSync(path.dirname(out), { recursive: true });
+                writePrivateFile(out, JSON.stringify(profile));
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, path: out, secs }));
+            } catch (e) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: e.message }));
+            } finally { try { session.disconnect(); } catch (e) { /* gone */ } }
+            return;
+        }
         if (parsedUrl.pathname === '/api/machines' && req.method === 'GET') {
             let link = null;
             try { const c = JSON.parse(fs.readFileSync(MACHINE_LINK_CONF, 'utf8')); link = { url: c.url, as: machineLinkSelfName() }; } catch (e) { /* not linked */ }
@@ -27953,6 +28073,7 @@ async function main() {
         setInterval(runAuditSweep, 86400000).unref?.();
 
         // Is a newer hop published? At boot, then daily; HOP_NO_UPDATE_CHECK=1 opts out.
+        warmAgentBinaries();
         updateChecker.start();
         // This machine's link to another hop's address, if it was joined to one.
         try { startMachineLink(); } catch (e) { log(`[machines] link did not start: ${e.message}`, YELLOW); }
@@ -28060,6 +28181,19 @@ async function main() {
         process.on('SIGINT', cleanup);
         process.on('SIGTERM', cleanup);
         process.on('exit', cleanup);
+
+        // Stalls: the event loop held long enough that a keystroke waits on
+        // it (every terminal socket passes through this process). Logged so
+        // "typing lags sometimes" has times to line up with.
+        {
+            let last = Date.now();
+            setInterval(() => {
+                const now = Date.now();
+                const late = now - last - 100;
+                last = now;
+                if (late >= 250) log(`[stall] event loop blocked ${late} ms`, YELLOW);
+            }, 100).unref();
+        }
 
         // SIGUSR1 = restart tunnel (used by `hop health --restart`)
         process.on('SIGUSR1', () => {

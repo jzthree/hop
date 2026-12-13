@@ -18680,9 +18680,42 @@ happens until someone clicks it.
         // into a fresh terminal immediately; the WS snapshot supersedes it.
         // Other machines: which are set up and connected; a session made on one.
         if (parsedUrl.pathname === '/api/machines' && req.method === 'GET') {
+            let link = null;
+            try { const c = JSON.parse(fs.readFileSync(MACHINE_LINK_CONF, 'utf8')); link = { url: c.url, as: machineLinkSelfName() }; } catch (e) { /* not linked */ }
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ machines: machines.list() }));
+            res.end(JSON.stringify({ machines: machines.list(), link }));
             return;
+        }
+        // Settings → Other machines. Only a person: a token is a key to this
+        // hop's address, not something an agent hands out or uses.
+        const machineOp = parsedUrl.pathname.match(/^\/api\/machines\/(add|remove|join|leave)$/);
+        if (machineOp && req.method === 'POST') {
+            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+            if (resolveActor(req) === 'agent') return reply(403, { error: 'Machines are set up by a person, in Settings or with hop machine.' });
+            const body = (await readRequestJson(req)) || {};
+            try {
+                if (machineOp[1] === 'add') {
+                    const name = String(body.name || '').trim().toLowerCase();
+                    const token = machines.add(name);
+                    let url = '';
+                    try { url = JSON.parse(fs.readFileSync(path.join(HOME_DIR, '.tunnel-state'), 'utf8')).url || ''; } catch (e) { /* none */ }
+                    return reply(200, { ok: true, name, command: `hop machine join ${url} ${token}` });
+                }
+                if (machineOp[1] === 'remove') return reply(200, { ok: machines.remove(String(body.name || '')) });
+                if (machineOp[1] === 'join') {
+                    const u = String(body.url || '').trim().replace(/\/+$/, ''), t = String(body.token || '').trim();
+                    if (!/^https?:\/\/[^\s]+$/.test(u) || !/^hopm_[a-z0-9-]+_[A-Za-z0-9_-]+$/.test(t)) return reply(400, { error: 'An address (https://…) and a hopm_… token, as hop machine add printed them.' });
+                    writePrivateFile(MACHINE_LINK_CONF, JSON.stringify({ url: u, token: t }));
+                    stopMachineLink();
+                    startMachineLink();
+                    return reply(200, { ok: true });
+                }
+                stopMachineLink();
+                try { fs.unlinkSync(MACHINE_LINK_CONF); } catch (e) { /* none */ }
+                return reply(200, { ok: true });
+            } catch (e) {
+                return reply(400, { error: e.message });
+            }
         }
         if (parsedUrl.pathname === '/api/machines/sessions' && req.method === 'POST') {
             const body = (await readRequestJson(req)) || {};

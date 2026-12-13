@@ -94,6 +94,98 @@ const Section = ({ id, title, children }: { id: string; title: string; children:
   </section>
 );
 
+type MachineRow = { name: string; connected: boolean; sessions: number | null };
+type MachinesInfo = { machines: MachineRow[]; link: { url: string; as: string | null } | null };
+const postJson = (url: string, body: unknown) =>
+  fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+    .catch(() => ({ ok: false, data: { error: "hop did not answer" } }));
+
+/**
+ * Other computers: each runs its own hop at its own address, and each lists
+ * the other's sessions. Here: the ones linked to this hop (add / remove), and
+ * which hop this machine links to (paste the command another hop printed).
+ */
+const MachinesSection = ({ say, copy }: { say: (t: string) => void; copy: (t: string, what: string) => void }) => {
+  const [info, setInfo] = useState<MachinesInfo | null>(null);
+  const [newName, setNewName] = useState("");
+  const [made, setMade] = useState<string | null>(null);
+  const [joinText, setJoinText] = useState("");
+  const load = () => {
+    fetch("/api/machines", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setInfo(d); }).catch(() => {});
+  };
+  useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, []);
+  const add = async () => {
+    const name = newName.trim().toLowerCase();
+    if (!name) return;
+    const r = await postJson("/api/machines/add", { name });
+    if (!r.ok) { say(r.data.error || "That didn't work"); return; }
+    setMade(r.data.command); setNewName(""); load();
+  };
+  const remove = async (m: MachineRow) => {
+    if (!window.confirm(`Remove ${m.name}? Its link is cut and its token stops working; its own hop and sessions are untouched.`)) return;
+    const r = await postJson("/api/machines/remove", { name: m.name });
+    say(r.ok ? `Removed ${m.name}` : "That didn't work"); load();
+  };
+  const join = async () => {
+    const m = joinText.trim().match(/(https?:\/\/\S+)\s+(hopm_\S+)/);
+    if (!m) { say("Paste the whole command another hop showed: hop machine join https://… hopm_…"); return; }
+    const r = await postJson("/api/machines/join", { url: m[1], token: m[2] });
+    if (!r.ok) { say(r.data.error || "That didn't work"); return; }
+    setJoinText(""); say("Linking…"); window.setTimeout(load, 3000);
+  };
+  const leave = async () => {
+    if (!info?.link || !window.confirm(`Stop linking to ${info.link.url}? That hop no longer lists this machine's sessions.`)) return;
+    await postJson("/api/machines/leave", {}); load();
+  };
+  return (
+    <Section id="machines" title="Other machines">
+      <Row wide title="Linked here" note="Computers whose sessions this hop lists, each named after its machine. Each keeps running on its own when this one is down.">
+        <div className="set-list">
+          {info === null && <span className="set-item-meta">Loading…</span>}
+          {info && info.machines.length === 0 && <span className="set-item-meta">None yet.</span>}
+          {(info?.machines || []).map((m) => (
+            <div key={m.name} className="set-item">
+              <span className="set-item-main">{m.name}</span>
+              <span className="set-item-meta">{m.connected ? `connected${m.sessions != null ? ` · ${m.sessions} session${m.sessions === 1 ? "" : "s"}` : ""}` : "not connected"}</span>
+              <button type="button" className="set-btn quiet danger" onClick={() => { void remove(m); }}>Remove</button>
+            </div>
+          ))}
+          <form className="set-name-edit" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+            <input value={newName} maxLength={31} placeholder="machine name, e.g. aurora-pc" aria-label="New machine name"
+                   onChange={(e) => setNewName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))} />
+            <button type="submit" className="set-btn" disabled={!newName.trim()}>Add a machine</button>
+          </form>
+          {made && (
+            <div className="set-item">
+              <span className="set-item-main">Run this on the other computer (with hop installed). It is shown only now.</span>
+              <span className="set-item-meta"><code className="set-addr">{made}</code></span>
+              <button type="button" className="set-btn" onClick={() => copy(made, "the command")}>Copy</button>
+            </div>
+          )}
+        </div>
+      </Row>
+      <Row wide title="This machine links to" note="Another hop that lists this machine's sessions. Paste the command its Settings showed.">
+        <div className="set-list">
+          {info?.link ? (
+            <div className="set-item">
+              <span className="set-item-main">{info.link.url.replace(/^https?:\/\//, "")}</span>
+              <span className="set-item-meta">{info.link.as ? `as ${info.link.as}` : ""}</span>
+              <button type="button" className="set-btn quiet danger" onClick={() => { void leave(); }}>Stop</button>
+            </div>
+          ) : (
+            <form className="set-name-edit" onSubmit={(e) => { e.preventDefault(); void join(); }}>
+              <input value={joinText} placeholder="hop machine join https://… hopm_…" aria-label="Join command"
+                     onChange={(e) => setJoinText(e.target.value)} />
+              <button type="submit" className="set-btn" disabled={!joinText.trim()}>Link</button>
+            </form>
+          )}
+        </div>
+      </Row>
+    </Section>
+  );
+};
+
 const LOGINS_SHOWN = 5;
 /** A time the daemon sent as ms or as ISO text; 0 when there is none. */
 const msOf = (t?: number | string | null) => {
@@ -309,6 +401,8 @@ export const SettingsPage = (p: Props) => {
             </div>
           </Row>
         </Section>
+
+        <MachinesSection say={say} copy={copy} />
 
         <Section id="about" title="About">
           <Row title="hop" note={<>build <code>{p.build}</code></>}>

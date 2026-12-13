@@ -825,6 +825,8 @@ const updateChecker = createUpdateChecker({
     log: (msg) => log(`[Update] ${msg}`, YELLOW),
 });
 const keeperUpdate = require('./lib/keeper-update');
+// Other computers whose sessions this hop lists and carries (lib/machines.js).
+const machines = require('./lib/machines').createMachines({ home: HOME_DIR, WebSocket, log: (m) => log(m, CYAN) });
 // ---- Updates and the terminal keeper (lib/keeper-update.js) ---------------
 const UPDATE_PROGRESS_FILE = path.join(HOME_DIR, 'update-progress.json');
 const PTY_KEEPER_SOURCE = path.join(__dirname, 'scripts', 'pty-keeper.js');
@@ -18002,6 +18004,14 @@ happens until someone clicks it.
                 localCliCount: s.localCliCount || 0
             }));
             const activeSessionNames = snapshot.activeDisplayNames;
+            // Other machines' sessions, each under its machine (lib/machines.js).
+            // Not to a link's own call: two hops linked both ways would ask each other forever.
+            if (!req.headers['x-hop-machine-link']) try {
+                for (const r of await machines.remoteSessions()) {
+                    sessions.push(r);
+                    if (r.active) activeSessionNames.push(r.displayName);
+                }
+            } catch (e) { /* a machine that does not answer shows nothing */ }
             const startingSessionNames = Array.from(startingSessions).map(getSessionDisplayName);
             const folders = sessionStore.order.folders
                 .map((id) => sessionStore.folders[id])
@@ -18661,6 +18671,40 @@ happens until someone clicks it.
         // API: Serialized CURRENT screen (ANSI, colors included) from the
         // room grid — the switch-time fast first paint. The client writes it
         // into a fresh terminal immediately; the WS snapshot supersedes it.
+        // Other machines: which are set up and connected; a session made on one.
+        if (parsedUrl.pathname === '/api/machines' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ machines: machines.list() }));
+            return;
+        }
+        if (parsedUrl.pathname === '/api/machines/sessions' && req.method === 'POST') {
+            const body = (await readRequestJson(req)) || {};
+            const machine = String(body.machine || '');
+            const { machine: _m, ...rest } = body;
+            try {
+                const r = await machines.rpc(machine, 'POST', '/api/sessions', rest);
+                const made = r.body && typeof r.body === 'object' ? r.body : {};
+                const inner = made.internalName || made.name;
+                res.writeHead(r.status || 502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(inner ? { ...made, name: machines.remoteName(machine, inner), internalName: machines.remoteName(machine, inner), machine } : made));
+            } catch (e) {
+                res.writeHead(e.status || 502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: e.message }));
+            }
+            return;
+        }
+        if (parsedUrl.pathname === '/api/sessions/screen' && req.method === 'GET' && machines.parseRemote(parsedUrl.query.name)) {
+            const remote = machines.parseRemote(parsedUrl.query.name);
+            try {
+                const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/screen?name=' + encodeURIComponent(remote.name));
+                res.writeHead(r.status || 502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(r.body));
+            } catch (e) {
+                res.writeHead(e.status || 502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: e.message }));
+            }
+            return;
+        }
         if (parsedUrl.pathname === '/api/sessions/screen' && req.method === 'GET') {
             const internalName = typeof parsedUrl.query.name === 'string' ? parsedUrl.query.name : '';
             if (!internalName || !SESSION_NAME_RE.test(internalName)) {
@@ -21009,6 +21053,12 @@ happens until someone clicks it.
             if (hubExt === '.html') {
                 // Room-less config: marks the page as hop-served (hub mode).
                 const hubConfig = { wsUrl: '/ws' };
+                // A session on another machine (/s/<machine>~<name>/): its page names it.
+                const remotePage = (parsedUrl.pathname || '').match(/^\/s\/([^/]+)\/?$/);
+                if (remotePage) {
+                    let n = ''; try { n = decodeURIComponent(remotePage[1]); } catch (e) { /* not a name */ }
+                    if (machines.parseRemote(n)) hubConfig.room = n;
+                }
                 const hubUsername = resolveRequestUsername(req);
                 if (hubUsername) hubConfig.name = hubUsername;
                 hubContent = Buffer.from(
@@ -21218,6 +21268,10 @@ happens until someone clicks it.
         const parsedUrl = url.parse(req.url, true);
         const cookies = cookie.parse(req.headers.cookie || '');
 
+        // Another machine's link and its terminal streams: their own token,
+        // which is no sign-in here (lib/machines.js).
+        if (machines.handleUpgrade(req, socket, head, parsedUrl.pathname, parsedUrl.query)) return;
+
         // Auth via a per-device session (cookie / Bearer / ?token=) or the
         // daemon secret from a local hop process (Bearer, or ?token= on a
         // direct loopback connection — how the local CLI attaches).
@@ -21258,6 +21312,9 @@ happens until someone clicks it.
         let sessionInfo = null;
 
         if (parsedUrl.pathname === '/ws') {
+            // A session on another machine: carried to its own hop.
+            const remote = machines.parseRemote(parsedUrl.query.room);
+            if (remote) { machines.attach(req, socket, head, remote, parsedUrl.query); return; }
             // Hay CLI format: /ws?room=X
             const roomParam = parsedUrl.query.room;
             if (roomParam && typeof roomParam === 'string') {
@@ -23352,7 +23409,7 @@ async function attachToAllSessions(existingTunnel) {
 }
 
 const KNOWN_COMMANDS = [
-    'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
+    'machine', 'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
     'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
     'mail', 'registration', 'canonical', 'desktop'
@@ -23504,6 +23561,13 @@ const HELP_SECTIONS = [
     { title: 'Client mode (for users)', lines: [
         `hop client <credentials>  Run tunnel with exported credentials`,
     ] },
+    { title: 'Other machines', lines: [
+        `hop machine add <name>    Let another computer join this hop's address; prints the command to run there`,
+        `hop machine ls            The machines set up here, and which are connected`,
+        `hop machine rm <name>     Remove one (its link is cut and its token stops working)`,
+        `hop machine join <url> <token>  On the other computer: link its hop to that address (kept across restarts)`,
+        `hop machine leave         On the other computer: stop linking`,
+    ] },
     { title: 'Remote desktop', lines: [
         `hop desktop               Show whether the desktop is shared through hop`,
         `hop desktop on [--port N] Share this machine's VNC server (macOS Screen Sharing) in hop`,
@@ -23541,6 +23605,75 @@ const HELP_SECTIONS = [
     ] },
 ];
 
+// ---- hop machine: another computer under this hop's address --------------
+const MACHINE_LINK_CONF = path.join(HOME_DIR, '.machine-link');
+const MACHINE_LINK_LOG = path.join(HOME_DIR, 'logs', 'machine-link.log');
+/** The link process (scripts/machine-link.js), started detached unless one runs. */
+function startMachineLink() {
+    if (!fs.existsSync(MACHINE_LINK_CONF)) return null;
+    const pidFile = path.join(HOME_DIR, 'machine-link.pid');
+    try { const pid = Number(fs.readFileSync(pidFile, 'utf8')); if (pid > 0) { process.kill(pid, 0); return pid; } } catch (e) { /* not running */ }
+    fs.mkdirSync(path.dirname(MACHINE_LINK_LOG), { recursive: true });
+    const out = fs.openSync(MACHINE_LINK_LOG, 'a');
+    const child = spawn(process.execPath, [path.join(__dirname, 'scripts', 'machine-link.js')], { detached: true, stdio: ['ignore', out, out], env: process.env });
+    child.unref();
+    fs.writeFileSync(pidFile, String(child.pid));
+    return child.pid;
+}
+function stopMachineLink() {
+    const pidFile = path.join(HOME_DIR, 'machine-link.pid');
+    try { const pid = Number(fs.readFileSync(pidFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGTERM'); } catch (e) { /* not running */ }
+    try { fs.unlinkSync(pidFile); } catch (e) { /* gone */ }
+}
+async function machineCommand(args) {
+    const [sub, a1, a2] = args;
+    if (sub === 'add' && a1) {
+        let token;
+        try { token = machines.add(a1); } catch (e) { log(e.message, RED); process.exit(1); }
+        let url = '';
+        try { url = JSON.parse(fs.readFileSync(path.join(HOME_DIR, '.tunnel-state'), 'utf8')).url || ''; } catch (e) { /* not running */ }
+        log(`${a1} can join. On it, with hop installed, run (the token is shown only now):`, GREEN);
+        log(`\n  hop machine join ${url || '<this hop\'s address>'} ${token}\n`, RESET);
+        return;
+    }
+    if (sub === 'rm' && a1) {
+        log(machines.remove(a1) ? `Removed ${a1}: its token no longer works.` : `No machine named ${a1}.`, machines.list().some((m) => m.name === a1) ? RED : GREEN);
+        return;
+    }
+    if (sub === 'ls' || !sub) {
+        let rows = machines.list();
+        try {
+            const st = JSON.parse(fs.readFileSync(path.join(HOME_DIR, '.tunnel-state'), 'utf8'));
+            const r = await fetch(`http://127.0.0.1:${st.port}/api/machines`, { headers: { authorization: `Bearer ${st.sessionSecret}` } });
+            if (r.ok) rows = (await r.json()).machines;
+        } catch (e) { /* daemon not running: the registry alone */ }
+        if (!rows.length) log('No other machines. Add one with: hop machine add <name>', RESET);
+        for (const m of rows) log(`  ${m.name.padEnd(20)} ${m.connected ? GREEN + 'connected' + RESET + (m.sessions != null ? ` · ${m.sessions} sessions` : '') : DIM + 'not connected' + RESET}`, RESET);
+        if (fs.existsSync(MACHINE_LINK_CONF)) {
+            try { log(`This machine links to ${JSON.parse(fs.readFileSync(MACHINE_LINK_CONF, 'utf8')).url} (log: ${MACHINE_LINK_LOG})`, RESET); } catch (e) { /* unreadable */ }
+        }
+        return;
+    }
+    if (sub === 'join' && a1 && a2) {
+        if (!/^https?:\/\//.test(a1) || !/^hopm_/.test(a2)) { log('Usage: hop machine join <https://address> <hopm_… token>', RED); process.exit(1); }
+        fs.mkdirSync(HOME_DIR, { recursive: true });
+        fs.writeFileSync(MACHINE_LINK_CONF, JSON.stringify({ url: a1.replace(/\/+$/, ''), token: a2 }), { mode: 0o600 });
+        stopMachineLink();
+        const pid = startMachineLink();
+        log(`Linking to ${a1} (pid ${pid}). Its log: ${MACHINE_LINK_LOG}`, GREEN);
+        log(`The link starts again with this machine's hop (hop start).`, RESET);
+        return;
+    }
+    if (sub === 'leave') {
+        stopMachineLink();
+        try { fs.unlinkSync(MACHINE_LINK_CONF); } catch (e) { /* none */ }
+        log('This machine no longer links to another hop.', GREEN);
+        return;
+    }
+    log('Usage: hop machine add <name> | ls | rm <name> | join <url> <token> | leave', RED);
+    process.exit(1);
+}
+
 function printFullHelp() {
     log(`\n${BOLD}Hop - Remote Terminal Access${RESET}\n`, CYAN);
     for (const section of HELP_SECTIONS) {
@@ -23577,6 +23710,7 @@ async function main() {
     // positional args (a session name, latex) may legitimately be "help" — and
     // `hop client` keeps its own richer help text.
     const argCmd = process.argv[2];
+    if (argCmd === 'machine') { await machineCommand(process.argv.slice(3)); return; }
     if (argCmd && argCmd !== 'client' && !['--help', '-h', 'help'].includes(argCmd)
         && process.argv.slice(3).some((a) => a === '--help' || a === '-h')) {
         if (!printCommandHelp(argCmd)) {
@@ -27753,6 +27887,8 @@ async function main() {
 
         // Is a newer hop published? At boot, then daily; HOP_NO_UPDATE_CHECK=1 opts out.
         updateChecker.start();
+        // This machine's link to another hop's address, if it was joined to one.
+        try { startMachineLink(); } catch (e) { log(`[machines] link did not start: ${e.message}`, YELLOW); }
 
         // Stuck resume prompts are urgent in a way a stale tagline isn't — a
         // session sitting on one is frozen, not just unlabeled — so this runs

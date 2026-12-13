@@ -33,7 +33,9 @@ async function http(msg) {
     const l = local();
     const r = await fetch(l.base + msg.path, {
         method: msg.method || 'GET',
-        headers: { authorization: `Bearer ${l.secret}`, 'content-type': 'application/json', 'x-hop-via': 'cli', 'x-hop-machine-link': '1' },
+        // An agent's call over there stays an agent's call here: a session
+        // closed to agents stays closed to agents on other machines too.
+        headers: { authorization: `Bearer ${l.secret}`, 'content-type': 'application/json', 'x-hop-via': 'cli', 'x-hop-machine-link': '1', ...(msg.actor === 'agent' ? { 'x-hop-actor': 'agent' } : {}) },
         body: msg.body === undefined || msg.method === 'GET' ? undefined : JSON.stringify(msg.body)
     });
     const text = await r.text();

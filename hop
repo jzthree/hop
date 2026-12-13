@@ -20140,6 +20140,25 @@ happens until someone clicks it.
                 const reply = (code, obj) => { if (res.headersSent) return; res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
                 try {
                     const input = JSON.parse(body || '{}');
+                    // A session on another machine: the message goes to that
+                    // machine's hop, which queues and delivers it as its own.
+                    const remote = await machines.resolve(input.internalName || input.name);
+                    if (remote) {
+                        const sender = input.fromSession ? resolveSessionInternalName(String(input.fromSession), String(input.fromSession)) : null;
+                        const senderName = sender ? (getSessionDisplayName(sender) || sender) : null;
+                        // As that machine lists this one's sessions, so its agent can answer.
+                        const here = machineLinkSelfName();
+                        const from = input.from || (senderName ? (here ? `${senderName} (${here})` : senderName) : null);
+                        try {
+                            const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/send', {
+                                name: remote.name, text: input.text, from: from || undefined,
+                                agentOnly: input.agentOnly, mode: input.mode, replyHere: input.replyHere, app: input.app
+                            }, resolveActor(req));
+                            return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: String(r.body || 'no answer') });
+                        } catch (e) {
+                            return reply(e.status || 502, { error: e.message });
+                        }
+                    }
                     const target = resolveSessionInternalName(input.name, input.internalName);
                     if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
                     const actor = resolveActor(req);
@@ -23614,6 +23633,14 @@ const HELP_SECTIONS = [
 
 // ---- hop machine: another computer under this hop's address --------------
 const MACHINE_LINK_CONF = path.join(HOME_DIR, '.machine-link');
+/** This machine's name where it is linked (its token says: hopm_<name>_…), or null. */
+function machineLinkSelfName() {
+    try {
+        const t = String(JSON.parse(fs.readFileSync(MACHINE_LINK_CONF, 'utf8')).token || '');
+        const m = t.match(/^hopm_([a-z0-9][a-z0-9-]{0,30})_/);
+        return m ? m[1] : null;
+    } catch (e) { return null; }
+}
 const MACHINE_LINK_LOG = path.join(HOME_DIR, 'logs', 'machine-link.log');
 /** The link process (scripts/machine-link.js), started detached unless one runs. */
 function startMachineLink() {

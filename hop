@@ -5030,6 +5030,13 @@ async function runCommand(command, args, opts = {}) {
 async function checkAndInstallDependencies() {
     if (NO_TUNNEL) return; // test stack: no cloudflared needed
     log(`[1/4] Checking dependencies...`, BOLD);
+    // cloudflared already installed (any way — apt, a .deb, Homebrew): nothing
+    // to install, and no Homebrew needed. Linux machines rarely have Homebrew.
+    try {
+        await runCommand('cloudflared', ['--version'], { stdio: 'ignore' });
+        log(`  - cloudflared found.`, GREEN);
+        return;
+    } catch (e) { /* not installed: Homebrew below */ }
     try {
         await runCommand('brew', ['--version'], { stdio: 'ignore' });
     } catch (e) {

@@ -1297,11 +1297,18 @@ export class Room extends EventEmitter {
     // A wall/watch tile may size an unattended session so previews render
     // true, but must never clip a live client by forcing Claude's alternate
     // screen to the tile's grid — and never takes ownership.
+    // Only a session no person has sized yet: once someone has (opened it,
+    // typed, dragged a window), a preview shows it scaled and leaves it be.
+    // Sizing it to the tile, then back to the person's window on the next
+    // open, made the app redraw twice per visit — Antigravity reprints its
+    // whole conversation on a resize (Jian, 2026-12-12: "opening agy session
+    // still seems to go through all its history"; the phone's Sessions grid
+    // did it too, without any terminal open).
     if (client.source === "monitor") {
       const hasInteractivePeer = [...this.clients.values()].some(
         (peer) => peer.id !== client.id && peer.source !== "monitor"
       );
-      if (!hasInteractivePeer) {
+      if (!hasInteractivePeer && !this.sizedByPerson) {
         this.applySize(client, cols, rows, "monitor");
       } else if (cols !== this.activeCols || rows !== this.activeRows) {
         this.sendActiveSize(client, this.sizeOwnerId ?? client.id);
@@ -1363,8 +1370,16 @@ export class Room extends EventEmitter {
     }
   }
 
+  /** A person's window has sized this session (any size not a preview's). */
+  private sizedByPerson = false;
+
   private applySize(client: ClientState, cols: number, rows: number, why: string) {
-    if (cols !== this.activeCols || rows !== this.activeRows) this.noteResize(client, cols, rows, why);
+    if (client.source !== "monitor") this.sizedByPerson = true;
+    if (cols !== this.activeCols || rows !== this.activeRows) {
+      // Every change, one line: what is still resizing sessions, and why.
+      console.log(`[hay] room=${this.id} size ${this.activeCols}x${this.activeRows} -> ${cols}x${rows} by ${client.source || "web"}/${client.name || "?"} (${why})`);
+      this.noteResize(client, cols, rows, why);
+    }
     // Mid-respawn the old terminal is gone; the new one starts at activeCols×activeRows.
     if (!this.respawning) this.pty.resize(cols, rows);
     this.activeCols = cols;

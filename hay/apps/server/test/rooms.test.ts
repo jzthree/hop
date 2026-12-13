@@ -321,6 +321,25 @@ describe("Room", () => {
     expect(ptyInstance!.resizes.at(-1)).toEqual({ cols: 80, rows: 40 });
   });
 
+  it("a preview never resizes a session a person has sized", () => {
+    let pty: FakePty | null = null;
+    const manager = new RoomManager(() => (pty = new FakePty() as unknown as FakePty) as any);
+    const room = manager.getRoom("preview-after-person", { cols: 80, rows: 24 }, "/tmp");
+    // Opened full screen on a desktop: the session takes its window's size.
+    const desk = new FakeSocket();
+    room.attachClient({ id: "desk", name: "Desk", colorIndex: 0, cols: 180, rows: 50, sizeClaim: "attach", nudge: false }, desk);
+    expect(pty!.resizes.at(-1)).toEqual({ cols: 180, rows: 50 });
+    desk.close();
+    // Back on the Sessions grid (here or on a phone): the tile shows it
+    // scaled and leaves its size alone, so the app does not redraw.
+    const tile = new FakeSocket();
+    room.attachClient({ id: "tile", name: "Phone (wall)", source: "monitor", colorIndex: 1, cols: 60, rows: 20, nudge: false }, tile);
+    const before = pty!.resizes.length;
+    tile.emitMessage({ type: "resize", cols: 60, rows: 20, claim: "attach", user: true });
+    expect(pty!.resizes.length).toBe(before);
+    expect(findMessages(tile, "active_size").at(-1)).toMatchObject({ cols: 180, rows: 50 });
+  });
+
   it("opening a session does not take the size from an active typist", () => {
     vi.useFakeTimers();
     try {

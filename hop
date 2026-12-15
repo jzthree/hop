@@ -16503,6 +16503,46 @@ function renderDelimited(src, title, delim, theme) {
     return viewPageShell(title, html, theme);
 }
 
+// INSTALL LINKS for the phone app. Jian, away from home wifi with TestFlight
+// shut (his Apple membership lapsed), said "sure" to a download link
+// (2026-12-15). iOS fetches the itms-services manifest and the .ipa itself,
+// outside Safari and so without the sign-in cookie: these files must be
+// reachable signed out. Only files an agent put in ~/.hop2/ota/<32 hex>/ —
+// the unguessable folder name is the key — only the three names below, and
+// only for 48 hours after the folder was made. Read-only; no listings.
+const OTA_DIR = path.join(HOME_DIR, 'ota');
+const OTA_TTL_MS = 48 * 3600 * 1000;
+const OTA_TYPES = {
+    'index.html': 'text/html; charset=utf-8',
+    'manifest.plist': 'text/xml; charset=utf-8',
+    'hop.ipa': 'application/octet-stream'
+};
+function serveOtaFile(req, res, pathname) {
+    const notFound = () => {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+    };
+    const m = /^\/ota\/([0-9a-f]{32})\/([a-z.]*)$/.exec(pathname);
+    const name = m && (m[2] || 'index.html');
+    if (!m || !Object.prototype.hasOwnProperty.call(OTA_TYPES, name)) return notFound();
+    const dir = path.join(OTA_DIR, m[1]);
+    const file = path.join(dir, name);
+    let dirStat, fileStat;
+    try {
+        dirStat = fs.lstatSync(dir);
+        fileStat = fs.lstatSync(file);
+    } catch {
+        return notFound();
+    }
+    const made = dirStat.birthtimeMs || dirStat.mtimeMs;
+    // lstat, not stat: a symlink is neither a folder nor a file here, so
+    // nothing outside ~/.hop2/ota can be reached through one.
+    if (!dirStat.isDirectory() || !fileStat.isFile() || Date.now() - made > OTA_TTL_MS) return notFound();
+    res.writeHead(200, { 'Content-Type': OTA_TYPES[name], 'Content-Length': fileStat.size });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+}
+
 function startAuthProxy(authEmitter) {
     migrateLegacyViews();
     log(`[2/4] Starting Session Manager on port ${PROXY_PORT}...`, BOLD);
@@ -16743,6 +16783,12 @@ function startAuthProxy(authEmitter) {
                 url: `https://${canonicalHost}/api/handoff/redeem?token=${encodeURIComponent(token)}`,
                 expiresInMs: HANDOFF_TTL_MS
             }));
+            return;
+        }
+
+        // Phone-app install links (see serveOtaFile): reachable signed out.
+        if ((req.method === 'GET' || req.method === 'HEAD') && parsedUrl.pathname.startsWith('/ota/')) {
+            serveOtaFile(req, res, parsedUrl.pathname);
             return;
         }
 

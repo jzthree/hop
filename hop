@@ -6888,11 +6888,16 @@ function agentBinary(agent) {
 /** At start: every agent's lookup, in the background, so no sweep waits on one. */
 function warmAgentBinaries() {
     if (!agentBinCache) agentBinCache = {};
+    const usual = [path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(HOME_DIR, 'shell-integration', 'bin')];
     for (const agent of ['claude', 'codex', 'agy']) {
-        if (agentBinCache[agent]) continue;
-        agentBinCache[agent] = { bin: null, at: Date.now(), warming: true };
+        if (agentBinCache[agent] && !agentBinCache[agent].warming) continue;
+        // Where it usually is, at once (a few stat calls): the login shell's
+        // answer, which can take seconds, replaces it when it comes.
+        const quick = usual.map((d) => path.join(d, agent)).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch (e) { return false; } }) || null;
+        agentBinCache[agent] = quick ? { bin: quick, at: Date.now() } : { bin: null, at: Date.now(), warming: true };
         execFile('/bin/zsh', ['-lc', `whence -p ${agent}`], { encoding: 'utf8', timeout: 10_000 }, (err, out) => {
-            agentBinCache[agent] = { bin: err ? null : (String(out || '').trim().split('\n').pop() || null), at: Date.now() };
+            const bin = err ? null : (String(out || '').trim().split('\n').pop() || null);
+            agentBinCache[agent] = { bin: bin || quick, at: Date.now() };
         });
     }
 }
@@ -7317,8 +7322,24 @@ function noteHeldQuota(agent, dir, until, text) {
     st.held = held;
     saveAccountsState();
 }
+/**
+ * Holds also read back from hop's own record: each move or resume names the
+ * notice it acted on ("why") and the folder it came from, so a login a notice
+ * dated is known to be out even when the stop was dealt with before hop kept
+ * holds (or the hold was lost). `at` is when hop acted, at or after the
+ * notice: a little late, never early.
+ */
+function heldFromActions(agent) {
+    const out = [];
+    for (const x of loadAccountsState().actions || []) {
+        if (!x || x.agent !== agent || !x.from || !x.why || !['resume', 'move', 'model'].includes(x.kind)) continue;
+        const until = agentUsage.stopResetsAt({ at: x.at, text: x.why });
+        if (until && until > Date.now()) out.push({ agent, dir: x.from, until, text: x.why });
+    }
+    return out;
+}
 function withHeldQuota(agent, a, all) {
-    const held = Object.values(loadAccountsState().held || {}).filter((h) => h && h.agent === agent && h.until > Date.now());
+    const held = [...Object.values(loadAccountsState().held || {}), ...heldFromActions(agent)].filter((h) => h && h.agent === agent && h.until > Date.now());
     if (!held.length || !a) return a;
     const email = (x) => String(x?.login?.email || '').toLowerCase();
     const same = (dir) => {

@@ -16518,14 +16518,17 @@ const OTA_TYPES = {
     'hop.ipa': 'application/octet-stream'
 };
 function serveOtaFile(req, res, pathname) {
+    // Every request is logged: from the phone, "not found" is all anyone sees.
     const notFound = () => {
+        log(`[ota] ${req.method} ${pathname.slice(0, 120)} → 404`);
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');
     };
     // 16 hex at least: 64 bits, against a 48-hour life. Longer was too long
     // for a phone terminal — the link wrapped and a tap opened half of it
-    // (Jian: "it shows not found").
-    const m = /^\/ota\/([0-9a-f]{16,32})\/([a-z.]*)$/.exec(pathname);
+    // (Jian: "it shows not found"). The trailing slash is optional: a link
+    // tapped or copied out of a terminal loses it easily.
+    const m = /^\/ota\/([0-9a-f]{16,32})(?:\/([a-z.]*))?$/.exec(pathname);
     const name = m && (m[2] || 'index.html');
     if (!m || !Object.prototype.hasOwnProperty.call(OTA_TYPES, name)) return notFound();
     const dir = path.join(OTA_DIR, m[1]);
@@ -16541,6 +16544,7 @@ function serveOtaFile(req, res, pathname) {
     // lstat, not stat: a symlink is neither a folder nor a file here, so
     // nothing outside ~/.hop2/ota can be reached through one.
     if (!dirStat.isDirectory() || !fileStat.isFile() || Date.now() - made > OTA_TTL_MS) return notFound();
+    log(`[ota] ${req.method} ${pathname} → 200 ${fileStat.size}B ${String(req.headers['user-agent'] || '').slice(0, 60)}`);
     res.writeHead(200, { 'Content-Type': OTA_TYPES[name], 'Content-Length': fileStat.size });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);

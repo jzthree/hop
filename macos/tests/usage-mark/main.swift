@@ -53,6 +53,16 @@ check(once[0].pies[0].percent == 26 && once[0].state == .ok, "the latest of its 
 check(once[4].pies[0].percent == 3 && once[5].agent == "claude", "another plan, and another agent, are their own")
 check(once[0].line == "Codex default · me: Week 74% left", "the hover line names its folders: \(once[0].line)")
 
+// A folder out on a quota of its own stands apart from its login's others, drawn empty.
+let heldOverview: [String: Any] = ["agents": ["antigravity": [
+    ["isDefault": true, "label": "default", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": fresh, "usage": week(11)],
+    ["isDefault": false, "label": "gpta", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": fresh, "held": ["until": ms + 3600_000],
+     "usage": ["meters": [["id": "week", "label": "Week", "percent": 11.0, "resetsAt": ms + 86400_000], ["id": "notice", "label": "Quota (from its own notice)", "percent": 100.0, "resetsAt": ms + 3600_000]]]]
+]]]
+let heldMarks = UsageMark.from(overview: heldOverview, now: now)
+check(heldMarks.map(\.name) == ["default", "gpta"], "a held folder has its own circle: \(heldMarks.map(\.name))")
+check(heldMarks[1].pies[0].percent == 100, "drawn empty while held")
+
 let marks = UsageMark.from(overview: overview, now: now)
 check(marks.map(\.agent) == ["codex", "codex", "claude", "claude", "claude", "antigravity"], "provider order")
 check(marks[0].pies.count == 1 && marks[0].pies[0].percent == 92, "codex: its fullest window")

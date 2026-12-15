@@ -46,11 +46,15 @@ struct UsageMark {
         func read(_ a: [String: Any]) -> Bool { !(((a["usage"] as? [String: Any])?["meters"] as? [[String: Any]]) ?? []).isEmpty }
         func at(_ a: [String: Any]) -> Double { a["usageAt"] as? Double ?? 0 }
         var groups: [[[String: Any]]] = []
+        // A folder out on a limit of its own (a quota its notice dated; "held")
+        // is not its login's other folders: it gets its own circle.
+        func held(_ a: [String: Any]) -> Bool { a["held"] is [String: Any] }
         for a in list {
+            if held(a) { groups.append([a]); continue }
             let who = login(a).lowercased()
             // The same login on another plan is another set of limits (a person's own plan, and their team's).
             if !who.isEmpty, let i = groups.firstIndex(where: { g in
-                login(g[0]).lowercased() == who && g.allSatisfy { plan(a).isEmpty || plan($0).isEmpty || plan(a) == plan($0) }
+                !held(g[0]) && login(g[0]).lowercased() == who && g.allSatisfy { plan(a).isEmpty || plan($0).isEmpty || plan(a) == plan($0) }
             }) {
                 groups[i].append(a)
             } else {

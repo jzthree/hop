@@ -7308,7 +7308,7 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
 // (agy's "Individual quota reached … Resets in 85h" with its week at 11%;
 // Codex's "try again at Dec 18th"). Kept per login until it runs out, and
 // shown as one more meter, full until then: the accounts page, the menu bar
-// and the rotation all see the login as out, instead of "lots left" (Jian,
+// and the rotation all see the folder as out, instead of "lots left" (Jian,
 // 2026-12-14), and no session is moved onto it.
 const UNLISTED_METER_ID = 'notice';
 function noteHeldQuota(agent, dir, until, text) {
@@ -7341,13 +7341,10 @@ function heldFromActions(agent) {
 function withHeldQuota(agent, a, all) {
     const held = [...Object.values(loadAccountsState().held || {}), ...heldFromActions(agent)].filter((h) => h && h.agent === agent && h.until > Date.now());
     if (!held.length || !a) return a;
-    const email = (x) => String(x?.login?.email || '').toLowerCase();
-    const same = (dir) => {
-        if (dir === a.dir) return true;
-        const other = (all || []).find((x) => x.dir === dir);
-        return !!other && !!email(a) && email(other) === email(a) && (!a.plan || !other.plan || a.plan === other.plan);
-    };
-    const hit = held.filter((h) => same(h.dir)).sort((x, y) => y.until - x.until)[0];
+    // Its own folder only. Two folders signed in to one Google login share
+    // their meters but not this: RNAS2D, refused on gpta for 85 h, ran on at
+    // once in default, the same login (2026-12-15).
+    const hit = held.filter((h) => h.dir === a.dir).sort((x, y) => y.until - x.until)[0];
     if (!hit || !a.usage) return a;
     const meters = (a.usage.meters || []).filter((m) => m.id !== UNLISTED_METER_ID);
     meters.push({ id: UNLISTED_METER_ID, window: 'notice', label: 'Quota (from its own notice)', percent: 100, resetsAt: hit.until, model: null });

@@ -16507,7 +16507,7 @@ function renderDelimited(src, title, delim, theme) {
 // shut (his Apple membership lapsed), said "sure" to a download link
 // (2026-12-15). iOS fetches the itms-services manifest and the .ipa itself,
 // outside Safari and so without the sign-in cookie: these files must be
-// reachable signed out. Only files an agent put in ~/.hop2/ota/<32 hex>/ —
+// reachable signed out. Only files an agent put in ~/.hop2/ota/<16-32 hex>/ —
 // the unguessable folder name is the key — only the three names below, and
 // only for 48 hours after the folder was made. Read-only; no listings.
 const OTA_DIR = path.join(HOME_DIR, 'ota');
@@ -16522,7 +16522,10 @@ function serveOtaFile(req, res, pathname) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');
     };
-    const m = /^\/ota\/([0-9a-f]{32})\/([a-z.]*)$/.exec(pathname);
+    // 16 hex at least: 64 bits, against a 48-hour life. Longer was too long
+    // for a phone terminal — the link wrapped and a tap opened half of it
+    // (Jian: "it shows not found").
+    const m = /^\/ota\/([0-9a-f]{16,32})\/([a-z.]*)$/.exec(pathname);
     const name = m && (m[2] || 'index.html');
     if (!m || !Object.prototype.hasOwnProperty.call(OTA_TYPES, name)) return notFound();
     const dir = path.join(OTA_DIR, m[1]);

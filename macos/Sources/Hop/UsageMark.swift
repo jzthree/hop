@@ -60,8 +60,12 @@ struct UsageMark {
         return groups.map { g in
             var shown: [String: Any]? = nil
             for a in g where read(a) && (shown == nil || at(a) > at(shown!)) { shown = a }
-            let who = login(g[0])
-            return (shown ?? g[0], who.isEmpty ? label(g[0]) : who)
+            // Named by its folders ("default · gpta"), as Settings names them:
+            // an email hid which folder a circle was (Jian, 2026-12-14: "the
+            // menu icon does not show gpta usage").
+            var names: [String] = []
+            for a in g where !names.contains(label(a)) { names.append(label(a)) }
+            return (shown ?? g[0], names.joined(separator: " · "))
         }
     }
 

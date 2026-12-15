@@ -7294,7 +7294,43 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
         jobs.push(Promise.all((homes[agent] || []).map((h) => one(agent, h, true))).then((list) => { out[agent] = list; }));
     }
     await Promise.all(jobs);
+    for (const agent of Object.keys(out)) out[agent] = out[agent].map((a) => withHeldQuota(agent, a, out[agent]));
     return out;
+}
+
+// ---- limits no meter shows ------------------------------------------------
+// An agent's own notice can name a limit its account's meters never show
+// (agy's "Individual quota reached … Resets in 85h" with its week at 11%;
+// Codex's "try again at Dec 18th"). Kept per login until it runs out, and
+// shown as one more meter, full until then: the accounts page, the menu bar
+// and the rotation all see the login as out, instead of "lots left" (Jian,
+// 2026-12-14), and no session is moved onto it.
+const UNLISTED_METER_ID = 'notice';
+function noteHeldQuota(agent, dir, until, text) {
+    if (!dir || !until || until - Date.now() < 10 * 60_000) return;
+    const st = loadAccountsState();
+    const held = { ...(st.held || {}) };
+    for (const [k, v] of Object.entries(held)) if (!v || v.until <= Date.now()) delete held[k];
+    const key = `${agent}:${dir}`;
+    if (held[key] && held[key].until >= until && held[key].text === text) return;
+    held[key] = { agent, dir, until, text: String(text || '').slice(0, 200), at: Date.now() };
+    st.held = held;
+    saveAccountsState();
+}
+function withHeldQuota(agent, a, all) {
+    const held = Object.values(loadAccountsState().held || {}).filter((h) => h && h.agent === agent && h.until > Date.now());
+    if (!held.length || !a) return a;
+    const email = (x) => String(x?.login?.email || '').toLowerCase();
+    const same = (dir) => {
+        if (dir === a.dir) return true;
+        const other = (all || []).find((x) => x.dir === dir);
+        return !!other && !!email(a) && email(other) === email(a) && (!a.plan || !other.plan || a.plan === other.plan);
+    };
+    const hit = held.filter((h) => same(h.dir)).sort((x, y) => y.until - x.until)[0];
+    if (!hit || !a.usage) return a;
+    const meters = (a.usage.meters || []).filter((m) => m.id !== UNLISTED_METER_ID);
+    meters.push({ id: UNLISTED_METER_ID, window: 'notice', label: 'Quota (from its own notice)', percent: 100, resetsAt: hit.until, model: null });
+    return { ...a, usage: { ...a.usage, meters }, held: { until: hit.until, text: hit.text } };
 }
 
 /**
@@ -7974,6 +8010,13 @@ async function runAccountSweep() {
             if (!stop) { if (entry.agent !== 'antigravity') idle.push(entry); continue; }
             // A notice on a screen stays there after hop has dealt with it.
             if (stop.screen && loadAccountsState().actions.some((a) => a.session === entry.internalName && a.at >= stop.at)) continue;
+            // A limit its notice dates (whatever the meters show): its login is
+            // out until then. After the check above: a notice left on the
+            // screen from before a move is not the new account's.
+            if (!stop.signedOut && !stop.error) {
+                const until = agentUsage.stopResetsAt(stop);
+                if (until) noteHeldQuota(entry.agent, entry.agentHome?.dir || agentHomesLib.defaultHome(entry.agent, os.homedir()), until, stop.text);
+            }
             stopped.push({ entry, stop });
         }
         const waiting = [];

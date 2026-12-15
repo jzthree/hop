@@ -409,9 +409,19 @@ test('an agy quota notice whose countdown names a meter at 99% counts that meter
   const plan = u.planForStop({ stop, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] });
   assert.equal(plan.action, 'move');
   assert.equal(plan.target.dir, 'b');
-  // No countdown, or one that fits no meter: the meters decide as before.
+  // No countdown: the meters decide as before.
   assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
-  assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 2h0m0s.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] }).action, 'resume');
+  // A countdown that fits no meter is a limit the meters do not show: still
+  // no room here until it runs out (RNAS2D was told "it has reset" every ten
+  // minutes for days), so it moves.
+  const unlisted = u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 2h0m0s.' }, session, now: NOW, accounts: [acct('a', week(99.1, reset)), acct('b', week(20, NOW + 90 * 3600_000))] });
+  assert.equal(unlisted.action, 'move');
+  assert.equal(unlisted.target.dir, 'b');
+  // Nowhere else to go: it waits for the notice's own reset, not the meters'.
+  const alone = u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 85h13m41s.' }, session, now: NOW, accounts: [acct('a', week(11, NOW + 114 * 3600_000))] });
+  assert.notEqual(alone.action, 'resume');
+  // A countdown already run out (or about to): its room is back.
+  assert.equal(u.planForStop({ stop: { ...stop, text: 'Individual quota reached. Resets in 0h4m0s.' }, session, now: NOW, accounts: [acct('a', week(11, NOW + 114 * 3600_000))] }).action, 'resume');
 });
 
 test('an account whose meters cover other models only has no room for this one', () => {
@@ -441,4 +451,14 @@ test("agy's quota notice wrapped in a narrow pane keeps its countdown", () => {
   const wide = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h18m34s.\n> ';
   assert.equal(au.agyLimitStop(wide).text, '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h18m34s.');
   assert.equal(au.agyLimitStop('RESOURCE_EXHAUSTED (code 429)\n> ').text, 'RESOURCE_EXHAUSTED (code 429)');
+});
+
+test("a Codex limit's own clock ('try again at …') holds the session until then, whatever the meters say", () => {
+  const now = new Date(2026, 11, 14, 22, 0).getTime();
+  const stop = { at: now - 60_000, text: 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 18th, 2026 10:59 PM.' };
+  assert.equal(u.stopResetsAt(stop, now), new Date(2026, 11, 18, 22, 59).getTime());
+  assert.equal(u.stopResetsAt({ at: now, text: 'try again at 9:30 PM.' }, now), new Date(2026, 11, 15, 21, 30).getTime());
+  assert.equal(u.stopResetsAt({ at: now, text: 'try again at 11:15 PM.' }, now), new Date(2026, 11, 14, 23, 15).getTime());
+  const acct = { dir: 'a', loggedIn: true, email: 'a@example.org', pooled: true, usage: { available: true, meters: [{ id: 'week', window: 'week', percent: 30, resetsAt: now + 3 * 86400_000, model: null }] }, usageAt: now - 30_000 };
+  assert.notEqual(u.planForStop({ stop, session: { model: 'gpt-6.3-astra', homeDir: 'a' }, accounts: [acct], now }).action, 'resume');
 });

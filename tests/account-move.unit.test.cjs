@@ -206,10 +206,37 @@ test("a moved Codex session is read from the copy it writes, not the one it left
   fs.writeFileSync(path.join(day('.codex_b', '22'), `rollout-2026-11-22T10-00-00-${id}_01a2-seg.jsonl`), 'x'.repeat(5000));
   const roots = ['.codex', '.codex_b', '.codex_none'].map((r) => path.join(home, r));
   const find = vm.runInNewContext(`${fnSource('findCodexRolloutById')}; findCodexRolloutById`, {
-    fs, path, Date, accountMove: m, codexRolloutRoots: () => roots, codexRolloutFindCache: new Map(), CODEX_ROLLOUT_FIND_TTL_MS: 0
+    fs, path, Date, accountMove: m, codexRolloutRoots: () => roots, codexRolloutFindCache: new Map(), CODEX_ROLLOUT_FIND_TTL_MS: 0,
+    // Before the first index: the folder walk.
+    codexRolloutIndex: { map: null, at: 0 }, rebuildCodexRolloutIndex: () => {}
   });
   assert.equal(find(id), live);
   assert.equal(find('ffffffff-0000-7000-8000-00000000ffff'), null);
+});
+
+test("the rollout index finds a moved Codex session's live copy, and one begun since the index was built", async () => {
+  const home = tmp();
+  const day = (root, d) => { const p = path.join(home, root, 'sessions', '2026', '11', d); fs.mkdirSync(p, { recursive: true }); return p; };
+  const id = '01a159fe-0000-7000-8000-000000000002';
+  fs.writeFileSync(path.join(day('.codex', '20'), `rollout-2026-11-20T10-00-00-${id}.jsonl`), meta(id) + 'old\n');
+  const live = path.join(day('.codex_b', '20'), `rollout-2026-11-20T10-00-00-${id}.jsonl`);
+  fs.writeFileSync(live, meta(id) + 'old\n' + 'turns since the move\n'.repeat(20));
+  fs.writeFileSync(path.join(day('.codex_b', '22'), `rollout-2026-11-22T10-00-00-${id}_01a2-seg.jsonl`), 'x'.repeat(5000));
+  const roots = ['.codex', '.codex_b'].map((r) => path.join(home, r));
+  const ctx = { fs, path, Date, accountMove: m, codexRolloutRoots: () => roots, codexRolloutFindCache: new Map(), CODEX_ROLLOUT_FIND_TTL_MS: 0 };
+  const api = vm.runInNewContext(`const codexRolloutIndex = { map: null, at: 0, building: false };
+    const ROLLOUT_NAME_ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$/;
+    ${fnSource('rebuildCodexRolloutIndex')}; ${fnSource('recentCodexRolloutCopies')}; ${fnSource('findCodexRolloutById')};
+    ({ rebuildCodexRolloutIndex, findCodexRolloutById, codexRolloutIndex })`, ctx);
+  await api.rebuildCodexRolloutIndex();
+  assert.ok(api.codexRolloutIndex.map);
+  assert.equal(api.findCodexRolloutById(id), live);
+  // Started after the index was built: found in the newest day folders.
+  const fresh = '01a159fe-0000-7000-8000-000000000003';
+  const freshFile = path.join(day('.codex_b', '23'), `rollout-2026-11-23T10-00-00-${fresh}.jsonl`);
+  fs.writeFileSync(freshFile, meta(fresh));
+  assert.equal(api.findCodexRolloutById(fresh), freshFile);
+  assert.equal(api.findCodexRolloutById('ffffffff-0000-7000-8000-00000000ffff'), null);
 });
 
 test("a goal stopped at the usage limit is read from the thread's goals file", () => {

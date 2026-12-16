@@ -10443,11 +10443,14 @@ async function afterSafeguardDeclined(internalName, name, step) {
     const meta = readClaudeSessionMeta(internalName) || {};
     const stops = [...(Array.isArray(meta.safeguardStops) ? meta.safeguardStops : []), { at: new Date().toISOString(), category: step.category || null }];
     writeClaudeSessionMeta(internalName, { ...meta, internalName, safeguardStops: stops });
-    if (stops.length < SAFEGUARD_REPLACE_AT) {
+    // A replacement is never replaced: its own conversation is only the
+    // hand-off it was reading, so a second hand-off built from it carries
+    // none of the history (2026-12-16: two sessions lost theirs that way).
+    if (stops.length < SAFEGUARD_REPLACE_AT || meta.replaces) {
         const cb = checkbacks.normalizeCheckback({ session: internalName, message: 'continue', idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
         loadCheckbacks().items.push(cb);
         saveCheckbacks();
-        log(`[safeguard] ${name}: flagged ${stops.length} of ${SAFEGUARD_REPLACE_AT}${step.category ? ` [${step.category}]` : ''} — stayed on its model; "continue" queued`, YELLOW);
+        log(`[safeguard] ${name}: flagged ${stops.length}${meta.replaces ? ' (a replacement: not replaced again)' : ` of ${SAFEGUARD_REPLACE_AT}`}${step.category ? ` [${step.category}]` : ''} — stayed on its model; "continue" queued`, YELLOW);
         return { replaced: false, count: stops.length };
     }
     return replaceFlaggedSession(internalName, name, stops.length);

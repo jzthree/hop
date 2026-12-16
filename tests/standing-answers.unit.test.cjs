@@ -195,4 +195,28 @@ test("Claude Code's copy-to-this-login questions are answered for a session hop 
   // Its options changed: not the question hop knows.
   assert.equal(standingStep(owner(1).map((l) => l.replace('Change login', 'Sign in again')), 'claude', moved), null);
   assert.equal(standingStep(owner(1), 'codex', moved), null);
+  // Claude Code 2.1.348 writes its key line in lower case.
+  const lower = owner(3).map((l) => l.replace('Enter to confirm · Esc to exit', 'enter to confirm · esc to exit'));
+  assert.notDeepEqual(lower, owner(3));
+  assert.deepEqual([standingStep(lower, 'claude', moved).keys, standingStep(lower, 'claude', moved).ready], [ENTER, true]);
+});
+
+test("Claude Code's offer of an earlier model after its safeguards flagged the session is declined with Esc", () => {
+  const paused = (sel = 1) => ['⏺ Working on the analysis.', '  ⎿  2 skills available', '─'.repeat(40), 'Session paused',
+    "Opus 5.5's safeguards flagged this session. You may be seeing this for the first time: Opus 5.5 is more capable and has",
+    "stronger safeguards as a result, which can sometimes flag biology-research-adjacent work. We're improving these",
+    'safeguards to reduce the amount of incorrectly flagged messages. Edit and retry, or continue with Opus 5.',
+    'Send feedback with /feedback or learn more: https://support.claude.com/en/articles/8106465', 'Details: `[bio]`', '',
+    `${sel === 1 ? '❯' : ' '} 1. Switch to Opus 5`, `${sel === 2 ? '❯' : ' '} 2. Edit prompt and retry with Opus 5.5`, '',
+    'enter to confirm · esc to cancel'];
+  for (const sel of [1, 2]) {
+    const s = standingStep(paused(sel), 'claude', {});
+    assert.deepEqual([s.kind, s.keys, s.ready, s.category, s.offered, s.model, s.selected], ['safeguard', '\x1b', true, 'bio', 'Opus 5', 'Opus 5.5', sel]);
+    assert.match(s.said, /Esc: declined/);
+  }
+  // Quoted in a conversation, its box below: not the question.
+  assert.equal(standingStep([...paused(), '', '⏺ That was the pause.', '─'.repeat(40), '❯ ', '─'.repeat(40)], 'claude', {}), null);
+  // Other options than the two hop knows: left alone.
+  assert.equal(standingStep(paused().map((l) => l.replace('Edit prompt and retry', 'Report and retry')), 'claude', {}), null);
+  assert.equal(standingStep(paused(), 'codex', {}), null);
 });

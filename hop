@@ -9005,6 +9005,207 @@ async function openClaudeAppResume(id) {
     }
     return { ok: false, error: last };
 }
+// A new session continuing this one: the conversation forked, or, across
+// tools or with `condense`, handed off as a condensed document the new
+// agent reads first ("Continue in"). { status, body } as the API answers.
+async function forkSessionCore({ name, internalName, target, condense } = {}) {
+    const source = resolveSessionInternalName(name, internalName);
+    if (!source || !(hopSessionExists(source) || getEffectiveSessionConfig(source))) {
+        return { status: 404, body: { error: 'Session not found' } };
+    }
+    const config = getEffectiveSessionConfig(source) || {};
+    const rec = readClaudeSessionRecord(source);
+    const meta = readClaudeSessionMeta(source);
+    // The record's cwd is preferred because `claude --resume`
+    // must run where the conversation lives — but it is also
+    // the most clobber-prone of the three (hook-written on
+    // every SessionStart). A cwd inside a transcript store
+    // (~/.claude*/projects/*) is never a real workspace, so a
+    // poisoned candidate falls through to the durable ones
+    // rather than sending the fork to live among the
+    // transcripts (the Accessibility-fork incident).
+    const plausibleCwd = (c) => c && !/[\\/]\.claude[^\\/]*[\\/]projects([\\/]|$)/.test(String(c));
+    // An Antigravity conversation, when agy is what last ran
+    // here (its record is newer than any claude one).
+    const agyRec = agyRecordIsCurrent(source);
+    const cwd = [agyRec?.cwd, rec?.cwd, meta?.cwd, config.cwd].find(plausibleCwd) || undefined;
+
+    // What the source is running: a claude conversation (the
+    // SessionStart record), codex (its Stop hook's turn file
+    // names the agent and the conversation — the process name
+    // says "node" and cannot), or a plain shell.
+    const turn = readTurnInfo(source);
+    const codexId = turn?.agent === 'codex' ? codexRootThreadId(turn.sessionId) : null;
+    // A session continued from the Codex app names its thread
+    // in its record from the start; the turn file only comes
+    // with its first finished turn in hop, and until then the
+    // session read as a plain shell ("no claude or codex
+    // conversation to hand off").
+    const codexAppId = /^[0-9a-f-]{36}$/.test(String(meta?.fromCodexApp || '')) ? meta.fromCodexApp : null;
+    const runsCodex = !!codexId || !!codexAppId
+        || /codex/i.test(String(config.foregroundProcess || ''))
+        || /codex/i.test(String(getRuntimeSessionMetadata(source)?.foregroundProcess || ''));
+    const sourceKind = agyRec ? 'antigravity' : rec ? 'claude' : runsCodex ? 'codex' : 'shell';
+    const asked = typeof target === 'string' && target.trim() ? target.trim().toLowerCase() : null;
+    const wantTarget = asked === 'agy' ? 'antigravity' : asked;
+    if (wantTarget && !FORK_TARGETS.includes(wantTarget)) {
+        return { status: 400, body: { error: `Unknown fork target "${wantTarget}" — ${FORK_TARGETS.join(', ')}` } };
+    }
+    // Crossing tools is a HANDOFF, not a fork: neither tool can
+    // resume the other's transcript, so the conversation is
+    // extracted to a document the new agent reads before its
+    // first turn (scripts/trajectory-extract.js). Same tool,
+    // or no target, is the conversation fork as before —
+    // unless `condense` asks for the handoff anyway: a fresh
+    // session of the SAME agent that starts from the condensed
+    // trajectory instead of the full, context-heavy history.
+    //
+    // agy cannot fork a conversation (nor safely resume one
+    // twice), so its plain fork is the handoff too: a fresh
+    // agy that starts from the whole conversation.
+    const handoff = (!!wantTarget && (wantTarget !== sourceKind || condense === true))
+        || (!wantTarget && sourceKind === 'antigravity');
+    const receiver = wantTarget || sourceKind;
+    if (handoff && sourceKind === 'shell') {
+        return { status: 400, body: { error: 'This session has no claude, codex or antigravity conversation to hand off' } };
+    }
+    const codexRollout = sourceKind === 'codex'
+        // The app thread itself, not hop's fork of it: a fork's
+        // rollout points back at its parent instead of copying
+        // the history, so it alone reads as an empty conversation.
+        ? ((codexId && findCodexRolloutById(codexId)) || (codexAppId && findCodexRolloutById(codexAppId)) || resolveCodexTranscriptByCwd(cwd))
+        : null;
+
+    const sourceDisplay = getSessionDisplayName(source) || source;
+    const suffix = !handoff || !wantTarget ? '-fork' : wantTarget === sourceKind ? '-cont' : '-' + wantTarget;
+    // The fork's name is also its internal name, so it must be
+    // a valid one even when the source's display name is not.
+    const forkBase = SESSION_NAME_RE.test(sourceDisplay) ? sourceDisplay : sessionNameFromText(sourceDisplay);
+    let forkName = forkBase + suffix;
+    let n = 2;
+    while (isDisplayNameInUse(forkName) || hopSessionExists(toInternalSessionName(forkName))) {
+        forkName = forkBase + suffix + n;
+        n += 1;
+    }
+    // An opaque id like any new session's, not the name: the
+    // host cuts room ids to 32 characters, so a long name ran
+    // as a shorter room than its records were filed under,
+    // and a later `hop restore` took the record for a dead
+    // session and listed it as restored.
+    const forkInternal = mintSessionInternalName();
+
+    let command;
+    let kind = 'shell';
+    let extract = null;
+    const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+    if (handoff) {
+        const transcript = sourceKind === 'claude' ? resolveClaudeTranscriptPath(rec)
+            : sourceKind === 'antigravity' ? trajectoryExtract.antigravityTranscript(agyRec.sessionId, { recorded: agyRec.transcriptPath, dataDir: AGY_DATA_DIR })
+            : codexRollout;
+        if (!transcript) {
+            return { status: 404, body: { error: `No ${sourceKind} transcript found for ${sourceDisplay} to hand off` } };
+        }
+        // Budget by what the RECEIVER can hold: Codex's context is
+        // a fraction of Claude's, and a document it cannot finish
+        // reading is worse than a shorter one it can.
+        const maxChars = receiver === 'codex' ? 400000 : 800000;
+        const result = await trajectoryExtract.extractConversation(transcript, { tool: sourceKind, maxChars, cwd: sourceKind === 'antigravity' ? (agyRec.cwd || cwd) : undefined });
+        // Staged where uploads for the new session live: the
+        // one per-session directory that already exists for
+        // "a file this session is meant to read".
+        const stage = path.join(HOME_DIR, 'uploads', forkInternal);
+        fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        const extractPath = path.join(stage, `handoff-from-${forkBase}-${stamp}.md`);
+        writePrivateFile(extractPath, result.text);
+        const bytes = Buffer.byteLength(result.text);
+        const prompt = trajectoryExtract.handoffPrompt(extractPath, bytes, sourceKind);
+        // A source keeps its own launch (config dir, model,
+        // flags) when the receiver is the same tool. agy takes
+        // its first prompt with -i (interactive, not --print).
+        if (receiver === 'antigravity') {
+            const flags = agyResumeFlags(sourceKind === 'antigravity' ? agyRec.launchCmd : null);
+            // Restore, recover and working/done need hop's hooks in agy's config.
+            try { installAgyHook(); } catch (e) { /* the fork still starts */ }
+            command = [AGY_BIN, ...flags, '-i', shq(prompt)].join(' ');
+        } else {
+            const launcher = receiver === 'claude' && rec ? (rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude) : AGENT_BIN[receiver];
+            command = `${launcher} ${shq(prompt)}`;
+        }
+        kind = 'handoff';
+        extract = { path: extractPath, bytes, turns: result.turns, totalTurns: result.totalTurns };
+    } else if (rec) {
+        const base = rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude;
+        command = base + ' --resume ' + rec.sessionId + ' --fork-session';
+        kind = 'claude';
+    } else if (runsCodex) {
+        // By id — the hook's, else the rollout's — and the
+        // picker only when neither is known.
+        const rolloutId = codexId || (codexRollout ? await trajectoryExtract.codexRolloutId(codexRollout) : null);
+        command = rolloutId ? `${AGENT_BIN.codex} resume ${shq(rolloutId)}` : `${AGENT_BIN.codex} resume`;
+        kind = 'codex';
+    }
+    log(`[fork] ${sourceDisplay} (${sourceKind}) → ${forkName}: ${kind}${command ? ` — ${command.slice(0, 80)}` : ' (shell)'}`, DIM);
+    // Where the fork's OWN history starts. A claude fork's
+    // transcript opens with a copy of its source's whole
+    // conversation, at the source's times; everything hop
+    // reads from a transcript as this session's (its files,
+    // the briefing's "since you last looked") starts here,
+    // before the new process has written a line.
+    const forkedAt = new Date().toISOString();
+
+    // The fork inherits the source's origin: forking an agent
+    // worker makes another agent worker; forking your own
+    // session makes yours.
+    const createdBy = config.createdBy === 'agent' ? 'agent' : 'user';
+    await ensureExternalRuntimeSession(forkInternal, cwd, forkName, {
+        createdBy,
+        agentPermitted: config.agentPermitted === true,
+        saveDefinition: false,
+        command
+    });
+    // Filed where its source is. The effective config is the
+    // wall's own truth for the folder (saved, runtime and
+    // durable layers merged); the durable meta alone missed
+    // sessions filed before folders were written there.
+    // The fork is filed where its source is — and when the
+    // source is itself an unfiled fork, where the nearest
+    // filed ancestor is, so a fork of a fork lands beside
+    // the family instead of loose at the root.
+    const folderId = (() => {
+        let cur = source;
+        const seen = new Set();
+        for (let hops = 0; cur && hops < 8 && !seen.has(cur); hops++) {
+            seen.add(cur);
+            const cfg = getEffectiveSessionConfig(cur) || {};
+            const m = readClaudeSessionMeta(cur);
+            const fid = cfg.folderId || m?.folderId || null;
+            if (fid && sessionStore.folders[fid]) return fid;
+            cur = m?.forkedFrom || null;
+        }
+        return null;
+    })();
+    rememberRuntimeSessionMetadata(forkInternal, {
+        type: 'terminal',
+        displayName: forkName,
+        cwd,
+        createdBy,
+        folderId: folderId || undefined
+    });
+    writeClaudeSessionMeta(forkInternal, {
+        internalName: forkInternal,
+        displayName: forkName,
+        cwd,
+        createdBy,
+        folderId: folderId || undefined,
+        forkedFrom: source,
+        forkedAt,
+        createdAt: forkedAt,
+        ...(handoff ? { handoffFrom: sourceKind, handoffTo: receiver } : {})
+    });
+    return { status: 200, body: { ok: true, name: forkName, internalName: forkInternal, kind, target: receiver, extract } };
+}
+
 async function stopAndParkSession(resolved) {
     const config = getEffectiveSessionConfig(resolved);
     if (!config || config.type === 'port') return { ok: false, error: 'Session not a terminal' };
@@ -10213,7 +10414,7 @@ async function answerStanding(internalName, displayName, agent) {
             }
             // (The conversation the fork leaves behind, for what hop owes this one next.)
             if (step.kind === 'open-elsewhere') noteCodexFork(internalName, name);
-            for (const key of step.keys.match(/\x1b\[[A-D]|\r|[a-z]/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
+            for (const key of step.keys.match(/\x1b\[[A-D]|\x1b|\r|[a-z]/g) || []) { await sendTerminalInput(e2, key); await sleepMs(150); }
             // (`more`: its second question follows; both are one answer.)
             if (step.ready && !step.more) answered = step;
             await sleepMs(step.ready && step.more ? 2000 : 800);
@@ -10224,7 +10425,74 @@ async function answerStanding(internalName, displayName, agent) {
     // (Nothing was up after all: no wait is owed for it.)
     standingAnswered.set(internalName, said ? { at: now, said, times: answered ? [...seen.times, now] : seen.times } : seen);
     if (answered) log(`[standard-answer] ${name}: answered ${answered.said}`, CYAN);
+    if (answered && answered.kind === 'safeguard') {
+        try { await afterSafeguardDeclined(internalName, name, answered); }
+        catch (e) { log(`[safeguard] ${name}: ${e?.message || e}`, YELLOW); }
+    }
     return { ok: false, answered: !!answered, reason: said ? `waiting: hop answered ${said}` : 'waiting: the agent is asking a question on screen (a list to choose from)' };
+}
+// Claude Code's offer of an earlier model when its safeguards flag a
+// session (lib/standing-answers.js safeguardStep), declined. Jian,
+// 2026-12-15: "we do not accept downgrade to opus 5 and just continue, and
+// if we hit it three times cumulatively, we use the continue in feature to
+// create a fresh claude session to replace the original one (keep the
+// session name identical) - this usually fix the problem". Counted in the
+// session's record, so a restart of hop or of the session keeps the count.
+const SAFEGUARD_REPLACE_AT = 3;
+async function afterSafeguardDeclined(internalName, name, step) {
+    const meta = readClaudeSessionMeta(internalName) || {};
+    const stops = [...(Array.isArray(meta.safeguardStops) ? meta.safeguardStops : []), { at: new Date().toISOString(), category: step.category || null }];
+    writeClaudeSessionMeta(internalName, { ...meta, internalName, safeguardStops: stops });
+    if (stops.length < SAFEGUARD_REPLACE_AT) {
+        const cb = checkbacks.normalizeCheckback({ session: internalName, message: 'continue', idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
+        loadCheckbacks().items.push(cb);
+        saveCheckbacks();
+        log(`[safeguard] ${name}: flagged ${stops.length} of ${SAFEGUARD_REPLACE_AT}${step.category ? ` [${step.category}]` : ''} — stayed on its model; "continue" queued`, YELLOW);
+        return { replaced: false, count: stops.length };
+    }
+    return replaceFlaggedSession(internalName, name, stops.length);
+}
+// A fresh Claude session on the condensed conversation ("Continue in" fresh
+// Claude) takes this one's place: the same name, folder and waiting
+// messages. The flagged one is stopped and parked (resumable) as
+// "<name>-flagged".
+async function replaceFlaggedSession(internalName, name, count) {
+    const display = getSessionDisplayName(internalName) || name;
+    const fallback = (why) => {
+        const cb = checkbacks.normalizeCheckback({ session: internalName, message: 'continue', idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
+        loadCheckbacks().items.push(cb);
+        saveCheckbacks();
+        log(`[safeguard] ${display}: flagged ${count} times; could not replace it (${why}) — "continue" queued instead`, YELLOW);
+        return { replaced: false, count, error: why };
+    };
+    const r = await forkSessionCore({ internalName, target: 'claude', condense: true });
+    if (r.status !== 200 || !r.body?.ok) return fallback(r.body?.error || `fork answered ${r.status}`);
+    const fresh = r.body.internalName;
+    // What was waiting for the old session goes to the new one.
+    let moved = 0;
+    for (const c of loadCheckbacks().items) {
+        if (c.session === internalName && c.status === 'pending') { c.session = fresh; moved++; }
+    }
+    if (moved) saveCheckbacks();
+    const parked = await stopAndParkSession(internalName);
+    if (!parked.ok) log(`[safeguard] ${display}: the flagged session was not stopped (${parked.error || 'unknown'})`, YELLOW);
+    let aside = `${display}-flagged`;
+    for (let n = 2; isDisplayNameInUse(aside); n++) aside = `${display}-flagged${n}`;
+    let named = false;
+    try {
+        if (SESSION_NAME_RE.test(aside)) renameSessionDisplayName(display, aside, internalName);
+        renameSessionDisplayName(r.body.name, display, fresh);
+        named = true;
+    } catch (e) {
+        log(`[safeguard] ${display}: the new session keeps the name ${r.body.name} (${e?.message || e})`, YELLOW);
+    }
+    const now = new Date().toISOString();
+    const oldMeta = readClaudeSessionMeta(internalName) || {};
+    writeClaudeSessionMeta(internalName, { ...oldMeta, internalName, replacedBy: fresh, replacedAt: now });
+    const newMeta = readClaudeSessionMeta(fresh) || {};
+    writeClaudeSessionMeta(fresh, { ...newMeta, internalName: fresh, replaces: internalName, replacedAt: now });
+    log(`[safeguard] ${display}: flagged ${count} times — replaced by a fresh Claude session on the condensed conversation (${fresh}${named ? `, named ${display}` : `, named ${r.body.name}`}); the flagged one is parked as ${named ? aside : display}${moved ? `; ${moved} waiting message(s) moved to it` : ''}`, CYAN);
+    return { replaced: true, count, internalName: fresh, name: named ? display : r.body.name, parkedAs: named ? aside : display };
 }
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
@@ -14692,6 +14960,9 @@ const STANDING_SCREEN_RE = /Working directory · resume|Resume paused goal\?|Upd
 // "continue" was ever due to answer it. One sat ten hours that way, through
 // two resets, its own scheduled wake-ups held behind it too (2026-11-28).
 const CLAUDE_LIMIT_SCREEN_RE = /Stop and wait for limit to reset/;
+// Claude Code's offer of an earlier model after its safeguards flagged the
+// session (lib/standing-answers.js safeguardStep).
+const CLAUDE_SAFEGUARD_SCREEN_RE = /safeguards flagged this session/;
 const standingSeen = new Map(); // internalName → when the sweep first saw its question
 async function sweepStuckResumePrompts() {
     if (shuttingDown || resumeSweepBusy) return;
@@ -14712,8 +14983,8 @@ async function sweepStuckResumePrompts() {
             // Codex should be pursuing, or what Claude Code has waiting,
             // sits behind the question all the same. Its person gets a
             // minute to answer it themselves first.
-            const standingKind = STANDING_SCREEN_RE.test(screen) || CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen) ? sessionAgentKind(s.internalName) : null;
-            const asks = standingKind === 'codex' ? STANDING_SCREEN_RE.test(screen) : standingKind === 'claude' && (CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen));
+            const standingKind = STANDING_SCREEN_RE.test(screen) || CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen) || CLAUDE_SAFEGUARD_SCREEN_RE.test(screen) ? sessionAgentKind(s.internalName) : null;
+            const asks = standingKind === 'codex' ? STANDING_SCREEN_RE.test(screen) : standingKind === 'claude' && (CLAUDE_LIMIT_SCREEN_RE.test(screen) || CLAUDE_ACCOUNT_COPY_RE.test(screen) || CLAUDE_SAFEGUARD_SCREEN_RE.test(screen));
             if (asks) {
                 // (The words alone may be the transcript's: the careful read says.)
                 let c = null;
@@ -18260,211 +18531,9 @@ happens until someone clicks it.
             req.on('data', chunk => body += chunk);
             req.on('end', async () => {
                 try {
-                    const { name, internalName, target, condense } = JSON.parse(body);
-                    const source = resolveSessionInternalName(name, internalName);
-                    if (!source || !(hopSessionExists(source) || getEffectiveSessionConfig(source))) {
-                        res.writeHead(404, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: 'Session not found' }));
-                        return;
-                    }
-                    const config = getEffectiveSessionConfig(source) || {};
-                    const rec = readClaudeSessionRecord(source);
-                    const meta = readClaudeSessionMeta(source);
-                    // The record's cwd is preferred because `claude --resume`
-                    // must run where the conversation lives — but it is also
-                    // the most clobber-prone of the three (hook-written on
-                    // every SessionStart). A cwd inside a transcript store
-                    // (~/.claude*/projects/*) is never a real workspace, so a
-                    // poisoned candidate falls through to the durable ones
-                    // rather than sending the fork to live among the
-                    // transcripts (the Accessibility-fork incident).
-                    const plausibleCwd = (c) => c && !/[\\/]\.claude[^\\/]*[\\/]projects([\\/]|$)/.test(String(c));
-                    // An Antigravity conversation, when agy is what last ran
-                    // here (its record is newer than any claude one).
-                    const agyRec = agyRecordIsCurrent(source);
-                    const cwd = [agyRec?.cwd, rec?.cwd, meta?.cwd, config.cwd].find(plausibleCwd) || undefined;
-
-                    // What the source is running: a claude conversation (the
-                    // SessionStart record), codex (its Stop hook's turn file
-                    // names the agent and the conversation — the process name
-                    // says "node" and cannot), or a plain shell.
-                    const turn = readTurnInfo(source);
-                    const codexId = turn?.agent === 'codex' ? codexRootThreadId(turn.sessionId) : null;
-                    // A session continued from the Codex app names its thread
-                    // in its record from the start; the turn file only comes
-                    // with its first finished turn in hop, and until then the
-                    // session read as a plain shell ("no claude or codex
-                    // conversation to hand off").
-                    const codexAppId = /^[0-9a-f-]{36}$/.test(String(meta?.fromCodexApp || '')) ? meta.fromCodexApp : null;
-                    const runsCodex = !!codexId || !!codexAppId
-                        || /codex/i.test(String(config.foregroundProcess || ''))
-                        || /codex/i.test(String(getRuntimeSessionMetadata(source)?.foregroundProcess || ''));
-                    const sourceKind = agyRec ? 'antigravity' : rec ? 'claude' : runsCodex ? 'codex' : 'shell';
-                    const asked = typeof target === 'string' && target.trim() ? target.trim().toLowerCase() : null;
-                    const wantTarget = asked === 'agy' ? 'antigravity' : asked;
-                    if (wantTarget && !FORK_TARGETS.includes(wantTarget)) {
-                        res.writeHead(400, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: `Unknown fork target "${wantTarget}" — ${FORK_TARGETS.join(', ')}` }));
-                        return;
-                    }
-                    // Crossing tools is a HANDOFF, not a fork: neither tool can
-                    // resume the other's transcript, so the conversation is
-                    // extracted to a document the new agent reads before its
-                    // first turn (scripts/trajectory-extract.js). Same tool,
-                    // or no target, is the conversation fork as before —
-                    // unless `condense` asks for the handoff anyway: a fresh
-                    // session of the SAME agent that starts from the condensed
-                    // trajectory instead of the full, context-heavy history.
-                    //
-                    // agy cannot fork a conversation (nor safely resume one
-                    // twice), so its plain fork is the handoff too: a fresh
-                    // agy that starts from the whole conversation.
-                    const handoff = (!!wantTarget && (wantTarget !== sourceKind || condense === true))
-                        || (!wantTarget && sourceKind === 'antigravity');
-                    const receiver = wantTarget || sourceKind;
-                    if (handoff && sourceKind === 'shell') {
-                        res.writeHead(400, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: 'This session has no claude, codex or antigravity conversation to hand off' }));
-                        return;
-                    }
-                    const codexRollout = sourceKind === 'codex'
-                        // The app thread itself, not hop's fork of it: a fork's
-                        // rollout points back at its parent instead of copying
-                        // the history, so it alone reads as an empty conversation.
-                        ? ((codexId && findCodexRolloutById(codexId)) || (codexAppId && findCodexRolloutById(codexAppId)) || resolveCodexTranscriptByCwd(cwd))
-                        : null;
-
-                    const sourceDisplay = getSessionDisplayName(source) || source;
-                    const suffix = !handoff || !wantTarget ? '-fork' : wantTarget === sourceKind ? '-cont' : '-' + wantTarget;
-                    // The fork's name is also its internal name, so it must be
-                    // a valid one even when the source's display name is not.
-                    const forkBase = SESSION_NAME_RE.test(sourceDisplay) ? sourceDisplay : sessionNameFromText(sourceDisplay);
-                    let forkName = forkBase + suffix;
-                    let n = 2;
-                    while (isDisplayNameInUse(forkName) || hopSessionExists(toInternalSessionName(forkName))) {
-                        forkName = forkBase + suffix + n;
-                        n += 1;
-                    }
-                    // An opaque id like any new session's, not the name: the
-                    // host cuts room ids to 32 characters, so a long name ran
-                    // as a shorter room than its records were filed under,
-                    // and a later `hop restore` took the record for a dead
-                    // session and listed it as restored.
-                    const forkInternal = mintSessionInternalName();
-
-                    let command;
-                    let kind = 'shell';
-                    let extract = null;
-                    const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
-                    if (handoff) {
-                        const transcript = sourceKind === 'claude' ? resolveClaudeTranscriptPath(rec)
-                            : sourceKind === 'antigravity' ? trajectoryExtract.antigravityTranscript(agyRec.sessionId, { recorded: agyRec.transcriptPath, dataDir: AGY_DATA_DIR })
-                            : codexRollout;
-                        if (!transcript) {
-                            res.writeHead(404, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify({ error: `No ${sourceKind} transcript found for ${sourceDisplay} to hand off` }));
-                            return;
-                        }
-                        // Budget by what the RECEIVER can hold: Codex's context is
-                        // a fraction of Claude's, and a document it cannot finish
-                        // reading is worse than a shorter one it can.
-                        const maxChars = receiver === 'codex' ? 400000 : 800000;
-                        const result = await trajectoryExtract.extractConversation(transcript, { tool: sourceKind, maxChars, cwd: sourceKind === 'antigravity' ? (agyRec.cwd || cwd) : undefined });
-                        // Staged where uploads for the new session live: the
-                        // one per-session directory that already exists for
-                        // "a file this session is meant to read".
-                        const stage = path.join(HOME_DIR, 'uploads', forkInternal);
-                        fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
-                        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-                        const extractPath = path.join(stage, `handoff-from-${forkBase}-${stamp}.md`);
-                        writePrivateFile(extractPath, result.text);
-                        const bytes = Buffer.byteLength(result.text);
-                        const prompt = trajectoryExtract.handoffPrompt(extractPath, bytes, sourceKind);
-                        // A source keeps its own launch (config dir, model,
-                        // flags) when the receiver is the same tool. agy takes
-                        // its first prompt with -i (interactive, not --print).
-                        if (receiver === 'antigravity') {
-                            const flags = agyResumeFlags(sourceKind === 'antigravity' ? agyRec.launchCmd : null);
-                            // Restore, recover and working/done need hop's hooks in agy's config.
-                            try { installAgyHook(); } catch (e) { /* the fork still starts */ }
-                            command = [AGY_BIN, ...flags, '-i', shq(prompt)].join(' ');
-                        } else {
-                            const launcher = receiver === 'claude' && rec ? (rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude) : AGENT_BIN[receiver];
-                            command = `${launcher} ${shq(prompt)}`;
-                        }
-                        kind = 'handoff';
-                        extract = { path: extractPath, bytes, turns: result.turns, totalTurns: result.totalTurns };
-                    } else if (rec) {
-                        const base = rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude;
-                        command = base + ' --resume ' + rec.sessionId + ' --fork-session';
-                        kind = 'claude';
-                    } else if (runsCodex) {
-                        // By id — the hook's, else the rollout's — and the
-                        // picker only when neither is known.
-                        const rolloutId = codexId || (codexRollout ? await trajectoryExtract.codexRolloutId(codexRollout) : null);
-                        command = rolloutId ? `${AGENT_BIN.codex} resume ${shq(rolloutId)}` : `${AGENT_BIN.codex} resume`;
-                        kind = 'codex';
-                    }
-                    log(`[fork] ${sourceDisplay} (${sourceKind}) → ${forkName}: ${kind}${command ? ` — ${command.slice(0, 80)}` : ' (shell)'}`, DIM);
-                    // Where the fork's OWN history starts. A claude fork's
-                    // transcript opens with a copy of its source's whole
-                    // conversation, at the source's times; everything hop
-                    // reads from a transcript as this session's (its files,
-                    // the briefing's "since you last looked") starts here,
-                    // before the new process has written a line.
-                    const forkedAt = new Date().toISOString();
-
-                    // The fork inherits the source's origin: forking an agent
-                    // worker makes another agent worker; forking your own
-                    // session makes yours.
-                    const createdBy = config.createdBy === 'agent' ? 'agent' : 'user';
-                    await ensureExternalRuntimeSession(forkInternal, cwd, forkName, {
-                        createdBy,
-                        agentPermitted: config.agentPermitted === true,
-                        saveDefinition: false,
-                        command
-                    });
-                    // Filed where its source is. The effective config is the
-                    // wall's own truth for the folder (saved, runtime and
-                    // durable layers merged); the durable meta alone missed
-                    // sessions filed before folders were written there.
-                    // The fork is filed where its source is — and when the
-                    // source is itself an unfiled fork, where the nearest
-                    // filed ancestor is, so a fork of a fork lands beside
-                    // the family instead of loose at the root.
-                    const folderId = (() => {
-                        let cur = source;
-                        const seen = new Set();
-                        for (let hops = 0; cur && hops < 8 && !seen.has(cur); hops++) {
-                            seen.add(cur);
-                            const cfg = getEffectiveSessionConfig(cur) || {};
-                            const m = readClaudeSessionMeta(cur);
-                            const fid = cfg.folderId || m?.folderId || null;
-                            if (fid && sessionStore.folders[fid]) return fid;
-                            cur = m?.forkedFrom || null;
-                        }
-                        return null;
-                    })();
-                    rememberRuntimeSessionMetadata(forkInternal, {
-                        type: 'terminal',
-                        displayName: forkName,
-                        cwd,
-                        createdBy,
-                        folderId: folderId || undefined
-                    });
-                    writeClaudeSessionMeta(forkInternal, {
-                        internalName: forkInternal,
-                        displayName: forkName,
-                        cwd,
-                        createdBy,
-                        folderId: folderId || undefined,
-                        forkedFrom: source,
-                        forkedAt,
-                        createdAt: forkedAt,
-                        ...(handoff ? { handoffFrom: sourceKind, handoffTo: receiver } : {})
-                    });
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ ok: true, name: forkName, internalName: forkInternal, kind, target: receiver, extract }));
+                    const r = await forkSessionCore(JSON.parse(body));
+                    res.writeHead(r.status, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(r.body));
                 } catch (e) {
                     log(`[fork] failed: ${e?.message || e}`, RED);
                     res.writeHead(500, { 'Content-Type': 'application/json' });

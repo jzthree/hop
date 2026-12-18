@@ -10346,6 +10346,12 @@ async function answerTrustQuestion(internalName, displayName, trust, app = 'Clau
 // → a stop for the account sweep (sessionSignedOutStop), which moves it.
 const NOT_LOGGED_IN_RE = /(?:Not logged in|Login expired)\s*·\s*(?:Please\s+)?run \/login/;
 const notLoggedIn = new Map(); // internalName → { at, signedOut, relaunchedAt }
+function conversationSpeaksOfLogin(internalName) {
+    try {
+        const file = resolveClaudeTranscriptPath(readClaudeSessionRecord(internalName));
+        return !!file && /(?:Not logged in|Login expired)\s*(?:·|\\u00b7)/.test(readFileTail(file, 4 * 1024 * 1024));
+    } catch (e) { return false; }
+}
 async function checkNotLoggedIn(e, grid) {
     const n = e.internalName;
     if (!NOT_LOGGED_IN_RE.test(grid)) { notLoggedIn.delete(n); return; }
@@ -10356,14 +10362,14 @@ async function checkNotLoggedIn(e, grid) {
     const homeDir = e.agentHome?.dir || agentHomesLib.defaultHome('claude', os.homedir());
     const acc = ((await listAccounts({ agents: ['claude'], maxAgeMs: 10 * 60_000 })).claude || []).find((a) => a.dir === homeDir);
     if (!acc || !acc.login) return;
-    // Refused by its login either way: a stop for the account sweep, which
-    // moves it to another login with room (a move relaunches it, and this
-    // notice goes). Restarted in place only when it is still here ten
-    // minutes on — no other login could take it — and its own reads as
-    // signed in again.
-    seen.signedOut = true;
-    if (acc.login.loggedIn !== true) return;
-    if (now - seen.at < 10 * 60_000) return;
+    seen.signedOut = acc.login.loggedIn !== true;
+    if (seen.signedOut) return;
+    // Its login reads as signed in. A refusal its conversation ends on is
+    // the account sweep's: it moves the session. The words anywhere else in
+    // the conversation are somebody's talk about it, not a refusal: the hop
+    // session, reporting on another's login, was moved for them and sat 12
+    // hours on the question that followed (2026-12-18).
+    if (sessionStops(n, 'claude')?.signIn || conversationSpeaksOfLogin(n)) return;
     if (seen.relaunchedAt && now - seen.relaunchedAt < 3600_000) return;
     if (now - (Number(e.lastActivityAt) || 0) < 60_000) return;
     const box = await readRoomComposer(n, 'claude');
@@ -10497,7 +10503,17 @@ async function afterSafeguardDeclined(internalName, name, step) {
     // none of the history (2026-12-16: two sessions lost theirs that way).
     // Nor one already replaced once (an original brought back): a second
     // replacement would be built the same way the first one failed.
-    if (stops.length < SAFEGUARD_REPLACE_AT || meta.replaces || meta.replacedBy) {
+    // At three flags such a session is left at its input box for its person:
+    // "continue" only met the same flag again (51 times in one night for
+    // angler-codex-mechanistic-claude, 2026-12-18).
+    if (stops.length >= SAFEGUARD_REPLACE_AT && (meta.replaces || meta.replacedBy)) {
+        const items = loadCheckbacks().items;
+        const kept = items.filter((c) => !(c.session === internalName && c.status === 'pending' && c.createdBy === 'system' && c.from === 'hop' && c.message === 'continue'));
+        if (kept.length !== items.length) { loadCheckbacks().items = kept; saveCheckbacks(); }
+        log(`[safeguard] ${name}: flagged ${stops.length} times (${meta.replaces ? 'a replacement' : 'replaced once already'})${step.category ? ` [${step.category}]` : ''} — stayed on its model; left for its person, no more "continue"`, YELLOW);
+        return { replaced: false, count: stops.length, left: true };
+    }
+    if (stops.length < SAFEGUARD_REPLACE_AT) {
         const cb = checkbacks.normalizeCheckback({ session: internalName, message: 'continue', idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
         loadCheckbacks().items.push(cb);
         saveCheckbacks();
@@ -15088,7 +15104,10 @@ async function sweepStuckResumePrompts() {
             // got no "continue", so nothing stepped past them and it sat on
             // the theme picker a day (Accessibility-fork-codex-claude3,
             // 2026-12-17). The same minute for its person first.
-            if (CLAUDE_FIRST_RUN_SCREEN_RE.test(screen) && sessionAgentKind(s.internalName) === 'claude') {
+            // (And the account question, for a session hop itself moved in the
+            // last day: the careful read gives it as a first-run screen.)
+            const movedHere = CLAUDE_ACCOUNT_COPY_RE.test(screen) && Date.now() - (Number(readClaudeSessionMeta(s.internalName)?.accountAt) || 0) < 24 * 3600_000;
+            if ((CLAUDE_FIRST_RUN_SCREEN_RE.test(screen) || movedHere) && sessionAgentKind(s.internalName) === 'claude') {
                 let c = null;
                 try { c = await readRoomComposer(s.internalName, 'claude'); } catch (e) { continue; }
                 if (c && c.claudeFirstRun) {

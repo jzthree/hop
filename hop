@@ -7654,7 +7654,7 @@ function sessionSignInStop(internalName) {
 /** { at, text } when a Claude Code session's last turn ended on its login signed out (agentUsage.claudeSignInStop). */
 function sessionSignedOutStop(internalName) {
     const screen = notLoggedIn.get(internalName);
-    if (screen && screen.signedOut) return { at: screen.at, text: 'Not logged in · run /login' };
+    if (screen && screen.signedOut) return { at: screen.at, text: 'Not logged in · run /login', screen: true };
     return sessionStops(internalName, 'claude')?.signIn || null;
 }
 /** How the session's conversation ends, read from its tail: { limit, signIn }, each { at, text } or null. */
@@ -7958,7 +7958,7 @@ function sessionStillAtLimit(internalName, since = 0) {
     const agent = sessionAgentKind(internalName);
     if (agent === 'antigravity') return !(since > 0 && readPromptAt(internalName) > since);
     if (agent !== 'claude' && agent !== 'codex') return true;
-    return !!sessionLimitStop(internalName, agent) || (agent === 'codex' && !!sessionSignInStop(internalName));
+    return !!sessionLimitStop(internalName, agent) || (agent === 'codex' && !!sessionSignInStop(internalName)) || (agent === 'claude' && !!sessionStops(internalName, 'claude')?.signIn);
 }
 /**
  * Spend a banked reset on `plan.target` and, when `plan.move`, move the
@@ -8027,7 +8027,10 @@ async function runAccountSweep() {
             // has carried on since does not end on the notice, so is not here.
             if (!stop) { if (entry.agent !== 'antigravity') idle.push(entry); continue; }
             // A notice on a screen stays there after hop has dealt with it.
-            if (stop.screen && loadAccountsState().actions.some((a) => a.session === entry.internalName && a.at >= stop.at)) continue;
+            // (So does a login's refusal, in the conversation and redrawn with
+            // it: once moved, the session is waiting for its continue, not
+            // for another move.)
+            if ((stop.screen || stop.signedOut) && loadAccountsState().actions.some((a) => a.session === entry.internalName && a.at >= stop.at)) continue;
             // A limit its notice dates (whatever the meters show): its login is
             // out until then. After the check above: a notice left on the
             // screen from before a move is not the new account's.
@@ -8194,13 +8197,19 @@ async function runAccountSweep() {
                 continue;
             }
             if (!plan && stop.signedOut) {
-                // Signed in again: an ordinary stop (continue, or move if its
-                // week is full). Still signed out: no room there at all.
+                // Its login refused it ("Login expired · Please run /login",
+                // "Not logged in"): moved to another login with room, even
+                // when its own still reads as signed in — that reading comes
+                // from the folder's config, and a session sat on gpta's
+                // refusal, restarted in place and told to continue over and
+                // over (Jian, 2026-12-17: "hop should automatically switch
+                // account in case of Login expired"). Only with no other
+                // login to go to is its own tried again.
                 const own = accountsBy[agent].find((a) => a.dir === homeDir) || null;
-                const accounts = own && own.loggedIn ? accountsBy[agent]
-                    : accountsBy[agent].map((a) => (a.dir === homeDir ? { ...a, loggedIn: false, usage: { reached: true }, usageAt: Date.now() } : a));
+                const accounts = accountsBy[agent].map((a) => (a.dir === homeDir ? { ...a, loggedIn: false, usage: { reached: true }, usageAt: Date.now() } : a));
                 plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules });
-                if ((plan.action === 'wait' || plan.action === 'none') && !(own && own.loggedIn)) {
+                if ((plan.action === 'wait' || plan.action === 'none') && own && own.loggedIn) plan = null;
+                else if ((plan.action === 'wait' || plan.action === 'none') && !(own && own.loggedIn)) {
                     const label = own?.label || path.basename(homeDir);
                     if (signedOutLogged.get(entry.internalName) !== stop.at) {
                         signedOutLogged.set(entry.internalName, stop.at);
@@ -9204,6 +9213,40 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
         ...(handoff ? { handoffFrom: sourceKind, handoffTo: receiver } : {})
     });
     return { status: 200, body: { ok: true, name: forkName, internalName: forkInternal, kind, target: receiver, extract } };
+}
+
+// Kill a terminal session: its process ends and hop forgets it, while
+// recently closed keeps what it needs to bring it back.
+async function killSessionCore(resolved) {
+    const savedConfig = getSessionConfig(resolved);
+    const config = getEffectiveSessionConfig(resolved);
+        // Recently closed keeps what a kill deletes, for "bring back".
+        try { noteSessionClosing(resolved, 'killed'); } catch (e) { /* never blocks the kill */ }
+
+        // Close the terminal session if it exists
+        if (isExternalTerminalBackend()) {
+            await terminateExternalHaySession(resolved);
+        } else if (hayRooms.hasRoom(resolved)) {
+            hayRooms.closeRoom(resolved);
+        }
+
+        // Clean up internal tracking
+        if (activeSessions[resolved]) {
+            delete activeSessions[resolved];
+        }
+        clearRuntimeSessionMetadata(resolved);
+        sessionClientSummary.delete(resolved);
+
+        if (savedConfig) {
+            deleteSessionConfig(resolved);
+        } else {
+            // Runtime-only sessions skip deleteSessionConfig, so drop
+            // their rename aliases here to avoid stale resurrection...
+            pruneSessionAliasesForSession(resolved, config?.displayName);
+            // ...and their SessionStart-hook record, or `hop restore`
+            // resurrects a session the user explicitly deleted.
+            removeClaudeSessionRecord(resolved);
+        }
 }
 
 async function stopAndParkSession(resolved) {
@@ -10301,7 +10344,7 @@ async function answerTrustQuestion(internalName, displayName, trust, app = 'Clau
 // 22:38). Seen on two passes 20 s apart: login signed in again → restarted
 // in place, idle with an empty box, at most once an hour; still signed out
 // → a stop for the account sweep (sessionSignedOutStop), which moves it.
-const NOT_LOGGED_IN_RE = /Not logged in\s*·\s*(?:Please\s+)?run \/login/;
+const NOT_LOGGED_IN_RE = /(?:Not logged in|Login expired)\s*·\s*(?:Please\s+)?run \/login/;
 const notLoggedIn = new Map(); // internalName → { at, signedOut, relaunchedAt }
 async function checkNotLoggedIn(e, grid) {
     const n = e.internalName;
@@ -10313,8 +10356,14 @@ async function checkNotLoggedIn(e, grid) {
     const homeDir = e.agentHome?.dir || agentHomesLib.defaultHome('claude', os.homedir());
     const acc = ((await listAccounts({ agents: ['claude'], maxAgeMs: 10 * 60_000 })).claude || []).find((a) => a.dir === homeDir);
     if (!acc || !acc.login) return;
-    seen.signedOut = acc.login.loggedIn !== true;
-    if (seen.signedOut) return;
+    // Refused by its login either way: a stop for the account sweep, which
+    // moves it to another login with room (a move relaunches it, and this
+    // notice goes). Restarted in place only when it is still here ten
+    // minutes on — no other login could take it — and its own reads as
+    // signed in again.
+    seen.signedOut = true;
+    if (acc.login.loggedIn !== true) return;
+    if (now - seen.at < 10 * 60_000) return;
     if (seen.relaunchedAt && now - seen.relaunchedAt < 3600_000) return;
     if (now - (Number(e.lastActivityAt) || 0) < 60_000) return;
     const box = await readRoomComposer(n, 'claude');
@@ -10459,8 +10508,8 @@ async function afterSafeguardDeclined(internalName, name, step) {
 }
 // A fresh Claude session on the condensed conversation ("Continue in" fresh
 // Claude) takes this one's place: the same name, folder and waiting
-// messages. The flagged one is stopped and parked (resumable) as
-// "<name>-flagged".
+// messages. The flagged one is killed as "<name>-flagged" (recently closed
+// can bring it back).
 async function replaceFlaggedSession(internalName, name, count) {
     const display = getSessionDisplayName(internalName) || name;
     const fallback = (why) => {
@@ -10479,25 +10528,31 @@ async function replaceFlaggedSession(internalName, name, count) {
         if (c.session === internalName && c.status === 'pending') { c.session = fresh; moved++; }
     }
     if (moved) saveCheckbacks();
-    const parked = await stopAndParkSession(internalName);
-    if (!parked.ok) log(`[safeguard] ${display}: the flagged session was not stopped (${parked.error || 'unknown'})`, YELLOW);
+    // The flagged one is killed, not kept beside it (Jian, 2026-12-17:
+    // "you can kill (and auto kill these in future)"): recently closed can
+    // bring it back, and its conversation file stays. Renamed first, so the
+    // closed list does not show two of the same name.
     let aside = `${display}-flagged`;
     for (let n = 2; isDisplayNameInUse(aside); n++) aside = `${display}-flagged${n}`;
     let named = false;
     try {
         if (SESSION_NAME_RE.test(aside)) renameSessionDisplayName(display, aside, internalName);
+    } catch (e) { /* the kill still goes */ }
+    const oldMeta0 = readClaudeSessionMeta(internalName) || {};
+    writeClaudeSessionMeta(internalName, { ...oldMeta0, internalName, replacedBy: fresh, replacedAt: new Date().toISOString() });
+    try { await killSessionCore(internalName); }
+    catch (e) { log(`[safeguard] ${display}: the flagged session was not killed (${e?.message || e})`, YELLOW); }
+    try {
         renameSessionDisplayName(r.body.name, display, fresh);
         named = true;
     } catch (e) {
         log(`[safeguard] ${display}: the new session keeps the name ${r.body.name} (${e?.message || e})`, YELLOW);
     }
     const now = new Date().toISOString();
-    const oldMeta = readClaudeSessionMeta(internalName) || {};
-    writeClaudeSessionMeta(internalName, { ...oldMeta, internalName, replacedBy: fresh, replacedAt: now });
     const newMeta = readClaudeSessionMeta(fresh) || {};
     writeClaudeSessionMeta(fresh, { ...newMeta, internalName: fresh, replaces: internalName, replacedAt: now });
-    log(`[safeguard] ${display}: flagged ${count} times — replaced by a fresh Claude session on the condensed conversation (${fresh}${named ? `, named ${display}` : `, named ${r.body.name}`}); the flagged one is parked as ${named ? aside : display}${moved ? `; ${moved} waiting message(s) moved to it` : ''}`, CYAN);
-    return { replaced: true, count, internalName: fresh, name: named ? display : r.body.name, parkedAs: named ? aside : display };
+    log(`[safeguard] ${display}: flagged ${count} times — replaced by a fresh Claude session on the condensed conversation (${fresh}${named ? `, named ${display}` : `, named ${r.body.name}`}); the flagged one is killed (bring back: hop closed back ${aside})${moved ? `; ${moved} waiting message(s) moved to it` : ''}`, CYAN);
+    return { replaced: true, count, internalName: fresh, name: named ? display : r.body.name, killedAs: aside };
 }
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
@@ -14968,6 +15023,8 @@ const CLAUDE_LIMIT_SCREEN_RE = /Stop and wait for limit to reset/;
 // Claude Code's offer of an earlier model after its safeguards flagged the
 // session (lib/standing-answers.js safeguardStep).
 const CLAUDE_SAFEGUARD_SCREEN_RE = /safeguards flagged this session/;
+// Claude Code's first-run screens (lib/claude-firstrun.js firstRunStep), a cheap look first.
+const CLAUDE_FIRST_RUN_SCREEN_RE = /Choose the text style that looks best|Security notes:|Use Claude Code's terminal setup\?|Claude in Chrome/;
 const standingSeen = new Map(); // internalName → when the sweep first saw its question
 async function sweepStuckResumePrompts() {
     if (shuttingDown || resumeSweepBusy) return;
@@ -15020,6 +15077,26 @@ async function sweepStuckResumePrompts() {
                     if (Date.now() - since >= 60_000) {
                         try { await stepPastAgyFirstRun(s.internalName, s.displayName); }
                         catch (e) { log(`[agy] ${s.internalName}: failed to step past its first run (${e.message})`, YELLOW); }
+                        standingSeen.delete(s.internalName);
+                    }
+                    continue;
+                }
+            }
+            // Claude Code's first run in an account folder new to it (theme,
+            // security notes, terminal setup, Chrome) with nothing queued for
+            // the session: one hop moved between accounts while it was idle
+            // got no "continue", so nothing stepped past them and it sat on
+            // the theme picker a day (Accessibility-fork-codex-claude3,
+            // 2026-12-17). The same minute for its person first.
+            if (CLAUDE_FIRST_RUN_SCREEN_RE.test(screen) && sessionAgentKind(s.internalName) === 'claude') {
+                let c = null;
+                try { c = await readRoomComposer(s.internalName, 'claude'); } catch (e) { continue; }
+                if (c && c.claudeFirstRun) {
+                    const since = standingSeen.get(s.internalName) || Date.now();
+                    standingSeen.set(s.internalName, since);
+                    if (Date.now() - since >= 60_000) {
+                        try { await stepPastClaudeFirstRun(s.internalName, s.displayName); }
+                        catch (e) { log(`[account] ${s.internalName}: failed to step past Claude Code's first run (${e.message})`, YELLOW); }
                         standingSeen.delete(s.internalName);
                     }
                     continue;
@@ -20741,33 +20818,7 @@ happens until someone clicks it.
                         res.end(JSON.stringify({ error: 'Session not found' }));
                         return;
                     }
-                    // Recently closed keeps what a kill deletes, for "bring back".
-                    try { noteSessionClosing(resolved, 'killed'); } catch (e) { /* never blocks the kill */ }
-
-                    // Close the terminal session if it exists
-                    if (isExternalTerminalBackend()) {
-                        await terminateExternalHaySession(resolved);
-                    } else if (hayRooms.hasRoom(resolved)) {
-                        hayRooms.closeRoom(resolved);
-                    }
-
-                    // Clean up internal tracking
-                    if (activeSessions[resolved]) {
-                        delete activeSessions[resolved];
-                    }
-                    clearRuntimeSessionMetadata(resolved);
-                    sessionClientSummary.delete(resolved);
-
-                    if (savedConfig) {
-                        deleteSessionConfig(resolved);
-                    } else {
-                        // Runtime-only sessions skip deleteSessionConfig, so drop
-                        // their rename aliases here to avoid stale resurrection...
-                        pruneSessionAliasesForSession(resolved, config?.displayName);
-                        // ...and their SessionStart-hook record, or `hop restore`
-                        // resurrects a session the user explicitly deleted.
-                        removeClaudeSessionRecord(resolved);
-                    }
+                    await killSessionCore(resolved);
 
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: true, type: 'terminal' }));

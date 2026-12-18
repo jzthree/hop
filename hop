@@ -52,6 +52,7 @@ const { resolveCallerSession, sessionFromEnvLine, envFromLine, isPtyKeeper, agen
 const checkbacks = require('./lib/checkbacks');
 const claudeFirstRunLib = require('./lib/claude-firstrun');
 const standingAnswers = require('./lib/standing-answers');
+const safeguardRewind = require('./lib/safeguard-rewind');
 const pinnedAppsLib = require('./lib/pinned-apps');
 const sessionBadgesLib = require('./lib/session-badges');
 const agyHook = require('./scripts/antigravity-hook.js');
@@ -7630,6 +7631,7 @@ function readFileTail(file, bytes = 512 * 1024) {
 // and "send now" go all the same; no usage window is longer than a week, so
 // an older notice holds nothing.
 const LIMIT_HOLD_MS = 7 * 86_400_000;
+const FLAGGED_HOLD = "held: Claude's safeguards flagged this message in this session, so hop will not send it again (edit it, or send it elsewhere)";
 function heldAtLimit(cb, entry, now) {
     if (cb.ifStopped || cb.sendNow || cb.force) return null;
     const kind = entry.agent === 'antigravity' ? null : (readTurnInfo(cb.session)?.agent || entry.agent);
@@ -10495,36 +10497,121 @@ async function answerStanding(internalName, displayName, agent) {
 // session's record, so a restart of hop or of the session keeps the count.
 const SAFEGUARD_REPLACE_AT = 3;
 async function afterSafeguardDeclined(internalName, name, step) {
-    const meta = readClaudeSessionMeta(internalName) || {};
-    const stops = [...(Array.isArray(meta.safeguardStops) ? meta.safeguardStops : []), { at: new Date().toISOString(), category: step.category || null }];
-    writeClaudeSessionMeta(internalName, { ...meta, internalName, safeguardStops: stops });
-    // A replacement is never replaced: its own conversation is only the
-    // hand-off it was reading, so a second hand-off built from it carries
-    // none of the history (2026-12-16: two sessions lost theirs that way).
-    // Nor one already replaced once (an original brought back): a second
-    // replacement would be built the same way the first one failed.
-    // At three flags such a session is left at its input box for its person:
-    // "continue" only met the same flag again (51 times in one night for
-    // angler-codex-mechanistic-claude, 2026-12-18).
-    // Every session flagged three times is left for its person (Jian,
-    // 2026-12-18: "lets stop automatic replacement since it does not work"):
-    // each replacement read the flagged material again in its hand-off and
-    // was flagged in turn. replaceFlaggedSession stays for a new plan.
-    if (stops.length >= SAFEGUARD_REPLACE_AT) {
+    await sleepMs(1500); // the flag's record lands in the conversation as the dialog closes
+    const flag = claudeFlagStop(internalName) || { at: Date.now(), category: step.category || null, prompt: null };
+    return handleSafeguardFlag(internalName, name, flag);
+}
+// Claude Code drops the flagged message itself, and when the next ones are
+// flagged too it says to "rewind further back" (Jian, 2026-12-18: "help me
+// automatically rewind and prevent the same message being sent again"). So
+// for each flag: the message it stopped is never sent into this session
+// again (held where it waits, for its person to see); the conversation is
+// rewound one message further back than the time before, until the agent
+// answers again (Restore conversation only: the files on disk stay); and
+// the agent is told what happened. Six deep without an answer, it is left
+// for its person. Replacement by a fresh session is off: every replacement
+// read the flagged material again in its hand-off.
+const SAFEGUARD_REWIND_MAX = 6;
+const safeguardBusy = new Set();
+function claudeTail(internalName, bytes = 2 * 1024 * 1024) {
+    const file = resolveClaudeTranscriptPath(readClaudeSessionRecord(internalName));
+    return file ? readFileTail(file, bytes) : '';
+}
+function claudeFlagStop(internalName) {
+    try { return safeguardRewind.flagStop(claudeTail(internalName)); } catch (e) { return null; }
+}
+function promptBlocked(internalName, cb) {
+    const keys = readClaudeSessionMeta(internalName)?.blockedPrompts;
+    if (!Array.isArray(keys) || !keys.length) return false;
+    return [cb.message, messages.typedText(cb)].some((t) => { const k = safeguardRewind.promptKey(t); return k && keys.includes(k); });
+}
+async function handleSafeguardFlag(internalName, name, flag) {
+    if (safeguardBusy.has(internalName)) return { busy: true };
+    safeguardBusy.add(internalName);
+    try {
+        const meta = readClaudeSessionMeta(internalName) || {};
+        if ((Number(meta.flagHandledAt) || 0) >= flag.at && flag.at) return { seen: true };
+        const stops = [...(Array.isArray(meta.safeguardStops) ? meta.safeguardStops : []), { at: new Date(flag.at || Date.now()).toISOString(), category: flag.category || null }].slice(-50);
+        // (Not a word or two like "continue": that is never what the flag was about, and its person's own would be held.)
+        const key = flag.prompt && String(flag.prompt).replace(/\s+/g, '').length >= 16 ? safeguardRewind.promptKey(flag.prompt) : null;
+        const blocked = [...new Set([...(Array.isArray(meta.blockedPrompts) ? meta.blockedPrompts : []), ...(key ? [key] : [])])].slice(-50);
+        // Deeper each time the agent has not answered since the last rewind.
+        let tail = '';
+        try { tail = claudeTail(internalName); } catch (e) { /* depth 1 */ }
+        const prev = meta.rewind && !safeguardRewind.repliedSince(tail, Number(meta.rewind.at) || 0) ? Number(meta.rewind.depth) || 0 : 0;
+        const depth = prev + 1;
+        writeClaudeSessionMeta(internalName, { ...meta, internalName, safeguardStops: stops, blockedPrompts: blocked, flagHandledAt: flag.at || Date.now() });
+        // What hop itself queued for it ("continue") would only meet the flag again.
         const items = loadCheckbacks().items;
-        const kept = items.filter((c) => !(c.session === internalName && c.status === 'pending' && c.createdBy === 'system' && c.from === 'hop' && c.message === 'continue'));
+        const kept = items.filter((c) => !(c.session === internalName && c.status === 'pending' && c.createdBy === 'system' && c.from === 'hop' && /^continue\b/i.test(String(c.message || ''))));
         if (kept.length !== items.length) { loadCheckbacks().items = kept; saveCheckbacks(); }
-        log(`[safeguard] ${name}: flagged ${stops.length} times${meta.replaces ? ' (a replacement)' : meta.replacedBy ? ' (replaced once already)' : ''}${step.category ? ` [${step.category}]` : ''} — stayed on its model; left for its person, no more "continue"`, YELLOW);
-        return { replaced: false, count: stops.length, left: true };
-    }
-    if (stops.length < SAFEGUARD_REPLACE_AT) {
-        const cb = checkbacks.normalizeCheckback({ session: internalName, message: 'continue', idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
+        const what = key ? `"${String(flag.prompt).replace(/\s+/g, ' ').slice(0, 60)}" will not be sent to it again` : 'nothing held (a short message)';
+        if (depth > SAFEGUARD_REWIND_MAX) {
+            log(`[safeguard] ${name}: flagged again${flag.category ? ` [${flag.category}]` : ''} after rewinding ${SAFEGUARD_REWIND_MAX} messages back — left for its person; ${what}`, YELLOW);
+            return { left: true };
+        }
+        const r = await rewindClaudeConversation(internalName, name, depth);
+        if (!r.ok) {
+            log(`[safeguard] ${name}: flagged${flag.category ? ` [${flag.category}]` : ''}; ${what}; the rewind did not happen (${r.error}) — left for its person`, YELLOW);
+            return { left: true, error: r.error };
+        }
+        const m2 = readClaudeSessionMeta(internalName) || {};
+        writeClaudeSessionMeta(internalName, { ...m2, internalName, rewind: { depth: r.depth, at: Date.now() } });
+        const note = `continue — hop rewound this conversation to before ${r.depth === 1 ? 'your last message' : `the last ${r.depth} messages`} because Claude's safeguards flagged it${flag.category ? ` [${flag.category}]` : ''}; files on disk were not changed. Check the current state of your work before going on, and steer clear of what you were doing just before.`;
+        const cb = checkbacks.normalizeCheckback({ session: internalName, message: note, idle: true, queued: true, from: 'hop', createdBy: 'system' }, Date.now());
         loadCheckbacks().items.push(cb);
         saveCheckbacks();
-        log(`[safeguard] ${name}: flagged ${stops.length}${meta.replaces ? ' (a replacement: not replaced again)' : meta.replacedBy ? ' (replaced once already: not again)' : ` of ${SAFEGUARD_REPLACE_AT}`}${step.category ? ` [${step.category}]` : ''} — stayed on its model; "continue" queued`, YELLOW);
-        return { replaced: false, count: stops.length };
+        log(`[safeguard] ${name}: flagged${flag.category ? ` [${flag.category}]` : ''} — rewound ${r.depth} message(s) back (${r.before ? `to before "${r.before.slice(0, 50)}"` : 'conversation only'}); ${what}; told to continue`, CYAN);
+        return { rewound: r.depth };
+    } finally {
+        safeguardBusy.delete(internalName);
     }
-    return replaceFlaggedSession(internalName, name, stops.length);
+}
+/** Drive /rewind: `depth` messages back from the end, Restore conversation, the box emptied. */
+async function rewindClaudeConversation(internalName, name, depth) {
+    const ESC = '\x1b', CTRL_U = '\x15';
+    const rows = async () => { const c = await readRoomComposer(internalName, 'claude'); return c ? c.screen : null; };
+    let e2 = null;
+    try {
+        e2 = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'safeguard rewind', typeOnly: true });
+        try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+        await sleepMs(300);
+        const box = await readRoomComposer(internalName, 'claude');
+        if (!box || !box.state?.found || box.working) return { ok: false, error: 'no input box to type /rewind in' };
+        if (!box.state.isEmpty) return { ok: false, error: 'something is typed in its box' };
+        await sendTerminalInput(e2, '/rewind'); await sleepMs(500);
+        await sendTerminalInput(e2, '\r'); await sleepMs(1500);
+        let p = safeguardRewind.rewindPicker(await rows());
+        if (!p || !p.atCurrent) { await sendTerminalInput(e2, ESC); await sleepMs(300); await sendTerminalInput(e2, CTRL_U); return { ok: false, error: 'the rewind list did not come up' }; }
+        let moved = 0, last = p.selected;
+        for (let i = 0; i < depth; i++) {
+            await sendTerminalInput(e2, safeguardRewind.UP); await sleepMs(250);
+            p = safeguardRewind.rewindPicker(await rows());
+            if (!p) break;
+            if (p.selected === last) break; // the top: no earlier message
+            last = p.selected; moved++;
+        }
+        if (!p || p.atCurrent || !moved) { await sendTerminalInput(e2, ESC); return { ok: false, error: moved ? 'the rewind list went away' : 'there is no earlier message to rewind to' }; }
+        await sendTerminalInput(e2, '\r'); await sleepMs(1200);
+        let step = safeguardRewind.rewindConfirmStep(await rows());
+        if (step && !step.ready) {
+            for (const k of step.keys.match(/\x1b\[[AB]/g) || []) { await sendTerminalInput(e2, k); await sleepMs(200); }
+            step = safeguardRewind.rewindConfirmStep(await rows());
+        }
+        if (!step || !step.ready) { await sendTerminalInput(e2, ESC); await sleepMs(300); await sendTerminalInput(e2, ESC); return { ok: false, error: 'its "Restore conversation" choice was not found' }; }
+        await sendTerminalInput(e2, '\r'); await sleepMs(2000);
+        // The rewound message comes back into the box: never sent again.
+        for (let i = 0; i < 3; i++) {
+            const c = await readRoomComposer(internalName, 'claude');
+            if (c && c.state?.found && c.state.isEmpty) break;
+            await sendTerminalInput(e2, CTRL_U); await sleepMs(500);
+        }
+        return { ok: true, depth: moved, before: last };
+    } catch (e) {
+        return { ok: false, error: e?.message || String(e) };
+    } finally {
+        if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
+    }
 }
 // A fresh Claude session on the condensed conversation ("Continue in" fresh
 // Claude) takes this one's place: the same name, folder and waiting
@@ -11360,7 +11447,7 @@ async function attemptQueuedNow(cb) {
         if (!checkbacks.mayDeliver(cb, { phase })) return;
         const ready = await agentScreenReady(entry);
         if (!ready.ok) { if (cb.lastError !== ready.reason) { cb.lastError = ready.reason; saveCheckbacks(); } return; }
-        const held = heldAtLimit(cb, entry, Date.now());
+        const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null);
         if (held) { if (cb.lastError !== held) { cb.lastError = held; saveCheckbacks(); } return; }
         const r = await deliverIntoAgent(cb, entry, phase);
         if (applyDelivery(cb, r, Date.now(), entry.displayName || cb.session)) saveCheckbacks();
@@ -11486,7 +11573,7 @@ async function runCheckbackSweep() {
                     continue;
                 }
                 // Not into a conversation stopped at a usage limit (heldAtLimit).
-                const held = heldAtLimit(cb, entry, now);
+                const held = heldAtLimit(cb, entry, now) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null);
                 if (held) {
                     if (cb.lastError !== held) { cb.lastError = held; dirty = true; }
                     continue;
@@ -15102,6 +15189,21 @@ async function sweepStuckResumePrompts() {
                     continue;
                 }
             }
+            // A safeguard flag shown as an error above an empty box (no
+            // dialog): the same handling, once the agent is idle a minute.
+            if (CLAUDE_SAFEGUARD_SCREEN_RE.test(screen) && sessionAgentKind(s.internalName) === 'claude') {
+                const flag = claudeFlagStop(s.internalName);
+                const done = Number(readClaudeSessionMeta(s.internalName)?.flagHandledAt) || 0;
+                if (flag && flag.at > done && Date.now() - flag.at >= 60_000) {
+                    let c = null;
+                    try { c = await readRoomComposer(s.internalName, 'claude'); } catch (e) { continue; }
+                    if (c && c.state?.found && c.state.isEmpty && !c.working && !c.standing) {
+                        try { await handleSafeguardFlag(s.internalName, s.displayName || s.internalName, flag); }
+                        catch (e) { log(`[safeguard] ${s.internalName}: ${e?.message || e}`, YELLOW); }
+                        continue;
+                    }
+                }
+            }
             // Claude Code's first run in an account folder new to it (theme,
             // security notes, terminal setup, Chrome) with nothing queued for
             // the session: one hop moved between accounts while it was idle
@@ -18631,6 +18733,23 @@ happens until someone clicks it.
         // per-directory, so a codex fork opens `codex resume` (its picker)
         // in the same cwd — the closest decisive equivalent. Anything else
         // forks as a plain shell in the same cwd.
+        // Rewind a Claude session's conversation N messages (Restore
+        // conversation only), as hop does after a safeguard flag.
+        if (parsedUrl.pathname === '/api/debug/rewind' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 4096) req.destroy(); });
+            req.on('end', async () => {
+                try {
+                    const { name, internalName, depth } = JSON.parse(body || '{}');
+                    const resolved = resolveSessionInternalName(name, internalName);
+                    if (!resolved || sessionAgentKind(resolved) !== 'claude') { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'No such Claude session' })); return; }
+                    const r = await rewindClaudeConversation(resolved, getSessionDisplayName(resolved) || resolved, Math.max(1, Math.min(20, Number(depth) || 1)));
+                    res.writeHead(r.ok ? 200 : 409, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(r));
+                } catch (e) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e?.message || 'failed' })); }
+            });
+            return;
+        }
         if (parsedUrl.pathname === '/api/sessions/fork' && req.method === 'POST') {
             let body = '';
             req.on('data', chunk => body += chunk);

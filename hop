@@ -10506,11 +10506,15 @@ async function afterSafeguardDeclined(internalName, name, step) {
     // At three flags such a session is left at its input box for its person:
     // "continue" only met the same flag again (51 times in one night for
     // angler-codex-mechanistic-claude, 2026-12-18).
-    if (stops.length >= SAFEGUARD_REPLACE_AT && (meta.replaces || meta.replacedBy)) {
+    // Every session flagged three times is left for its person (Jian,
+    // 2026-12-18: "lets stop automatic replacement since it does not work"):
+    // each replacement read the flagged material again in its hand-off and
+    // was flagged in turn. replaceFlaggedSession stays for a new plan.
+    if (stops.length >= SAFEGUARD_REPLACE_AT) {
         const items = loadCheckbacks().items;
         const kept = items.filter((c) => !(c.session === internalName && c.status === 'pending' && c.createdBy === 'system' && c.from === 'hop' && c.message === 'continue'));
         if (kept.length !== items.length) { loadCheckbacks().items = kept; saveCheckbacks(); }
-        log(`[safeguard] ${name}: flagged ${stops.length} times (${meta.replaces ? 'a replacement' : 'replaced once already'})${step.category ? ` [${step.category}]` : ''} — stayed on its model; left for its person, no more "continue"`, YELLOW);
+        log(`[safeguard] ${name}: flagged ${stops.length} times${meta.replaces ? ' (a replacement)' : meta.replacedBy ? ' (replaced once already)' : ''}${step.category ? ` [${step.category}]` : ''} — stayed on its model; left for its person, no more "continue"`, YELLOW);
         return { replaced: false, count: stops.length, left: true };
     }
     if (stops.length < SAFEGUARD_REPLACE_AT) {

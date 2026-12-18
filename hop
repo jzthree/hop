@@ -828,6 +828,40 @@ const updateChecker = createUpdateChecker({
 const keeperUpdate = require('./lib/keeper-update');
 // Other computers whose sessions this hop lists and carries (lib/machines.js).
 const machines = require('./lib/machines').createMachines({ home: HOME_DIR, WebSocket, log: (m) => log(m, CYAN) });
+const partnersLib = require('./lib/partners');
+const partners = partnersLib.createPartners({ home: HOME_DIR });
+/** This hop's public address and the name it gives itself to partners. */
+function partnerSelf() {
+    let url = null;
+    try { url = JSON.parse(fs.readFileSync(path.join(HOME_DIR, '.tunnel-state'), 'utf8')).url || null; } catch (e) { /* no tunnel */ }
+    const name = String(getHopConfig().partnerName || os.userInfo().username || 'hop').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 31) || 'hop';
+    return { url, name };
+}
+async function callPartner(name, method, apiPath, body) {
+    const p = partners.get(name);
+    if (!p || !p.url || !p.outToken) { const e = new Error(`${name} is not paired yet (they run: hop partner accept <code>)`); e.status = 409; throw e; }
+    const r = await fetch(p.url + apiPath, {
+        method, headers: { 'content-type': 'application/json', 'x-hop-partner-token': p.outToken },
+        body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15_000)
+    });
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = { error: `answered ${r.status}` }; }
+    return { status: r.status, body: data };
+}
+/** A partner's message into a session shared with it: queued like any other. */
+async function queuePartnerMessage(partner, target, fromName, text) {
+    const { entry } = await sessionEntryAndPhase(target);
+    if (!entry || entry.live !== true) return { status: 409, body: { error: 'That session is not running' } };
+    const now = Date.now();
+    const cb = checkbacks.normalizeCheckback({ session: target, message: text, idle: true, queued: true, from: `${fromName || 'an agent'} (${partner})`, createdBy: 'agent' }, now);
+    Object.assign(cb, { fromPartner: partner, fromName: fromName || null });
+    loadCheckbacks().items.push(cb);
+    logAgentMessage({ id: cb.id, from: null, to: target, text: `[from ${fromName || 'an agent'} on ${partner}'s hop] ${text}`, at: now, status: 'waiting' });
+    saveCheckbacks();
+    log(`[partner] ${partner}${fromName ? `/${fromName}` : ''} → ${entry.displayName || target}: queued`, CYAN);
+    attemptQueuedNow(cb).catch(() => {});
+    return { status: 200, body: { ok: true, status: 'queued', id: cb.id } };
+}
 // ---- Updates and the terminal keeper (lib/keeper-update.js) ---------------
 const UPDATE_PROGRESS_FILE = path.join(HOME_DIR, 'update-progress.json');
 const PTY_KEEPER_SOURCE = path.join(__dirname, 'scripts', 'pty-keeper.js');
@@ -17073,6 +17107,51 @@ function startAuthProxy(authEmitter) {
         // (SelectProbe et al). Explicit headers still win outright.
         req.hopAuthVia = auth.via === 'cookie' ? 'cookie' : 'token';
 
+        // A partner's hop (lib/partners.js): its own token, and only these.
+        if (parsedUrl.pathname.startsWith('/api/partner/')) {
+            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+            const partner = partners.authenticate(req.headers['x-hop-partner-token']);
+            if (!partner) return reply(401, { error: 'Unknown partner token' });
+            const p = partners.get(partner);
+            if (p.paused && parsedUrl.pathname !== '/api/partner/hello') return reply(403, { error: `${partnerSelf().name}'s hop has paused messages from you` });
+            let body = '';
+            req.on('data', (c) => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+            req.on('end', async () => {
+                try {
+                    const input = body ? JSON.parse(body) : {};
+                    if (parsedUrl.pathname === '/api/partner/hello' && req.method === 'POST') {
+                        partners.hello(partner, input);
+                        log(`[partner] ${partner} paired (${String(input.url || '')})`, GREEN);
+                        return reply(200, { ok: true, name: partnerSelf().name });
+                    }
+                    if (parsedUrl.pathname === '/api/partner/sessions' && req.method === 'GET') {
+                        const list = (await Promise.all(partners.sharedFor(partner).map(async (x) => {
+                            const cfg = getEffectiveSessionConfig(x.internalName);
+                            if (!cfg) return null;
+                            const { entry, phase } = await sessionEntryAndPhase(x.internalName).catch(() => ({}));
+                            const running = !!(entry && entry.live === true);
+                            return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
+                        }))).filter(Boolean);
+                        return reply(200, { ok: true, sessions: list });
+                    }
+                    if (parsedUrl.pathname === '/api/partner/send' && req.method === 'POST') {
+                        const text = messages.plainText(String(input.text || '')).trim();
+                        if (!text) return reply(400, { error: 'Nothing to send' });
+                        if (text.length > partners.MAX_TEXT) return reply(413, { error: `At most ${partners.MAX_TEXT} characters` });
+                        const shared = partners.sharedFor(partner).map((x) => x.internalName);
+                        const target = shared.find((n) => n === input.to || getSessionDisplayName(n) === input.to);
+                        if (!target) return reply(404, { error: `No session "${input.to}" is shared with you` });
+                        if (!partners.take(partner)) return reply(429, { error: `At most ${partners.RATE_PER_HOUR} messages an hour` });
+                        const fromName = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
+                        const r = await queuePartnerMessage(partner, target, fromName, text);
+                        return reply(r.status, r.body);
+                    }
+                    reply(404, { error: 'Not a partner endpoint' });
+                } catch (e) { reply(400, { error: e?.message || 'Bad request' }); }
+            });
+            return;
+        }
+
         // API: Auth status (used by local CLI to wait for remote login)
         if (parsedUrl.pathname === '/api/auth' && req.method === 'GET') {
             if (!isAuthenticated) {
@@ -20693,6 +20772,59 @@ happens until someone clicks it.
             res.end(JSON.stringify({ messages: list }));
             return;
         }
+        if (parsedUrl.pathname === '/api/partners' && req.method === 'GET') {
+            const list = partners.list().map((p) => ({ ...p, shared: p.shared.map((x) => ({ ...x, name: getSessionDisplayName(x.internalName) || x.internalName })) }));
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, self: partnerSelf(), partners: list }));
+            return;
+        }
+        if (parsedUrl.pathname === '/api/partners/sessions' && req.method === 'GET') {
+            try {
+                const r = await callPartner(String(parsedUrl.query.partner || ''), 'GET', '/api/partner/sessions');
+                res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
+            } catch (e) { res.writeHead(e.status || 502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
+            return;
+        }
+        if (/^\/api\/partners\/(invite|accept|remove|pause|share)$/.test(parsedUrl.pathname) && req.method === 'POST') {
+            let body = '';
+            req.on('data', (c) => { body += c; if (body.length > 16 * 1024) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+                // Pairing and sharing are its person's to decide, never an agent's.
+                if (resolveActor(req) === 'agent') return reply(403, { error: 'Partners are set up by the person, not an agent' });
+                try {
+                    const input = body ? JSON.parse(body) : {};
+                    const op = parsedUrl.pathname.split('/').pop();
+                    if (op === 'invite') {
+                        const self = partnerSelf();
+                        const code = partners.invite(String(input.name || ''), self.url, self.name);
+                        log(`[partner] invited ${input.name}`, CYAN);
+                        return reply(200, { ok: true, code, self });
+                    }
+                    if (op === 'accept') {
+                        const a = partners.prepareAccept(input.code, input.name);
+                        const self = partnerSelf();
+                        if (!/^https:\/\//.test(String(self.url || ''))) return reply(409, { error: 'This hop has no public https address for the partner to call back' });
+                        const r = await fetch(a.url + '/api/partner/hello', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hop-partner-token': a.outToken }, body: JSON.stringify({ url: self.url, token: a.inToken }), signal: AbortSignal.timeout(15_000) });
+                        const d = await r.json().catch(() => ({}));
+                        if (!r.ok) return reply(502, { error: `The other hop said no: ${d.error || r.status}` });
+                        partners.commitAccept(a);
+                        log(`[partner] paired with ${a.name} (${a.url})`, GREEN);
+                        return reply(200, { ok: true, name: a.name, theirNameForYou: d.name || null });
+                    }
+                    if (op === 'remove') return reply(partners.remove(String(input.name || '')) ? 200 : 404, { ok: true });
+                    if (op === 'pause') return reply(partners.setPaused(String(input.name || ''), input.paused !== false) ? 200 : 404, { ok: true });
+                    if (op === 'share') {
+                        const target = resolveSessionInternalName(input.session, input.session);
+                        if (!target || !getEffectiveSessionConfig(target)) return reply(404, { error: `No session ${input.session}` });
+                        partners.share(target, String(input.partner || ''), input.on !== false, input.about);
+                        log(`[partner] ${getSessionDisplayName(target) || target}: ${input.on !== false ? 'shared with' : 'no longer shared with'} ${input.partner}`, CYAN);
+                        return reply(200, { ok: true });
+                    }
+                } catch (e) { reply(400, { error: e?.message || 'Bad request' }); }
+            });
+            return;
+        }
         if (parsedUrl.pathname === '/api/sessions/send' && req.method === 'POST') {
             let body = '';
             req.on('data', chunk => body += chunk);
@@ -20700,6 +20832,24 @@ happens until someone clicks it.
                 const reply = (code, obj) => { if (res.headersSent) return; res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
                 try {
                     const input = JSON.parse(body || '{}');
+                    // A session on a partner's hop ("<partner>/<session>"):
+                    // only from a session shared with that partner, or its person.
+                    const pm = /^([a-z0-9][a-z0-9-]{0,30})\/(.+)$/.exec(String(input.name || ''));
+                    if (pm && partners.get(pm[1])) {
+                        const fromS = input.fromSession ? resolveSessionInternalName(String(input.fromSession), String(input.fromSession)) : null;
+                        if (resolveActor(req) === 'agent' && !(fromS && partners.sharedWith(fromS, pm[1]))) {
+                            return reply(403, { error: `Only a session shared with ${pm[1]} may message their sessions. Its person can share it: hop share <session> ${pm[1]}` });
+                        }
+                        const text = String(input.text || '').replace(/[\r\n]+$/, '');
+                        try {
+                            const r = await callPartner(pm[1], 'POST', '/api/partner/send', { to: pm[2], from: fromS ? (getSessionDisplayName(fromS) || fromS) : null, text });
+                            if (r.status === 200) {
+                                logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromS, to: null, text: `[to ${pm[2]} on ${pm[1]}'s hop] ${text}`, at: Date.now(), status: 'delivered', deliveredAt: Date.now() });
+                                log(`[partner] ${fromS ? (getSessionDisplayName(fromS) || fromS) : 'you'} → ${pm[1]}/${pm[2]}: sent`, CYAN);
+                            }
+                            return reply(r.status, r.body);
+                        } catch (e) { return reply(e.status || 502, { error: e.message }); }
+                    }
                     // A session on another machine: the message goes to that
                     // machine's hop, which queues and delivers it as its own.
                     const remote = await machines.resolve(input.internalName || input.name);
@@ -23972,7 +24122,7 @@ const KNOWN_COMMANDS = [
     'machine', 'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
     'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
-    'mail', 'registration', 'canonical', 'desktop'
+    'mail', 'registration', 'canonical', 'desktop', 'partner', 'share', 'unshare'
 ];
 
 // Suggest the closest known command for typos (small edit distances only).
@@ -24123,6 +24273,10 @@ const HELP_SECTIONS = [
     ] },
     { title: 'Other machines', lines: [
         `hop machine add <name>    Let another computer join this hop's address; prints the command to run there`,
+        `hop partner invite <name> Pair with another person's hop: prints a code for them to accept`,
+        `hop partner accept <code> [name]  Accept a partner's code (their agents can then message sessions you share)`,
+        `hop partner ls|rm|pause|resume|sessions <name>  Partners, and the sessions they share with you`,
+        `hop share <session> <partner> ["what it does"]   Let a partner's agents message this session (hop unshare to stop)`,
         `hop machine ls            The machines set up here, and which are connected`,
         `hop machine rm <name>     Remove one (its link is cut and its token stops working)`,
         `hop machine join <url> <token>  On the other computer: link its hop to that address (kept across restarts)`,
@@ -24192,6 +24346,49 @@ function stopMachineLink() {
     const pidFile = path.join(HOME_DIR, 'machine-link.pid');
     try { const pid = Number(fs.readFileSync(pidFile, 'utf8')); if (pid > 0) process.kill(pid, 'SIGTERM'); } catch (e) { /* not running */ }
     try { fs.unlinkSync(pidFile); } catch (e) { /* gone */ }
+}
+async function partnerCommand(args) {
+    const [sub, a1, a2, ...rest] = args;
+    let st;
+    try { st = JSON.parse(fs.readFileSync(path.join(HOME_DIR, '.tunnel-state'), 'utf8')); } catch (e) { log('hop is not running (hop start)', RED); process.exit(1); }
+    const call = async (method, p, body) => {
+        const r = await fetch(`http://127.0.0.1:${st.port}${p}`, { method, headers: { authorization: `Bearer ${st.sessionSecret}`, 'content-type': 'application/json', 'x-hop-via': 'cli', 'x-hop-actor': 'user' }, body: body ? JSON.stringify(body) : undefined });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { log(d.error || `failed (${r.status})`, RED); process.exit(1); }
+        return d;
+    };
+    if (sub === 'invite' && a1) {
+        const d = await call('POST', '/api/partners/invite', { name: a1 });
+        log(`Give ${a1} this code. On their hop they run (it works once; their agents can message only sessions you share):`, GREEN);
+        log(`\n  hop partner accept ${d.code} ${d.self?.name || ''}\n`, RESET);
+        return;
+    }
+    if (sub === 'accept' && a1) {
+        const d = await call('POST', '/api/partners/accept', { code: a1, name: a2 });
+        log(`Paired with ${d.name}. Share a session with them: hop share <session> ${d.name} "what it does"`, GREEN);
+        return;
+    }
+    if ((sub === 'rm' || sub === 'remove') && a1) { await call('POST', '/api/partners/remove', { name: a1 }); log(`Removed ${a1}: its token no longer works here.`, GREEN); return; }
+    if ((sub === 'pause' || sub === 'resume') && a1) { await call('POST', '/api/partners/pause', { name: a1, paused: sub === 'pause' }); log(`${a1}: messages ${sub === 'pause' ? 'paused' : 'on again'}.`, GREEN); return; }
+    if (sub === 'sessions' && a1) {
+        const d = await call('GET', `/api/partners/sessions?partner=${encodeURIComponent(a1)}`);
+        if (!d.sessions?.length) log(`${a1} shares no sessions with you.`, RESET);
+        for (const x of d.sessions || []) log(`  ${a1}/${x.name}${x.agent ? ` (${x.agent})` : ''}${x.about ? ` — ${x.about}` : ''}${x.running ? '' : ' [not running]'}`, RESET);
+        return;
+    }
+    if ((sub === 'share' || sub === 'unshare') && a1 && a2) {
+        await call('POST', '/api/partners/share', { session: a1, partner: a2, on: sub === 'share', about: rest.join(' ') });
+        log(sub === 'share' ? `${a1} is shared with ${a2}: their agents can message it.` : `${a1} is no longer shared with ${a2}.`, GREEN);
+        return;
+    }
+    if (sub === 'ls' || !sub) {
+        const d = await call('GET', '/api/partners');
+        if (!d.partners.length) log('No partners. Invite one with: hop partner invite <name>', RESET);
+        for (const p of d.partners) log(`  ${p.name.padEnd(16)} ${p.paired ? (p.paused ? YELLOW + 'paused' : GREEN + 'paired') : DIM + 'invited, not yet accepted'}${RESET}${p.shared.length ? ` · shared: ${p.shared.map((x) => x.name).join(', ')}` : ''}`, RESET);
+        return;
+    }
+    log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions …   hop share|unshare <session> <partner>', RED);
+    process.exit(1);
 }
 async function machineCommand(args) {
     const [sub, a1, a2] = args;
@@ -24279,6 +24476,8 @@ async function main() {
     // `hop client` keeps its own richer help text.
     const argCmd = process.argv[2];
     if (argCmd === 'machine') { await machineCommand(process.argv.slice(3)); return; }
+    if (argCmd === 'partner') { await partnerCommand(process.argv.slice(3)); return; }
+    if (argCmd === 'share' || argCmd === 'unshare') { await partnerCommand([argCmd, ...process.argv.slice(3)]); return; }
     if (argCmd && argCmd !== 'client' && !['--help', '-h', 'help'].includes(argCmd)
         && process.argv.slice(3).some((a) => a === '--help' || a === '-h')) {
         if (!printCommandHelp(argCmd)) {
@@ -25794,13 +25993,26 @@ async function main() {
             }))
             .filter((r) => all || r.presence === 'free' || r.presence === 'busy' || r.presence === 'needs-user')
             .sort((a, b) => order[a.presence] - order[b.presence] || String(a.name).localeCompare(String(b.name)));
+        // Sessions partners share with this hop (hop partner): "<partner>/<name>".
+        // An agent sees them only where it may message them: from a session shared with that partner.
+        try {
+            const pr = await callLocalApi(state, '/api/partners', 'GET');
+            for (const p of (pr?.data?.partners || []).filter((x) => x.paired && !x.paused)) {
+                if (asAgent && me.ok && !p.shared.some((x) => x.internalName === me.session)) continue;
+                const r = await callLocalApi(state, `/api/partners/sessions?partner=${encodeURIComponent(p.name)}`, 'GET');
+                for (const x of r?.data?.sessions || []) {
+                    if (!all && x.presence === 'offline') continue;
+                    rows.push({ name: `${p.name}/${x.name}`, partner: p.name, presence: x.presence || 'free', agent: x.agent || null, about: x.about || '', agentsMayMessage: true });
+                }
+            }
+        } catch (e) { /* a partner that does not answer shows nothing */ }
         if (asJson) { console.log(JSON.stringify(rows, null, 2)); process.exit(0); }
         if (!rows.length) { log(all ? 'No sessions.' : 'No agents running. (hop who --all lists every session.)', DIM); process.exit(0); }
         const label = { free: `${GREEN}● free      ${RESET}`, busy: `${YELLOW}◐ busy      ${RESET}`, 'needs-user': `${MAGENTA}! needs user${RESET}`, shell: `${DIM}○ shell     ${RESET}`, offline: `${DIM}○ offline   ${RESET}` };
         const width = Math.min(28, Math.max(...rows.map((r) => String(r.name).length)));
         for (const r of rows) {
             const where = r.cwd ? (r.cwd === home ? '~' : r.cwd.startsWith(`${home}/`) ? `~${r.cwd.slice(home.length)}` : r.cwd) : '';
-            const what = [messages.AGENT_NAMES[r.agent], where].filter(Boolean).join(' · ');
+            const what = r.partner ? [messages.AGENT_NAMES[r.agent], `${r.partner}'s hop`, r.about].filter(Boolean).join(' · ') : [messages.AGENT_NAMES[r.agent], where].filter(Boolean).join(' · ');
             const notes = [r.you ? 'you' : '', asAgent && !r.you && !r.agentsMayMessage && r.agent ? 'closed to agents' : ''].filter(Boolean).join(', ');
             log(`  ${label[r.presence]}  ${BOLD}${String(r.name).padEnd(width)}${RESET}  ${DIM}${what}${RESET}${notes ? `  ${CYAN}(${notes})${RESET}` : ''}`, RESET);
         }

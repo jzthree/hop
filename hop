@@ -10562,7 +10562,7 @@ function claudeFlagStop(internalName) {
  */
 const recoveringCache = new Map();
 function recoveringFromFlag(internalName, cb) {
-    if (cb.createdBy === 'user' || (cb.from === 'hop' && /^continue — hop rewound/.test(String(cb.message || '')))) return false;
+    if (messages.fromItsPerson(cb) || (cb.from === 'hop' && /^continue — hop rewound/.test(String(cb.message || '')))) return false;
     const rw = readClaudeSessionMeta(internalName)?.rewind;
     const at = Number(rw?.at) || 0;
     if (!at || Date.now() - at > 6 * 3600_000) return false;

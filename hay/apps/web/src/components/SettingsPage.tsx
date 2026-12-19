@@ -112,7 +112,7 @@ const MachinesSection = ({ say, copy }: { say: (t: string) => void; copy: (t: st
   const [made, setMade] = useState<string | null>(null);
   const [joinText, setJoinText] = useState("");
   const load = () => {
-    fetch("/api/machines", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) setInfo(d); }).catch(() => {});
+    fetch("/api/machines", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (Array.isArray(d?.machines)) setInfo(d); }).catch(() => {});
   };
   useEffect(() => { load(); const t = window.setInterval(load, 5000); return () => window.clearInterval(t); }, []);
   const add = async () => {

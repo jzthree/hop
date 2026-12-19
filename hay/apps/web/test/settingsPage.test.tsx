@@ -53,6 +53,7 @@ beforeEach(() => {
     if (url === "/api/auth/sessions") return json({ ok: true, sessions: logins });
     if (url === "/api/passkeys/list") return json({ ok: true, passkeys });
     if (url === "/api/update") return json({ current: "2.4.0", latest: "2.5.0", updateAvailable: true, command: "hop update" });
+    if (url === "/api/machines") return json({ machines: [], link: null });
     if (url === "/api/instance") return json({ canonicalUrl: "https://hop.example.org" });
     if (url === "/api/accounts/signin" && !init?.method) return json({ job: null });
     if (url.startsWith("/api/accounts") && !init?.method) return json(accounts);
@@ -80,11 +81,11 @@ const base = () => ({
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
 describe("Settings", () => {
-  it("is one page of sections — how hop looks, terminals, attention, agent accounts, you, sign-in, about", async () => {
+  it("is one page of sections — how hop looks, terminals, attention, agent accounts, you, sign-in, other machines, about", async () => {
     render(<SettingsPage {...base()} />);
     await settle();
     const heads = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(heads).toEqual(["Appearance", "Terminals", "Attention & help", "Agent accounts", "You", "Sign-in", "About"]);
+    expect(heads).toEqual(["Appearance", "Terminals", "Attention & help", "Agent accounts", "You", "Sign-in", "Other machines", "About"]);
     // Nothing about one session lives here (that is its ⋯ menu).
     expect(screen.queryByText(/Kill|Redraw|Fit to this window/)).toBeNull();
   });

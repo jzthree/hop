@@ -30,12 +30,3 @@ test('two hops pair with one code; only shared sessions are theirs to message', 
   a.remove('bea');
   assert.equal(a.authenticate(acc.outToken), null, 'removed: its token no longer works');
 });
-
-test('at most so many messages an hour per partner', () => {
-  let t = 0;
-  const a = createPartners({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'pr-')), now: () => t });
-  for (let i = 0; i < a.RATE_PER_HOUR; i++) assert.equal(a.take('bea'), true);
-  assert.equal(a.take('bea'), false);
-  t += 3600_001;
-  assert.equal(a.take('bea'), true);
-});

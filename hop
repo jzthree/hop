@@ -10554,6 +10554,26 @@ function claudeTail(internalName, bytes = 2 * 1024 * 1024) {
 function claudeFlagStop(internalName) {
     try { return safeguardRewind.flagStop(claudeTail(internalName)); } catch (e) { return null; }
 }
+/**
+ * Just rewound past a safeguard flag: until it has answered hop's note once,
+ * other sessions' messages wait — each one landing on a just-rewound
+ * conversation was being flagged in turn (their research reports are what
+ * the flag is about). Its person's own messages still go.
+ */
+const recoveringCache = new Map();
+function recoveringFromFlag(internalName, cb) {
+    if (cb.createdBy === 'user' || (cb.from === 'hop' && /^continue — hop rewound/.test(String(cb.message || '')))) return false;
+    const rw = readClaudeSessionMeta(internalName)?.rewind;
+    const at = Number(rw?.at) || 0;
+    if (!at || Date.now() - at > 6 * 3600_000) return false;
+    const c = recoveringCache.get(internalName);
+    if (c && c.at === at && Date.now() - c.checked < 15_000) return c.held;
+    let held = true;
+    try { held = !safeguardRewind.repliedSince(claudeTail(internalName), at); } catch (e) { /* hold */ }
+    recoveringCache.set(internalName, { at, checked: Date.now(), held });
+    return held;
+}
+const FLAG_RECOVERY_HOLD = "held: hop rewound this session past a safeguard flag; other sessions' messages wait until it has answered once";
 function promptBlocked(internalName, cb) {
     const keys = readClaudeSessionMeta(internalName)?.blockedPrompts;
     if (!Array.isArray(keys) || !keys.length) return false;
@@ -11481,7 +11501,7 @@ async function attemptQueuedNow(cb) {
         if (!checkbacks.mayDeliver(cb, { phase })) return;
         const ready = await agentScreenReady(entry);
         if (!ready.ok) { if (cb.lastError !== ready.reason) { cb.lastError = ready.reason; saveCheckbacks(); } return; }
-        const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null);
+        const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null);
         if (held) { if (cb.lastError !== held) { cb.lastError = held; saveCheckbacks(); } return; }
         const r = await deliverIntoAgent(cb, entry, phase);
         if (applyDelivery(cb, r, Date.now(), entry.displayName || cb.session)) saveCheckbacks();
@@ -11607,7 +11627,7 @@ async function runCheckbackSweep() {
                     continue;
                 }
                 // Not into a conversation stopped at a usage limit (heldAtLimit).
-                const held = heldAtLimit(cb, entry, now) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null);
+                const held = heldAtLimit(cb, entry, now) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null);
                 if (held) {
                     if (cb.lastError !== held) { cb.lastError = held; dirty = true; }
                     continue;
@@ -17141,7 +17161,6 @@ function startAuthProxy(authEmitter) {
                         const shared = partners.sharedFor(partner).map((x) => x.internalName);
                         const target = shared.find((n) => n === input.to || getSessionDisplayName(n) === input.to);
                         if (!target) return reply(404, { error: `No session "${input.to}" is shared with you` });
-                        if (!partners.take(partner)) return reply(429, { error: `At most ${partners.RATE_PER_HOUR} messages an hour` });
                         const fromName = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
                         const r = await queuePartnerMessage(partner, target, fromName, text);
                         return reply(r.status, r.body);

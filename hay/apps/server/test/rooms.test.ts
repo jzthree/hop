@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { RoomManager, getDefaultViewerColors, setDefaultViewerColors } from "../src/rooms";
+import { RoomManager, getDefaultViewerColors, setDefaultViewerColors, viewerColorsFromDesktop } from "../src/rooms";
 import type { PtyFactory } from "../src/pty";
 
 type Message = { type: string; [key: string]: unknown };
@@ -934,6 +934,22 @@ describe("Room", () => {
       // Garbage never replaces a good answer; the dark default is restorable.
       expect(setDefaultViewerColors("#fff", "nope")).toBe(false);
       expect(setDefaultViewerColors("0d1117", "e6edf3")).toBe(true);
+    });
+
+    it("a phone in dark mode does not change what apps are told once a desktop has said", () => {
+      const ptys: FakePty[] = [];
+      const factory: PtyFactory = () => { const p = new FakePty(); ptys.push(p); return p as any; };
+      const manager = new RoomManager(factory);
+      const room = manager.getRoom("both", { cols: 80, rows: 24 }, "/tmp");
+      room.setClientColors("ffffff", "000000");
+      expect(viewerColorsFromDesktop()).toBe(true);
+      room.setClientColors("0d1117", "e6edf3", "ios");
+      expect(getDefaultViewerColors()).toEqual({ bg: "ffffff", fg: "000000" });
+      ptys[0].emit("\x1b]11;?\x07");
+      expect(ptys[0].writes.join("")).toContain("]11;rgb:ffff/ffff/ffff");
+      expect(setDefaultViewerColors("0d1117", "e6edf3", "ios")).toBe(false);
+      // A desktop that turns dark is still followed.
+      expect(setDefaultViewerColors("131218", "e9e7ef")).toBe(true);
     });
   });
 

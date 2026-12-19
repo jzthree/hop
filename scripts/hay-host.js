@@ -93,7 +93,9 @@ const VIEWER_COLORS_FILE = path.join(HOP_HOME, '.hay-viewer-colors');
 function loadViewerColors(hay) {
     try {
         const saved = JSON.parse(fs.readFileSync(VIEWER_COLORS_FILE, 'utf8'));
-        if (typeof hay.setDefaultViewerColors === 'function') hay.setDefaultViewerColors(saved.bg, saved.fg);
+        // Saved before phones were told apart (no "desktop" key): the answer
+        // stays open to the next viewer, desktop or phone, as it was.
+        if (typeof hay.setDefaultViewerColors === 'function') hay.setDefaultViewerColors(saved.bg, saved.fg, saved.desktop ? '' : 'ios');
     } catch (e) { /* none yet: the dark default */ }
 }
 // Compared against what is on disk, not setDefaultViewerColors' "changed":
@@ -101,10 +103,11 @@ function loadViewerColors(hay) {
 // that always said "unchanged" and the file was never written — every host
 // restart went back to the dark default (Codex's charcoal composer).
 let savedViewerColors = null;
-function rememberViewerColors(hay, bg, fg) {
+function rememberViewerColors(hay, bg, fg, source) {
     if (typeof hay.setDefaultViewerColors !== 'function') return;
-    hay.setDefaultViewerColors(bg, fg);
-    const json = JSON.stringify(hay.getDefaultViewerColors());
+    hay.setDefaultViewerColors(bg, fg, source);
+    const desktop = typeof hay.viewerColorsFromDesktop === 'function' && hay.viewerColorsFromDesktop();
+    const json = JSON.stringify({ ...hay.getDefaultViewerColors(), ...(desktop ? { desktop: true } : {}) });
     if (savedViewerColors === null) { try { savedViewerColors = fs.readFileSync(VIEWER_COLORS_FILE, 'utf8'); } catch (e) { savedViewerColors = ''; } }
     if (json === savedViewerColors) return;
     try { fs.writeFileSync(VIEWER_COLORS_FILE, json); savedViewerColors = json; } catch (e) { /* best effort */ }
@@ -625,8 +628,8 @@ async function main() {
         const clientBg = hex(wsUrl.searchParams.get('bg'));
         const clientFg = hex(wsUrl.searchParams.get('fg'));
         if (clientBg && typeof room.setClientColors === 'function') {
-            room.setClientColors(clientBg, clientFg);
-            rememberViewerColors(hay, clientBg, clientFg);
+            room.setClientColors(clientBg, clientFg, source);
+            rememberViewerColors(hay, clientBg, clientFg, source);
         }
         // Tab identity forwarded by the daemon: the room evicts a same-key
         // predecessor on attach, so a phone's reconnect replaces its own

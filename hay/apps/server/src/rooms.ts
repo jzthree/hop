@@ -99,8 +99,23 @@ export type ClientInfo = {
 // so a restart (restore, keeper re-adoption) keeps the answer.
 const viewerColors = { bg: "0d1117", fg: "e6edf3" };
 const HEX6 = /^[0-9a-f]{6}$/i;
-/** Remember the viewer's colors for every room created from now on. Returns true when they changed. */
-export function setDefaultViewerColors(bg?: string | null, fg?: string | null): boolean {
+// A phone does not set the answer once a desktop viewer has. Codex reads the
+// background once, when it starts, and keeps the colors it picked: the
+// iPhone app in dark mode was the last viewer when 16 Codex sessions started,
+// and each drew a charcoal input box on the Mac's white page (2026-12-19).
+// Most of the looking is done on the desktop; the phone gets the desktop's
+// answer, as before any phone had attached.
+const PHONE_SOURCES = new Set(["ios"]);
+export const isPhoneSource = (source?: string | null) => PHONE_SOURCES.has(String(source || ""));
+let desktopColorsKnown = false;
+export const viewerColorsFromDesktop = () => desktopColorsKnown;
+/**
+ * Remember the viewer's colors for every room created from now on. Returns
+ * true when they changed. A phone's are ignored once a desktop's are known.
+ */
+export function setDefaultViewerColors(bg?: string | null, fg?: string | null, source?: string | null): boolean {
+  if (isPhoneSource(source) && desktopColorsKnown) return false;
+  if (!isPhoneSource(source) && bg && HEX6.test(bg)) desktopColorsKnown = true;
   let changed = false;
   if (bg && HEX6.test(bg) && bg.toLowerCase() !== viewerColors.bg) { viewerColors.bg = bg.toLowerCase(); changed = true; }
   if (fg && HEX6.test(fg) && fg.toLowerCase() !== viewerColors.fg) { viewerColors.fg = fg.toLowerCase(); changed = true; }
@@ -904,7 +919,7 @@ export class Room extends EventEmitter {
         this.kill(client.name);
         break;
       case "colors":
-        this.setClientColors(message.bg, message.fg);
+        this.setClientColors(message.bg, message.fg, client.source);
         break;
       default:
         break;
@@ -1827,11 +1842,12 @@ export class Room extends EventEmitter {
    * xterm.js sends no such notice itself. Not when a real terminal is
    * attached (a local CLI): that one speaks for itself.
    */
-  setClientColors(bg?: string | null, fg?: string | null) {
+  setClientColors(bg?: string | null, fg?: string | null, source?: string | null) {
+    if (isPhoneSource(source) && desktopColorsKnown) return;
     const wasDark = isDarkHex(this.clientBg);
     if (bg && HEX6.test(bg)) this.clientBg = bg.toLowerCase();
     if (fg && HEX6.test(fg)) this.clientFg = fg.toLowerCase();
-    setDefaultViewerColors(bg, fg);
+    setDefaultViewerColors(bg, fg, source);
     const dark = isDarkHex(this.clientBg);
     if (dark !== wasDark && this.decModes.get("2031") === true && !this.ended && !this.hasLocalTerminal()) {
       try { this.pty.write(`\x1b[?997;${dark ? 1 : 2}n`); } catch { /* pty gone */ }

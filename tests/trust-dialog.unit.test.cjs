@@ -92,3 +92,22 @@ test("agy's trust question is told the same way, by its own input line (>)", () 
     const talk = ['  After an account move agy asks "Do you trust the contents of this project?" with:', '  Yes, I trust this folder', '  No, exit', '', '─'.repeat(60), '> ', '─'.repeat(60), '  auto · high'];
     assert.equal(trustDialogUp(talk.join('\n'), '>'), false);
 });
+
+// Claude Code 2.1.35x, after hop moved a session launched in the home folder (2026-12-19).
+const named = (folder) => `
+ Trust this folder?
+ ${folder}
+ This is your home folder, so Yes lasts for this session only.
+ Files here can run code without asking. https://code.claude.com/docs/en/permissions
+ ❯ No, exit
+   Yes, I trust this folder
+ enter to confirm · esc to cancel
+`;
+test('"Trust this folder?" names the folder on the row under it: yes for the session\'s own folder only', () => {
+    const a = trustDialogAnswer(named('/Users/me'), '/Users/me');
+    assert.deepEqual([a.asked, a.ours, a.input], ['/Users/me', true, '\x1b[B\r']);
+    assert.equal(trustDialogAnswer(named('/Users/me/other'), '/Users/me').ours, false);
+    assert.equal(trustDialogAnswer(named('~'), require('os').homedir()).ours, true);
+    assert.equal(trustDialogAnswer(named('/Users/me/very/long/pa…'), '/Users/me/very/long/path').ours, false, 'a path cut short names no folder for sure');
+    assert.equal(trustDialogUp(named('/Users/me')), true);
+});

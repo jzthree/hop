@@ -210,6 +210,23 @@ test('the account whose week resets soonest goes first, even with less room', ()
   assert.equal(to(sooner, account('b', [at(row('weekly_all', 1), '2026-11-22T12:00:00Z')], { spendFirst: true })).target.dir, 'b', 'one marked to be used up still goes before');
 });
 
+test('a login whose plan does not run the model: its session moves once, and nothing moves to a free plan', () => {
+  const said = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
+  const done = (error) => JSON.stringify({ timestamp: '2026-11-18T11:55:00Z', type: 'event_msg', payload: { type: 'task_complete', last_agent_message: null, error } }) + '\n';
+  const stop = u.codexLimitStop(done({ message: said, codex_error_info: 'model_not_found' }));
+  assert.deepEqual(stop, { at: Date.parse('2026-11-18T11:55:00Z'), text: said, notServed: true });
+  assert.equal(u.codexLimitStop(done(null)), null);
+  const ended = (dir, more = {}) => { const a = account(dir, [row('weekly_all', 0)], more); a.usage.plan = 'free'; return a; };
+  const plan = (accounts, history) => u.planForStop({ stop, session: { model: 'gpt-6.3-astra', homeDir: 'a' }, now: NOW, accounts, history });
+  // Its own limits read as empty: it must not just be told to continue there.
+  const moved = plan([ended('a'), ended('b', { spendFirst: true }), account('c', [row('weekly_all', 50)])]);
+  assert.equal(moved.action, 'move');
+  assert.equal(moved.target.dir, 'c', 'not the other ended plan, though marked to be used up first');
+  assert.equal(plan([ended('a'), ended('b')]).action, 'wait');
+  // Refused on the next login as well: no tour of them all.
+  assert.equal(plan([ended('a'), account('c', [row('weekly_all', 50)])], [{ at: NOW - 3600_000, kind: 'move', why: said }]).action, 'wait');
+});
+
 test('accounts that cannot take it are passed over', () => {
   const full = [row('session', 100), row('weekly_all', 50)];
   const room = [row('weekly_all', 10)];

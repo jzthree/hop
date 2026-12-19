@@ -8294,13 +8294,15 @@ async function runAccountSweep() {
                 log(`[account] ${name}: its account has room again — told to continue`, CYAN);
                 acted = true;
             } else if (plan.action === 'move') {
-                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : 'it stopped at its usage limit' });
+                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
                 // A move that did not happen still counts as a try: the next one waits its turn.
                 recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
                 if (ok) {
-                    queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)' : 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
-                    log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason}) and told to continue`, CYAN);
+                    queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
+                        : stop.notServed ? "Continue where you left off: your last turn was refused, so act on the message before this one. (hop moved this session to another account, since its last one's plan does not run its model.)"
+                        : 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
+                    log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason}) and told to continue`, CYAN);
                 } else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
             } else if (plan.action === 'reset') {

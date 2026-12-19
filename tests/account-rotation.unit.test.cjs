@@ -868,6 +868,18 @@ test('every running Antigravity session is asked to change model, as hop\'s own 
   assert.equal(env.store.items.length, 2);
 });
 
+test('a session set to the model but still calling another one is not reported as on it', async () => {
+  const neon = { screens: { s_1: 'Gemini Neon · xhigh' }, entries: [agyLive('s_1')] };
+  const why = async (record) => {
+    const env = liveModelEnv({ ...neon, records: record ? { s_1: record } : {} });
+    const r = await env.switchAgySessionsModel('gemini-4-neon-xhigh');
+    assert.deepEqual([r.body.switched.length, env.store.items.length], [0, 0], 'the setting is right: nothing is typed again');
+    return r.body.skipped[0].why;
+  };
+  assert.match(await why({ ...AGY_REC, model: 'gemini-4-carbon-high' }), /its last turn ran on gemini-4-carbon-high/);
+  for (const rec of [{ ...AGY_REC, model: 'gemini-4-neon-xhigh' }, { ...AGY_REC, model: 'auto' }, AGY_REC, null]) assert.equal(await why(rec), 'already on it');
+});
+
 test('only a Gemini model: `/model` saves what it is given as the login\'s default', async () => {
   const env = liveModelEnv({ entries: [agyLive('s_1')] });
   for (const bad of ['claude-opus-5-5-high', 'gemini-pro-orchestrator', 'gemini-4-neon-high; rm -rf x', '', 'Gemini 4 Neon (High)']) {

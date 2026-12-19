@@ -7845,7 +7845,15 @@ async function switchAgySessionsModel(model, { only = null } = {}) {
         if (bridged[e.internalName]) { skipped.push({ name, why: `on ${bridged[e.internalName].to} until its own model has room` }); continue; }
         const box = await readRoomComposer(e.internalName, 'antigravity');
         const shown = box ? agentUsage.agyShownModel(box.screen) : null;
-        if (shown === model) { skipped.push({ name, why: 'already on it' }); continue; }
+        if (shown === model) {
+            // The status line shows the setting, the record what its last calls
+            // ran on (its hooks name it). One agy took `/model` twice, showed
+            // Neon and kept calling Carbon (2026-12-19): say so, not "on it".
+            const used = agentUsage.agyModelId(readAgyRecord(e.internalName)?.model || '');
+            const other = used && used !== model && AGY_LIVE_MODEL_RE.test(used);
+            skipped.push({ name, why: other ? `set to it, but its last turn ran on ${used}; if its next one does too, restart it` : 'already on it' });
+            continue;
+        }
         // One `/model` of hop's for it is enough.
         if (loadCheckbacks().items.some((c) => c.session === e.internalName && c.status === 'pending' && c.from === 'hop' && c.message === `/model ${model}`)) { skipped.push({ name, why: 'already asked' }); continue; }
         const rec = readAgyRecord(e.internalName);

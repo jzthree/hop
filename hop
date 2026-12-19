@@ -8255,8 +8255,7 @@ async function runAccountSweep() {
                 // when its own still reads as signed in — that reading comes
                 // from the folder's config, and a session sat on gpta's
                 // refusal, restarted in place and told to continue over and
-                // over (Jian, 2026-12-17: "hop should automatically switch
-                // account in case of Login expired"). Only with no other
+                // over (2026-12-17). Only with no other
                 // login to go to is its own tried again.
                 const own = accountsBy[agent].find((a) => a.dir === homeDir) || null;
                 const accounts = accountsBy[agent].map((a) => (a.dir === homeDir ? { ...a, loggedIn: false, usage: { reached: true }, usageAt: Date.now() } : a));
@@ -15279,8 +15278,7 @@ async function sweepStuckResumePrompts() {
             // security notes, terminal setup, Chrome) with nothing queued for
             // the session: one hop moved between accounts while it was idle
             // got no "continue", so nothing stepped past them and it sat on
-            // the theme picker a day (Accessibility-fork-codex-claude3,
-            // 2026-12-17). The same minute for its person first.
+            // the theme picker a day (2026-12-17). The same minute for its person first.
             // (And the account question, for a session hop itself moved in the
             // last day: the careful read gives it as a first-run screen.)
             const movedHere = CLAUDE_ACCOUNT_COPY_RE.test(screen) && Date.now() - (Number(readClaudeSessionMeta(s.internalName)?.accountAt) || 0) < 24 * 3600_000;

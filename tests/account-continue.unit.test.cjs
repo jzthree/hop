@@ -288,9 +288,12 @@ test('whether it is still stopped: read from Claude and Codex conversations; Ant
     sessionAgentKind: (n) => kinds[n],
     sessionLimitStop: (n, agent) => { assert.equal(agent, kinds[n]); return stops[n] || null; },
     sessionSignInStop: (n) => (n === 'x_unsigned' ? { at: 1, text: 'sign in again' } : null),
+    sessionStops: (n) => (n === 'c_refused' ? { limit: null, signIn: { at: 1, text: 'Login expired · Please run /login' } } : null),
     readPromptAt: (n) => prompts[n] || 0
   });
   kinds.x_unsigned = 'codex';
+  kinds.c_refused = 'claude';
+  assert.equal(still('c_refused', 1000), true, "a Claude whose login refused it still waits for its continue");
   assert.equal(still('x_unsigned', 1000), true, 'a Codex that lost its sign-in still waits for its continue');
   assert.deepEqual(['c_stopped', 'c_going', 'x_stopped', 'x_going', 'g', 'g_typed'].map((n) => still(n, 1000)), [true, false, true, false, true, false]);
   assert.equal(still('g_typed'), true, 'with no time to go by, it is assumed to wait');

@@ -914,9 +914,19 @@ test('signed out with no other login that has room: it waits, and the page says 
   assert.match(env.waiting()[0].reason, /signed out — sign it in again/);
 });
 
-test('signed in again since: an ordinary stop — told to continue where it is', async () => {
+// A login's folder can still read as signed in while the service refuses it:
+// restarted in place, such a session met the same refusal over and over.
+test('refused by a login that still reads as signed in: it moves all the same', async () => {
   const out = { at: Date.now() - 60_000, text: 'Login expired · Please run /login' };
   const env = sweepEnv({ entries: [live('s_1')], stops: {}, signedOut: { s_1: out }, accounts: [account('a', ROOMY), account('b', ROOMY)] });
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.equal(env.calls.continues.length, 1);
+});
+
+test('refused, reads as signed in, and no other login has room: told to continue where it is', async () => {
+  const out = { at: Date.now() - 60_000, text: 'Login expired · Please run /login' };
+  const env = sweepEnv({ entries: [live('s_1')], stops: {}, signedOut: { s_1: out }, accounts: [account('a', ROOMY), account('b', FULL)] });
   await env.sweep();
   assert.deepEqual(env.calls.moves, []);
   assert.equal(env.calls.continues.length, 1);

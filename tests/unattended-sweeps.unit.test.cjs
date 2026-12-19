@@ -33,12 +33,13 @@ function constSource(name) {
 
 // ---- the question sweep -----------------------------------------------------
 const LIMIT_SCREEN = "  You've hit your 5-hour limit\n  What do you want to do?\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here\n    3. Switch to usage credits\n  Enter to confirm · Esc to cancel";
-function questionSweep({ sessions, screens, kinds, standing, firstRun = {} }) {
+function questionSweep({ sessions, screens, kinds, standing, firstRun = {}, flags = {}, metas = {}, boxes = {} }) {
   const clock = { now: 1_000_000 };
-  const answered = [], typed = [], read = [], stepped = [];
+  const answered = [], typed = [], read = [], stepped = [], flagged = [];
   const sweep = vm.runInNewContext(`let shuttingDown = false; let resumeSweepBusy = false; const YELLOW = '', CYAN = '';
     const RESUME_PROMPT_RE = /Resume from summary/;
     ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')} ${constSource('CLAUDE_ACCOUNT_COPY_RE')} ${constSource('AGY_WELCOME_RE')}
+    ${constSource('CLAUDE_SAFEGUARD_SCREEN_RE')} ${constSource('CLAUDE_FIRST_RUN_SCREEN_RE')}
     const standingSeen = new Map();
     ${fnSource('sweepStuckResumePrompts')}; sweepStuckResumePrompts`, {
     Promise, Map, String,
@@ -50,7 +51,11 @@ function questionSweep({ sessions, screens, kinds, standing, firstRun = {} }) {
     getRoomGridPreviewShared: async (n) => ({ text: screens[n] || '' }),
     sessionAgentKind: (n) => kinds[n],
     agyFirstRun: require('../lib/agy-firstrun'),
-    readRoomComposer: async (n, agent) => { read.push(`${n}:${agent}`); return { standing: standing[n] ? { kind: 'limit' } : null, ...(firstRun[n] || {}) }; },
+    readRoomComposer: async (n, agent) => { read.push(`${n}:${agent}`); return { standing: standing[n] ? { kind: 'limit' } : null, ...(firstRun[n] || {}), ...(boxes[n] || {}) }; },
+    claudeFlagStop: (n) => flags[n] || null,
+    readClaudeSessionMeta: (n) => metas[n] || null,
+    handleSafeguardFlag: async (n, name, flag) => { flagged.push(n); metas[n] = { ...metas[n], flagHandledAt: flag.at }; },
+    stepPastClaudeFirstRun: async (n) => { stepped.push(n); delete firstRun[n]; },
     stepPastAgyFirstRun: async (n) => { stepped.push(n); delete firstRun[n]; return { welcome: 0, terms: true, keys: 4 }; },
     answerStanding: async (n, d, agent) => { answered.push(`${n}:${agent}`); standing[n] = false; return { ok: false, answered: true }; },
     attachTerminalApiClient: async (n) => ({ id: n }),
@@ -58,7 +63,7 @@ function questionSweep({ sessions, screens, kinds, standing, firstRun = {} }) {
     closeTerminalApiEntry: () => {},
     getSessionDisplayName: (n) => n
   });
-  return { sweep, clock, answered, typed, read, stepped };
+  return { sweep, clock, answered, typed, read, stepped, flagged };
 }
 
 test("Claude Code's usage-limit question with nothing queued is answered after a minute", async () => {
@@ -104,6 +109,39 @@ test("a Codex question still gets its minute and its answer; Claude's words do n
   assert.deepEqual(t.answered, []);
   t.clock.now += 60_000; await t.sweep();
   assert.deepEqual(t.answered, ['s_cx:codex']);
+});
+
+test("a safeguard flag above an empty box is handled once, when the agent has been idle a minute", async () => {
+  const words = "API Error: Opus 5.5's safeguards flagged this session\n❯ ";
+  const EMPTY = { state: { found: true, isEmpty: true } };
+  const q = questionSweep({
+    sessions: ['s_flag', 's_typed', 's_talks'],
+    screens: { s_flag: words, s_typed: words, s_talks: words },
+    kinds: { s_flag: 'claude', s_typed: 'claude', s_talks: 'claude' }, standing: {},
+    flags: { s_flag: { at: 1_000_000 }, s_typed: { at: 1_000_000 } },   // (s_talks only speaks of it)
+    boxes: { s_flag: EMPTY, s_typed: { state: { found: true, isEmpty: false } } }
+  });
+  await q.sweep();
+  assert.deepEqual(q.flagged, []);
+  q.clock.now += 60_000; await q.sweep();
+  assert.deepEqual(q.flagged, ['s_flag'], 'not over something its person has typed');
+  q.clock.now += 60_000; await q.sweep();
+  assert.deepEqual(q.flagged, ['s_flag']);
+});
+
+test("Claude's first-run screens, and the account question in a session hop just moved, are stepped past after a minute", async () => {
+  const COPY = 'This session belongs to another account';
+  const q = questionSweep({
+    sessions: ['c_theme', 'c_moved', 'c_own'],
+    screens: { c_theme: 'Choose the text style that looks best with your terminal', c_moved: COPY, c_own: COPY },
+    kinds: { c_theme: 'claude', c_moved: 'claude', c_own: 'claude' }, standing: {},
+    metas: { c_moved: { accountAt: 999_000 }, c_own: { accountAt: -48 * 3600_000 } },
+    firstRun: { c_theme: { claudeFirstRun: { kind: 'theme' } }, c_moved: { claudeFirstRun: { kind: 'other-account' } }, c_own: { claudeFirstRun: { kind: 'other-account' } } }
+  });
+  await q.sweep();
+  assert.deepEqual(q.stepped, []);
+  q.clock.now += 60_000; await q.sweep();
+  assert.deepEqual(q.stepped, ['c_theme', 'c_moved'], "one its person moved is theirs to answer");
 });
 
 // ---- the message sweep ------------------------------------------------------

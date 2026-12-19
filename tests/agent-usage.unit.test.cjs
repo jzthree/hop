@@ -184,7 +184,7 @@ const account = (dir, rows, more = {}) => ({
 const STOP = { at: NOW - 5 * 60_000, text: 'limit' };
 const fable = { model: 'claude-fable-5-2', homeDir: 'a' };
 
-test('a stopped session moves to the account with the most room for its model', () => {
+test('weeks that reset together: a stopped session moves to the account with the most room for its model', () => {
   const plan = u.planForStop({ stop: STOP, session: fable, now: NOW, accounts: [
     account('a', [row('weekly_all', 76), row('weekly_scoped', 100, 'Fable')]),
     account('b', [row('weekly_all', 60), row('weekly_scoped', 70, 'Fable')]),
@@ -192,6 +192,22 @@ test('a stopped session moves to the account with the most room for its model', 
   ] });
   assert.equal(plan.action, 'move');
   assert.equal(plan.target.dir, 'c');
+});
+
+test('the account whose week resets soonest goes first, even with less room', () => {
+  const at = (r, t) => ({ ...r, resets_at: t });
+  const full = account('a', [row('weekly_all', 100)]);
+  const to = (...others) => u.planForStop({ stop: STOP, session: { model: 'claude-opus-5-5', homeDir: 'a' }, now: NOW, accounts: [full, ...others] });
+  const later = account('b', [at(row('weekly_all', 1), '2026-11-22T12:00:00Z')]);
+  const sooner = account('c', [at(row('weekly_all', 60), '2026-11-19T12:00:00Z')]);
+  assert.equal(to(later, sooner).target.dir, 'c');
+  assert.equal(to(sooner, later).target.dir, 'c', 'whatever the order they come in');
+  assert.equal(to(later, account('c', [at(row('weekly_all', 95), '2026-11-19T12:00:00Z')])).target.dir, 'b', 'not one a few points from its limit');
+  assert.equal(to(account('b', [at(row('weekly_all', 60), '2026-11-19T12:20:00Z')]), account('c', [at(row('weekly_all', 30), '2026-11-19T12:25:00Z')])).target.dir, 'c', 'the same hour: the one with more room');
+  // A 5-hour window about to reopen says nothing about the week.
+  assert.equal(to(account('b', [at(row('session', 5), '2026-11-18T13:00:00Z'), at(row('weekly_all', 1), '2026-11-22T12:00:00Z')]), sooner).target.dir, 'c');
+  assert.equal(to(account('b', [at(row('weekly_all', 0), null)]), sooner).target.dir, 'c', 'a week not started yet loses nothing by waiting');
+  assert.equal(to(sooner, account('b', [at(row('weekly_all', 1), '2026-11-22T12:00:00Z')], { spendFirst: true })).target.dir, 'b', 'one marked to be used up still goes before');
 });
 
 test('accounts that cannot take it are passed over', () => {

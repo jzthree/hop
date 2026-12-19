@@ -280,11 +280,11 @@ two folders hold the same login. A session's `⋯` menu moves it to another
 account with its conversation intact; a new session can start on any account.
 
 With **Keep going past a limit** on, a session that stops at its account's
-usage limit is moved to the account in the rotation with the most room for
-its model and told to continue; with no room anywhere, it continues when a
-limit resets. hop acts only on a session sitting idle on the agent's own
-limit notice, one session per half minute, at most four moves per session a
-day, and leaves a notice older than twelve hours for you. Untick **In
+usage limit is moved to the account in the rotation whose week resets soonest
+and still has room for its model (what is left there is lost first), and told
+to continue; with no room anywhere, it continues when a limit resets. hop
+acts only on a session sitting idle on the agent's own limit notice, one
+session per half minute, at most twelve moves per session a day, and leaves a notice older than twelve hours for you. Untick **In
 rotation** to keep an account out of it. A moved session re-reads its
 conversation on its first turn, which the new account pays for — so hop
 moves a session only once it has actually stopped.

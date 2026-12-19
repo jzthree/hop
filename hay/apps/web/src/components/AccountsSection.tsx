@@ -91,6 +91,11 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     const r = await post("/api/accounts/settings", { dir: a.dir, spendFirst });
     if (!r.ok) { onNotice("That didn't work"); void load(); }
   };
+  const setKeepLast = async (a: Account, keepLast: boolean) => {
+    const r = await post("/api/accounts/settings", { dir: a.dir, keepLast });
+    if (!r.ok) onNotice("That didn't work");
+    void load(); // the same login in another folder follows
+  };
   const checked = data ? Math.max(0, ...Object.values(data.agents).flat().map((a) => a.usageAt || 0)) : 0;
   const waiting = data ? waitingLine(data.waiting, now) : "";
   const progress = data ? setupProgress(data.agents) : null;
@@ -238,6 +243,12 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                             <label className="acct-pool" title="Whether a stopped session may be moved to this account">
                               <input type="checkbox" checked={a.pooled !== false} onChange={(e) => { void setPooled(a, e.target.checked); }} />
                               In rotation
+                            </label>
+                          )}
+                          {!out && list.length > 1 && a.pooled !== false && (
+                            <label className="acct-pool" title="Give sessions to this account only when no other has room, and move them off again once one does: for the login you work on yourself">
+                              <input type="checkbox" checked={a.keepLast === true} onChange={(e) => { void setKeepLast(a, e.target.checked); }} />
+                              Use last
                             </label>
                           )}
                           {!out && list.length > 1 && a.pooled !== false && (

@@ -7020,6 +7020,12 @@ function loadAccountsState() {
         excluded: Array.isArray(s?.excluded) ? s.excluded.filter((d) => typeof d === 'string') : [],
         // Accounts whose usage and banked resets go first (a plan about to end).
         spendFirst: Array.isArray(s?.spendFirst) ? s.spendFirst.filter((d) => typeof d === 'string') : [],
+        // Logins used only when no other has room: the one their person works
+        // on otherwise. By login, not folder: the default Codex folder is
+        // signed in to whatever the desktop app was last switched to.
+        keepLast: Array.isArray(s?.keepLast) ? s.keepLast.filter((e) => e && typeof e.dir === 'string' && typeof e.agent === 'string') : [],
+        // Which login each folder was last seen with, and since when.
+        logins: s?.logins && typeof s.logins === 'object' && !Array.isArray(s.logins) ? s.logins : {},
         // Banked resets are spent at most one every this many hours (0 = as needed).
         resetGapHours: Number.isFinite(s?.resetGapHours) && s.resetGapHours > 0 ? Math.min(168, s.resetGapHours) : 0,
         // A Claude Code session whose model has no room on any account goes
@@ -7351,8 +7357,40 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
         jobs.push(Promise.all((homes[agent] || []).map((h) => one(agent, h, true))).then((list) => { out[agent] = list; }));
     }
     await Promise.all(jobs);
-    for (const agent of Object.keys(out)) out[agent] = out[agent].map((a) => withHeldQuota(agent, a, out[agent]));
+    for (const agent of Object.keys(out)) {
+        for (const a of out[agent]) noteFolderLogin(agent, a);
+        out[agent] = out[agent].map((a) => withHeldQuota(agent, { ...a, keepLast: isKeptLast(agent, a) }, out[agent]));
+    }
     return out;
+}
+/** Mark the login an account folder holds now as one to be used last, or unmark it. False when hop knows no such folder. */
+async function setKeepLast(dir, on) {
+    const agent = ['claude', 'codex', 'antigravity'].find((x) => listAgentHomes(x).some((h) => h.dir === dir));
+    if (!agent) return false;
+    const a = (await listAccounts({ agents: [agent], cachedOnly: true }))[agent].find((x) => x.dir === dir);
+    const { email = null, org = null } = a?.login || {};
+    const st = loadAccountsState();
+    st.keepLast = st.keepLast.filter((e) => !(e.agent === agent && (e.dir === dir || (email && e.email === email && !(e.org && org && e.org !== org)))));
+    if (on) st.keepLast.push({ agent, dir, email, org });
+    return true;
+}
+/** Whether this folder's login is one to be used last, whichever folder it was marked in. */
+function isKeptLast(agent, a) {
+    const { email = null, org = null } = a?.login || {};
+    return loadAccountsState().keepLast.some((e) => e.agent === agent && (e.email && email
+        ? e.email === email && !(e.org && org && e.org !== org)
+        : e.dir === a.dir));
+}
+/** A folder signed in to another login (or workspace) since it was last seen: a limit noted before was the old one's. */
+function noteFolderLogin(agent, a) {
+    const { email = null, org = null, loggedIn } = a?.login || {};
+    if (!loggedIn || !email) return;
+    const st = loadAccountsState(), key = `${agent}:${a.dir}`, was = st.logins[key];
+    if (was && was.email === email && (was.org === org || !was.org || !org)) {
+        if (was.org || !org) return;
+        st.logins = { ...st.logins, [key]: { ...was, org } };
+    } else st.logins = { ...st.logins, [key]: { email, org, since: was ? Date.now() : 0 } };
+    saveAccountsState();
 }
 
 // ---- limits no meter shows ------------------------------------------------
@@ -7386,7 +7424,7 @@ function heldFromActions(agent) {
     for (const x of loadAccountsState().actions || []) {
         if (!x || x.agent !== agent || !x.from || !x.why || !['resume', 'move', 'model'].includes(x.kind)) continue;
         const until = agentUsage.stopResetsAt({ at: x.at, text: x.why });
-        if (until && until > Date.now()) out.push({ agent, dir: x.from, until, text: x.why });
+        if (until && until > Date.now()) out.push({ agent, dir: x.from, until, text: x.why, at: x.at });
     }
     return out;
 }
@@ -7396,7 +7434,9 @@ function withHeldQuota(agent, a, all) {
     // Its own folder only. Two folders signed in to one Google login share
     // their meters but not this: RNAS2D, refused on gpta for 85 h, ran on at
     // once in default, the same login (2026-12-15).
-    const hit = held.filter((h) => h.dir === a.dir).sort((x, y) => y.until - x.until)[0];
+    // Nor one from before the folder was signed in to another login.
+    const since = loadAccountsState().logins[`${agent}:${a.dir}`]?.since || 0;
+    const hit = held.filter((h) => h.dir === a.dir && h.at >= since).sort((x, y) => y.until - x.until)[0];
     if (!hit || !a.usage) return a;
     const meters = (a.usage.meters || []).filter((m) => m.id !== UNLISTED_METER_ID);
     meters.push({ id: UNLISTED_METER_ID, window: 'notice', label: 'Quota (from its own notice)', percent: 100, resetsAt: hit.until, model: null });
@@ -8130,7 +8170,7 @@ async function runAccountSweep() {
         const accountsFor = async (agent, maxAgeMs) => {
             if (!accountsBy[agent]) {
                 const list = (await listAccounts({ agents: [agent], maxAgeMs }))[agent];
-                accountsBy[agent] = list.map((a) => ({ dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null, pooled: a.pooled !== false, spendFirst: a.spendFirst === true, usage: a.usage, usageAt: a.usageAt, lastResetAt: lastResetAt(a.dir) }));
+                accountsBy[agent] = list.map((a) => ({ dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null, pooled: a.pooled !== false, spendFirst: a.spendFirst === true, keepLast: a.keepLast === true, usage: a.usage, usageAt: a.usageAt, lastResetAt: lastResetAt(a.dir) }));
             }
             return accountsBy[agent];
         };
@@ -8323,22 +8363,27 @@ async function runAccountSweep() {
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome(agent, os.homedir());
             const known = cachedAgentUsage(agent, homeDir);
             // A recent reading that shows no paid usage settles it; an older one is read again.
-            if (known && Date.now() - known.at < 5 * 60_000 && !agentUsage.onPaidUsage(known.usage, entry.agentModel || null)) continue;
-            const accounts = await accountsFor(agent, 5 * 60_000);
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            const plan = agentUsage.planForPaid({ session: { model: entry.agentModel || null, homeDir }, accounts, history, now: Date.now(), rules: baseRules });
+            // Put by hop on an account to be used last: off it once another has room.
+            const borrowed = loadAccountsState().keepLast.some((e) => e.agent === agent) && history.filter((a) => a.kind === 'move').pop()?.to === homeDir;
+            if (!borrowed && known && Date.now() - known.at < 5 * 60_000 && !agentUsage.onPaidUsage(known.usage, entry.agentModel || null)) continue;
+            const accounts = await accountsFor(agent, 5 * 60_000);
+            const session = { model: entry.agentModel || null, homeDir };
+            let plan = agentUsage.planForPaid({ session, accounts, history, now: Date.now(), rules: baseRules });
+            const paid = plan.action === 'move' || plan.action === 'reset';
+            if (!paid) plan = agentUsage.planOffLast({ session, accounts, history, now: Date.now(), rules: baseRules });
             if (plan.action !== 'move' && plan.action !== 'reset') continue;
             if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) continue;
             const box = await readRoomComposer(entry.internalName, agent);
             if (!box || !box.state?.found || !box.state.isEmpty || box.working) continue;
             const name = entry.displayName || entry.internalName;
             const own = accounts.find((a) => a.dir === homeDir);
-            const why = `its account (${own?.label || path.basename(homeDir)}) is past its limit and was spending paid usage`;
+            const why = paid ? `its account (${own?.label || path.basename(homeDir)}) is past its limit and was spending paid usage` : `its account (${own?.label || path.basename(homeDir)}) is used last, and another has room again`;
             if (plan.action === 'reset') await carryOutReset({ entry, name, agent, homeDir, plan, why, stopped: false });
             else {
-                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: 'its account was spending paid credits' });
+                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: paid ? 'its account was spending paid credits' : 'its account is used last, and another has room again' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
-                recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', paid: true, session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? why : (r.body?.error || 'the move did not happen') });
+                recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', paid, session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? why : (r.body?.error || 'the move did not happen') });
                 if (ok) log(`[account] ${name}: ${why} — moved to ${plan.target.label} (${plan.reason})`, CYAN);
                 else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
             }
@@ -20226,7 +20271,7 @@ happens until someone clicks it.
         if ((parsedUrl.pathname === '/api/accounts/settings' || parsedUrl.pathname === '/api/accounts/add') && req.method === 'POST') {
             let body = '';
             req.on('data', chunk => body += chunk);
-            req.on('end', () => {
+            req.on('end', async () => {
                 const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
                 try {
                     const input = body ? JSON.parse(body) : {};
@@ -20270,11 +20315,16 @@ happens until someone clicks it.
                         const known = ['claude', 'codex', 'antigravity'].some((agent) => listAgentHomes(agent).some((h) => h.dir === input.dir));
                         if (!known) return reply(400, { error: 'No such account' });
                         state.spendFirst = state.spendFirst.filter((d) => d !== input.dir);
-                        if (input.spendFirst) state.spendFirst.push(input.dir);
+                        if (input.spendFirst) { state.spendFirst.push(input.dir); await setKeepLast(input.dir, false); }
                         log(`[account] ${tildePath(input.dir)}: ${input.spendFirst ? 'used up first' : 'no longer used up first'}`, CYAN);
                     }
+                    if (typeof input.dir === 'string' && typeof input.keepLast === 'boolean') {
+                        if (!await setKeepLast(input.dir, input.keepLast)) return reply(400, { error: 'No such account' });
+                        if (input.keepLast) state.spendFirst = state.spendFirst.filter((d) => d !== input.dir);
+                        log(`[account] ${tildePath(input.dir)}: ${input.keepLast ? 'used last' : 'no longer used last'}`, CYAN);
+                    }
                     saveAccountsState();
-                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, resetGapHours: state.resetGapHours || 0, modelFallback: state.modelFallback === true, agyModelFallback: state.agyModelFallback === true });
+                    reply(200, { ok: true, autoSwitch: state.autoSwitch, excluded: state.excluded, spendFirst: state.spendFirst, keepLast: state.keepLast.map((e) => e.dir), resetGapHours: state.resetGapHours || 0, modelFallback: state.modelFallback === true, agyModelFallback: state.agyModelFallback === true });
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }

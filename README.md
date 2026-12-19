@@ -285,7 +285,9 @@ and still has room for its model (what is left there is lost first), and told
 to continue; with no room anywhere, it continues when a limit resets. hop
 acts only on a session sitting idle on the agent's own limit notice, one
 session per half minute, at most twelve moves per session a day, and leaves a notice older than twelve hours for you. Untick **In
-rotation** to keep an account out of it. A moved session re-reads its
+rotation** to keep an account out of it; tick **Use last** for the login you
+work on yourself: it is used only when no other has room, and a session sent
+there moves off again once one does. A moved session re-reads its
 conversation on its first turn, which the new account pays for — so hop
 moves a session only once it has actually stopped.
 

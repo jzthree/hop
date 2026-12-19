@@ -260,6 +260,16 @@ describe("Settings › Signed in, when there are many", () => {
       expect(calls).toContainEqual({ url: "/api/accounts/settings", body: { dir: "/home/u/.claude_fable", pooled: false } });
     });
 
+    it("marks an account to be used last", async () => {
+      render(<SettingsPage {...base()} />);
+      await settle();
+      const boxes = within(section()).getAllByRole("checkbox", { name: "Use last" }) as HTMLInputElement[];
+      expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+      fireEvent.click(boxes[1]);
+      await settle();
+      expect(calls).toContainEqual({ url: "/api/accounts/settings", body: { dir: "/home/u/.claude_fable", keepLast: true } });
+    });
+
     it("signs a signed-out account in on the page: its link, and a box for the code the page hands back", async () => {
       const p = base();
       render(<SettingsPage {...p} />);

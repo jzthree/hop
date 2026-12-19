@@ -240,6 +240,24 @@ test('Antigravity: a quota list that names its models without the version still 
   assert.equal(room('Gemini 3 Neon', 'gemini-4-neon-xhigh').notServed, true);
 });
 
+test('an account to be used last: after room anywhere else, and after the others\' banked resets', () => {
+  const at = (r, t) => ({ ...r, resets_at: t });
+  const full = (dir, more) => account(dir, [row('weekly_all', 100)], more);
+  const banked = (a, n = 1, expires = NOW + 20 * 86400_000) => { a.usage.resets = n; a.usage.resetsExpire = [expires]; return a; };
+  const to = (own, ...others) => u.planForStop({ stop: STOP, session: { model: 'claude-opus-5-5', homeDir: 'a' }, now: NOW, accounts: [own, ...others] });
+  // Its week resets first and it has the most room: still last.
+  const mine = account('p', [at(row('weekly_all', 5), '2026-11-19T00:00:00Z')], { keepLast: true });
+  assert.equal(to(full('a'), mine, account('b', [at(row('weekly_all', 80), '2026-11-24T00:00:00Z')])).target.dir, 'b');
+  assert.deepEqual([to(full('a'), mine, banked(full('b'))).action, to(full('a'), mine, banked(full('b'))).target.dir], ['reset', 'b']);
+  assert.equal(to(banked(full('a')), mine).action, 'reset', 'its own reset too');
+  assert.deepEqual([to(full('a'), mine, full('b')).action, to(full('a'), mine, full('b')).target.dir], ['move', 'p'], 'nothing else: then it is used');
+  // Its banked resets are its person's until nothing else is left, about to expire or not.
+  const soon = NOW + 3600_000;
+  assert.equal(to(full('a'), banked(full('p', { keepLast: true }), 1, soon), account('b', [row('weekly_all', 50)])).target.dir, 'b');
+  assert.equal(to(full('a'), banked(full('p', { keepLast: true }), 1, soon), banked(full('b'))).target.dir, 'b');
+  assert.equal(to(full('a'), banked(full('p', { keepLast: true }), 1, soon)).target.dir, 'p');
+});
+
 test('accounts that cannot take it are passed over', () => {
   const full = [row('session', 100), row('weekly_all', 50)];
   const room = [row('weekly_all', 10)];

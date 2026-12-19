@@ -88,7 +88,7 @@ const live = (name, more = {}) => ({ internalName: name, displayName: name, live
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
   resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {} }) {
   const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [] };
-  const state = { autoSwitch, excluded: [], actions: [] };
+  const state = { autoSwitch, excluded: [], actions: [], keepLast: [] };
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
   assert.ok(liveRe, 'hop defines AGY_LIVE_MODEL_RE');
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = ''; ${liveRe[0]}
@@ -386,6 +386,47 @@ test('idle on an account spending paid credits: moved to one to be used up first
   assert.deepEqual(env.calls.moves, [['s_1', 'spare1']]);
   assert.deepEqual(env.calls.continues, [], 'it was not stopped: nothing to continue');
   assert.equal(env.calls.actions[0].paid, true);
+});
+
+test('idle on an account to be used last, where hop put it: off it once another has room, with nothing typed', async () => {
+  const set = (b) => { const env = sweepEnv({ entries: [live('s_1')], stops: {}, accounts: [account('a', ROOMY, { keepLast: true }), account('b', b)], cached: { a: { usage: ROOMY, at: Date.now() } } }); env.state.keepLast = [{ agent: 'claude', dir: 'a' }]; return env; };
+  const put = { at: Date.now() - 3600_000, kind: 'move', session: 's_1', from: 'b', to: 'a' };
+  const env = set(ROOMY);
+  env.state.actions.push(put);
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.deepEqual(env.calls.continues, []);
+  assert.match(env.calls.actions[0].why, /is used last/);
+  assert.equal(env.calls.actions[0].paid, false);
+  // No room elsewhere yet, or its person put it there: it stays.
+  const full = set(FULL); full.state.actions.push(put);
+  await full.sweep();
+  assert.deepEqual(full.calls.moves, []);
+  const own = set(ROOMY);
+  await own.sweep();
+  assert.deepEqual(own.calls.moves, []);
+});
+
+test('used last goes with the login, not the folder; a notice from before another login was signed in is dropped', () => {
+  let state = { keepLast: [{ agent: 'codex', dir: '/x/.codex_p', email: 'p@example.org', org: 'personal' }], logins: {}, held: {}, actions: [] };
+  const f = run(`const UNLISTED_METER_ID = 'notice'; ${['isKeptLast', 'noteFolderLogin', 'heldFromActions', 'withHeldQuota'].map(fnSource).join('\n')}; ({ isKeptLast, noteFolderLogin, withHeldQuota })`,
+    { agentUsage, loadAccountsState: () => state, saveAccountsState: () => {} });
+  const at = (dir, email, org) => ({ dir, login: { loggedIn: true, email, org }, usage: { meters: [] } });
+  assert.equal(f.isKeptLast('codex', at('/x/.codex_p', 'p@example.org', 'personal')), true);
+  assert.equal(f.isKeptLast('codex', at('/x/.codex', 'p@example.org', 'personal')), true, 'the same login in the default folder');
+  assert.equal(f.isKeptLast('codex', at('/x/.codex', 'p@example.org', 'workspace')), false, 'its other workspace is another login');
+  assert.equal(f.isKeptLast('codex', at('/x/.codex_p', 'q@example.org', 'personal')), false, 'the folder signed in to someone else');
+  assert.equal(f.isKeptLast('antigravity', at('/x/.gemini', 'p@example.org', null)), false, 'another agent');
+  // A limit noted under the first login; then the folder is signed in to another workspace.
+  const first = at('/x/.codex', 'p@example.org', 'personal');
+  f.noteFolderLogin('codex', first);
+  state.held = { 'codex:/x/.codex': { agent: 'codex', dir: '/x/.codex', until: Date.now() + 9e7, text: 't', at: Date.now() - 1000 } };
+  assert.equal(f.withHeldQuota('codex', first, []).usage.meters.length, 1);
+  f.noteFolderLogin('codex', at('/x/.codex', 'p@example.org', null));
+  assert.equal(f.withHeldQuota('codex', first, []).usage.meters.length, 1, 'a reading without the workspace changes nothing');
+  const second = at('/x/.codex', 'p@example.org', 'workspace');
+  f.noteFolderLogin('codex', second);
+  assert.equal(f.withHeldQuota('codex', second, []).usage.meters.length, 0);
 });
 
 test('idle on paid credits, but someone is at it: text in its box, or output just now — left alone', async () => {

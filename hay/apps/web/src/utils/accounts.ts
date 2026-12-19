@@ -26,6 +26,8 @@ export type Account = {
   pooled: boolean | null;
   /** Its usage and banked resets go before the others' (a plan about to end). */
   spendFirst?: boolean;
+  /** Used only when no other account has room (the login its person works on otherwise). */
+  keepLast?: boolean;
   sessions: number;
 };
 export type AccountWaiting = {

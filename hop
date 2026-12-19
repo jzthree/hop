@@ -848,6 +848,23 @@ async function callPartner(name, method, apiPath, body) {
     try { data = await r.json(); } catch (e) { data = { error: `answered ${r.status}` }; }
     return { status: r.status, body: data };
 }
+/** This hop's address changed (a new domain, a quick tunnel's restart): tell each partner, until it has heard. */
+let tellingPartners = false;
+async function tellPartnersAddress() {
+    const { url } = partnerSelf();
+    if (tellingPartners || !url) return;
+    tellingPartners = true;
+    try {
+        for (const name of partners.toTell(url)) {
+            try {
+                const r = await callPartner(name, 'POST', '/api/partner/hello', { url });
+                if (r.status !== 200) continue;
+                partners.told(name, url);
+                log(`[partner] told ${name} this hop is now at ${url}`, CYAN);
+            } catch (e) { /* not reachable now: the next round tries again */ }
+        }
+    } finally { tellingPartners = false; }
+}
 /** A partner's message into a session shared with it: queued like any other. */
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
@@ -17140,8 +17157,8 @@ function startAuthProxy(authEmitter) {
                 try {
                     const input = body ? JSON.parse(body) : {};
                     if (parsedUrl.pathname === '/api/partner/hello' && req.method === 'POST') {
-                        partners.hello(partner, input);
-                        log(`[partner] ${partner} paired (${String(input.url || '')})`, GREEN);
+                        const h = partners.hello(partner, input);
+                        log(`[partner] ${partner} ${h.moved ? 'moved to' : 'paired'} (${String(input.url || '')})`, GREEN);
                         return reply(200, { ok: true, name: partnerSelf().name });
                     }
                     if (parsedUrl.pathname === '/api/partner/sessions' && req.method === 'GET') {
@@ -20827,7 +20844,7 @@ happens until someone clicks it.
                         const r = await fetch(a.url + '/api/partner/hello', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hop-partner-token': a.outToken }, body: JSON.stringify({ url: self.url, token: a.inToken }), signal: AbortSignal.timeout(15_000) });
                         const d = await r.json().catch(() => ({}));
                         if (!r.ok) return reply(502, { error: `The other hop said no: ${d.error || r.status}` });
-                        partners.commitAccept(a);
+                        partners.commitAccept({ ...a, toldUrl: self.url });
                         log(`[partner] paired with ${a.name} (${a.url})`, GREEN);
                         return reply(200, { ok: true, name: a.name, theirNameForYou: d.name || null });
                     }
@@ -28734,6 +28751,7 @@ async function main() {
         // and the session is idle. 15s is finer than any trigger needs.
         setTimeout(runCheckbackSweep, 20000).unref?.();
         setInterval(runCheckbackSweep, 15000).unref?.();
+        setInterval(() => { tellPartnersAddress().catch(() => { /* next round */ }); }, 60_000).unref?.();
         // The account rotation (a no-op until it is turned on in Settings).
         setTimeout(runAccountSweep, 45000).unref?.();
         setInterval(runAccountSweep, ACCOUNT_SWEEP_MS).unref?.();

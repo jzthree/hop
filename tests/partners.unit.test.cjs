@@ -30,3 +30,20 @@ test('two hops pair with one code; only shared sessions are theirs to message', 
   a.remove('bea');
   assert.equal(a.authenticate(acc.outToken), null, 'removed: its token no longer works');
 });
+
+test('a hop that moved tells its partners, with the token it already has', () => {
+  const a = createPartners({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'pm-')) });
+  const b = createPartners({ home: fs.mkdtempSync(path.join(os.tmpdir(), 'pn-')) });
+  const acc = b.prepareAccept(a.invite('bea', 'https://a.example', 'ann'));
+  assert.throws(() => a.hello('bea', { url: 'https://b.example' }), /token/, 'not paired yet: an address alone is not enough');
+  a.hello('bea', { url: 'https://b.example', token: acc.inToken });
+  b.commitAccept({ ...acc, toldUrl: 'https://b.example' });
+  assert.deepEqual([a.toTell('https://a.example'), b.toTell('https://b.example/')], [[], []]);
+  assert.deepEqual(b.toTell('https://b2.example'), ['ann']);
+  assert.deepEqual(a.hello('bea', { url: 'https://b2.example' }), { moved: true });
+  b.told('ann', 'https://b2.example');
+  assert.deepEqual(b.toTell('https://b2.example'), []);
+  assert.equal(a.get('bea').url, 'https://b2.example');
+  assert.equal(a.get('bea').outToken, acc.inToken, 'the same token still works');
+  assert.throws(() => a.hello('bea', { url: 'http://plain' }), /https/);
+});

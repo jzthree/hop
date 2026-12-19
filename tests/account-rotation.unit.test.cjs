@@ -833,6 +833,10 @@ test('only a Gemini model: `/model` saves what it is given as the login\'s defau
     assert.equal((await env.switchAgySessionsModel(bad)).status, 400, bad);
   }
   assert.equal(env.store.items.length, 0);
+  // A name without its version is typed as agy's id; Helium's id has none.
+  assert.equal((await env.switchAgySessionsModel('gemini-neon-xhigh')).body.model, 'gemini-4-neon-xhigh');
+  assert.equal((await env.switchAgySessionsModel('gemini-helium-xhigh')).body.model, 'gemini-helium-xhigh');
+  assert.deepEqual(env.store.items.map((c) => c.message), ['/model gemini-4-neon-xhigh', '/model gemini-helium-xhigh']);
 });
 
 test('one session by name; a session launched with a model named has its record follow', async () => {

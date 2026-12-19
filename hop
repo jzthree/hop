@@ -7772,7 +7772,7 @@ function agyBridgeErrorStop(internalName) {
 // model as the login's default (tried 2026-12-01). So hop types it only for a
 // Gemini model, the family a login defaults to; the fallback's Opus goes on
 // the launch instead (`--model`: that session only).
-const AGY_LIVE_MODEL_RE = /^gemini-\d+-[a-z]+-(?:low|medium|high|xhigh)$/;
+const AGY_LIVE_MODEL_RE = /^gemini-(?:\d+-)?[a-z]+-(?:low|medium|high|xhigh)$/;
 /** The model an Antigravity login's sessions start on (its settings: "Gemini 4 Neon (High)"), as agy's id; null when unset. */
 function agyDefaultModel(homeDir) {
     try { return agentUsage.agyModelId(JSON.parse(fs.readFileSync(path.join(homeDir, 'antigravity-cli', 'settings.json'), 'utf8')).model); }
@@ -7794,6 +7794,7 @@ function queueAgyModel(internalName, model) {
  */
 async function switchAgySessionsModel(model, { only = null } = {}) {
     if (!AGY_LIVE_MODEL_RE.test(String(model || ''))) return { status: 400, body: { error: 'Not a Gemini model hop can switch a running session to (like gemini-4-neon-high)' } };
+    model = agentUsage.agyModelId(model); // "gemini-neon-xhigh" too: agy takes only its own id
     const snapshot = await listAllSessionEntriesRuntimeFirst();
     const bridged = loadAccountsState().bridged || {};
     const switched = [], skipped = [], cbs = [];

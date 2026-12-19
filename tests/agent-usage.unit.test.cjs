@@ -227,6 +227,19 @@ test('a login whose plan does not run the model: its session moves once, and not
   assert.equal(plan([ended('a'), account('c', [row('weekly_all', 50)])], [{ at: NOW - 3600_000, kind: 'move', why: said }]).action, 'wait');
 });
 
+test('Antigravity: a quota list that names its models without the version still serves them', () => {
+  const quota = (names) => u.parseAgyQuota({ command: { data: { groups: [{ name: 'Gemini Models', description: `Models within this group: ${names}`, buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4, reset_time: LATER }] }] } } });
+  const room = (names, model) => u.blockedFor(quota(names), model, NOW);
+  const now161 = 'Gemini Neon, Gemini Carbon, Gemini Helium, Orchestrator (Neon)';
+  for (const m of ['gemini-4-neon-xhigh', 'gemini-4-carbon-high', 'gemini-helium-xhigh', 'gemini-pro-orchestrator-neon']) assert.equal(room(now161, m).blocked, false, m);
+  assert.equal(Math.round(room(now161, 'gemini-4-neon-xhigh').headroom), 40);
+  assert.equal(room('Gemini 4 Neon, Gemini 4 Carbon', 'gemini-4-neon-xhigh').blocked, false, 'as it was');
+  // Still strict about the family, and about two versions that differ.
+  assert.equal(room('Gemini Hydrogen', 'gemini-4-neon-xhigh').notServed, true);
+  assert.equal(room('Gemini 4 Hydrogen', 'gemini-4-neon-xhigh').notServed, true);
+  assert.equal(room('Gemini 3 Neon', 'gemini-4-neon-xhigh').notServed, true);
+});
+
 test('accounts that cannot take it are passed over', () => {
   const full = [row('session', 100), row('weekly_all', 50)];
   const room = [row('weekly_all', 10)];
@@ -418,6 +431,14 @@ test('Antigravity: the model on a screen\'s status line, as agy\'s id for it', (
   assert.equal(u.agyShownModel(null), null);
   assert.equal(u.agyModelId('Gemini 4 Neon (High)'), 'gemini-4-neon-high');
   assert.equal(u.agyModelId('Claude Opus 5.5 (High)'), 'claude-opus-5-5-high');
+  // agy 1.6.1: the names lost their version, the ids (but Helium's) keep it.
+  assert.equal(u.agyModelId('Gemini Neon (XHigh)'), 'gemini-4-neon-xhigh');
+  assert.equal(u.agyModelId('Gemini Carbon (High)'), 'gemini-4-carbon-high');
+  assert.equal(u.agyModelId('Gemini Hydrogen (Low)'), 'gemini-4-hydrogen-low');
+  assert.equal(u.agyModelId('Gemini Helium (XHigh)'), 'gemini-helium-xhigh');
+  assert.equal(u.agyModelId('gemini-4-neon-xhigh'), 'gemini-4-neon-xhigh');
+  assert.equal(u.agyModelId('Gemini 5 Neon (High)'), 'gemini-5-neon-high');
+  assert.equal(u.agyShownModel(['? for shortcuts                         auto · Gemini Neon · xhigh']), 'gemini-4-neon-xhigh');
   assert.equal(u.agyModelId(''), null);
 });
 

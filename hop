@@ -3824,6 +3824,7 @@ function isPreapprovedEmail(email) {
     return !!addr && getRegistrationConfig().preapprovedEmails.includes(addr);
 }
 const { verifyAccessJwt } = require('./lib/cf-access');
+const tunnelEdges = require('./lib/tunnel-edges');
 // Pull and verify the Access identity off an inbound request. The token
 // rides in the Cf-Access-Jwt-Assertion header (or the CF_Authorization
 // cookie). Returns { ok, email } — the email is BELIEVED only after the
@@ -22412,6 +22413,20 @@ function clearPlannedTunnelShutdown(tunnel) {
     plannedTunnelShutdowns.delete(tunnel);
 }
 
+// Set before each start of the named tunnel (chooseTunnelEdges): connect to
+// the servers it last registered with, because this network's DNS does not
+// find Cloudflare's tunnel servers (see lib/tunnel-edges.js).
+const TUNNEL_EDGES_FILE = path.join(HOME_DIR, '.tunnel-edges.json');
+let tunnelEdgeMode = false;
+async function chooseTunnelEdges() {
+    const saved = tunnelEdges.loadEdges(TUNNEL_EDGES_FILE);
+    const was = tunnelEdgeMode;
+    tunnelEdgeMode = saved.length > 0 && !(await tunnelEdges.tunnelDnsWorks(4000));
+    if (tunnelEdgeMode && !was) log(`[Tunnel] This network's DNS does not find Cloudflare's tunnel servers; connecting to the ${saved.length} it last used.`, YELLOW);
+    else if (!tunnelEdgeMode && was) log(`[Tunnel] DNS finds Cloudflare's tunnel servers again.`, GREEN);
+    return tunnelEdgeMode;
+}
+
 function startTunnel(isRestart = false) {
     if (NO_TUNNEL) {
         log(`[test] tunnel disabled (HOP_NO_TUNNEL=1) — local stack at http://127.0.0.1:${BASE_PORT}`, YELLOW);
@@ -22454,7 +22469,8 @@ tunnel: ${domainConfig.tunnelName}
 ${tunnelProtocolLine()}`;
         writePrivateFile(tunnelConfigPath, tunnelConfig);
 
-        const runArgs = ['tunnel', '--config', tunnelConfigPath, 'run'];
+        const edges = tunnelEdgeMode ? tunnelEdges.edgeArgs(tunnelEdges.loadEdges(TUNNEL_EDGES_FILE)) : [];
+        const runArgs = ['tunnel', '--config', tunnelConfigPath, ...edges, 'run'];
         if (domainConfig.tunnelTokenFile && fs.existsSync(domainConfig.tunnelTokenFile)) {
             runArgs.push('--token-file', domainConfig.tunnelTokenFile);
         } else if (domainConfig.credentialsFile && fs.existsSync(domainConfig.credentialsFile)) {
@@ -22462,6 +22478,12 @@ ${tunnelProtocolLine()}`;
         }
         runArgs.push(domainConfig.tunnelName);
         tunnel = spawn('cloudflared', runArgs);
+        tunnel.stderr.on('data', (data) => {
+            for (const line of data.toString().split('\n')) {
+                const ip = tunnelEdges.registeredEdge(line);
+                if (ip) { try { tunnelEdges.rememberEdge(TUNNEL_EDGES_FILE, ip, writePrivateFile); } catch (e) { /* best effort */ } }
+            }
+        });
     } else {
         // Quick tunnel - URL is random
         tunnel = spawn('cloudflared', ['tunnel', '--url', `http://${localTunnelHost}:${PROXY_PORT}`]);
@@ -22758,12 +22780,14 @@ async function startTunnelWithRestart() {
 
     let shouldReschedule = false;
     try {
+        if (!CLIENT_TUNNEL_CONFIG) await chooseTunnelEdges();
         const { tunnel, publicUrl } = CLIENT_TUNNEL_CONFIG
             ? await startClientTunnel(true)
             : await startTunnel(true);
 
         const verified = await waitForTunnelHealthy(publicUrl, {
-            timeoutMs: TUNNEL_RESTART_VERIFY_TIMEOUT,
+            // Without DNS cloudflared first waits out its own lookups (about 50 s).
+            timeoutMs: tunnelEdgeMode ? TUNNEL_EDGE_VERIFY_TIMEOUT : TUNNEL_RESTART_VERIFY_TIMEOUT,
             intervalMs: TUNNEL_RESTART_VERIFY_INTERVAL
         });
         if (!verified.ok) {
@@ -22818,6 +22842,7 @@ let tunnelHealthInterval = null;
 const TUNNEL_HEALTH_CHECK_INTERVAL = 30000; // Check every 30s
 const TUNNEL_HEALTH_TIMEOUT = 10000; // 10s timeout for health check
 const TUNNEL_RESTART_VERIFY_TIMEOUT = 25000;
+const TUNNEL_EDGE_VERIFY_TIMEOUT = 90000;
 const TUNNEL_RESTART_VERIFY_INTERVAL = 1500;
 
 async function probeTunnelHealth(publicUrl, timeoutMs = TUNNEL_HEALTH_TIMEOUT) {
@@ -28742,6 +28767,7 @@ async function main() {
             });
         });
     }
+    if (!CLIENT_TUNNEL_CONFIG) await chooseTunnelEdges();
     const { tunnel: tunnelProc, publicUrl } = await startTunnel();
 
     // Save state for other terminals to find

@@ -2417,6 +2417,57 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   assert.ok(notAgent.data.id);
 });
 
+test('hop send to agy: one paste across writes, no Enter on a clipped tail', async () => {
+  const dir = path.join(tempDir, 'fake-agy-input');
+  await fs.mkdir(dir);
+  // Record the wire bytes. For the second paste show only its last 40
+  // characters, as when agy switched conversations in the middle of a send.
+  await fs.writeFile(path.join(dir, 'fake.js'), String.raw`
+    const fs = require('fs');
+    let input = '';
+    function draw(text) {
+      const rule = '─'.repeat(64);
+      process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n> ' + text + '\r\n' + rule + '\r\n? for shortcuts\x1b[2;3H');
+      fs.writeFileSync('box.txt', text);
+    }
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', data => {
+      fs.appendFileSync('wire', data);
+      input += data;
+      if (input.endsWith('\r')) { input = ''; draw(''); }
+      else if (input.endsWith('\x1b[201~')) {
+        const text = input.slice(6, -6);
+        draw(text.startsWith('clip') ? text.slice(-40) : text);
+      }
+    });
+    draw('');
+  `);
+  const term = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', {
+    name: 'agypaste', cwd: dir, startup: 'node fake.js', autoStart: true, cols: 400, rows: 30
+  }, userHeaders);
+  assert.equal(term.status, 200);
+  const box = () => fs.readFile(path.join(dir, 'box.txt'), 'utf8').catch(() => null);
+  for (let i = 0; i < 60 && await box() === null; i++) await delay(250);
+  assert.equal(await box(), '');
+  const list = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+  const internalName = list.data.sessions.find(s => s.displayName === 'agypaste').internalName;
+  await fs.writeFile(path.join(hopHome, 'claude-sessions', internalName + '.turn'),
+    JSON.stringify({ sessionId: 'fake-conv', agent: 'antigravity', at: new Date(Date.now() - 60000).toISOString() }));
+  const send = text => requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName, text }, userHeaders);
+  const text = 'abc '.repeat(64) + '“quoted” µ end';
+  const first = await send(text);
+  assert.equal(first.data.status, 'sent', JSON.stringify(first.data));
+  const second = await send('clip ' + text);
+  assert.equal(second.data.status, 'queued', JSON.stringify(second.data));
+  assert.match(second.data.reason, /could not verify/);
+  assert.equal(await box(), text.slice(-40));
+  assert.equal(await fs.readFile(path.join(dir, 'wire'), 'utf8'),
+    '\x1b[200~' + text + '\x1b[201~\r\x1b[200~clip ' + text + '\x1b[201~');
+  await requestJson(state.port, state.sessionSecret, 'POST', '/api/checkbacks/cancel', { session: internalName }, userHeaders);
+  await requestJson(state.port, state.sessionSecret, 'DELETE', `/api/terminals/${term.data.id}?killSession=true`, null, userHeaders);
+});
+
 // Sessions message each other like people on a messenger: `hop send` from
 // one agent's session reaches another's agent marked with who sent it and
 // how to answer; the answer comes back the same way, even where agents may

@@ -320,6 +320,8 @@ test("agy: hop's Enter waits until the whole message shows in the box", async ()
     const clock = { now: 0, slept: 0, read: 0 };
     const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000;
       const solid = (t) => String(t || '').replace(/\\s+/g, '');
+      ${constSource('squash')} ${constSource('SCROLLED_OWN_MIN')}
+      ${fnSource('boxShowsEndOf')} ${fnSource('agyPasteMatches')}
       ${fnSource('whenAllTypedIn')}; whenAllTypedIn`, {
       Date: { now: () => clock.now },
       sleepMs: async (ms) => { clock.now += ms; clock.slept += ms; },
@@ -337,13 +339,34 @@ test("agy: hop's Enter waits until the whole message shows in the box", async ()
   // Already whole (or re-flowed by the app's wrapping): no wait.
   const whole = await run([box(message.replace(/ /g, '\n  '))]);
   assert.equal(whole.clock.slept, 0);
-  // A placeholder for a long paste counts as all of it.
-  const collapsed = await run([box('[Pasted text #1 +12 lines]', { collapsed: true })]);
-  assert.equal(collapsed.clock.slept, 0);
+  // A clipped message has the correct tail, even when most of it survived.
+  const tail = message.slice(160);
+  const clipped = await run([box(tail), box('x' + message.slice(1)), box(tail, { scrolled: true })]);
+  assert.equal(clipped.clock.slept, 800);
+  assert.equal(clipped.last.full.scrolled, true);
+  const collapsed = await run([box('[Pasted text #1 +12 lines]', { collapsed: true }),
+    box(`[Pasted text #1 ${message.length} chars]`, { collapsed: true })]);
+  assert.equal(collapsed.clock.slept, 400);
   // Never whole (a box that scrolls its text): the wait ends, and the last read is returned.
   const never = await run([box(message.slice(0, 300))]);
   assert.equal(never.last.full.text, message.slice(0, 300));
   assert.ok(never.clock.slept >= 10000 && never.clock.slept <= 10400);
+});
+
+test('agy: only a fresh, matching folded paste is evidence of delivery', () => {
+  const { agyPasteMatches, boxIsOnly } = vm.runInNewContext(`
+    ${constSource('solid')} ${constSource('squash')} ${constSource('SCROLLED_OWN_MIN')} ${constSource('PLACEHOLDER_RE')}
+    ${fnSource('boxShowsEndOf')} ${fnSource('boxIsOnly')} ${fnSource('agyPasteMatches')}
+    ({ agyPasteMatches, boxIsOnly })`);
+  const placeholder = (text) => ({ found: true, collapsed: true, text });
+  const text = '😀“”'.repeat(400);
+  const chars = placeholder('[Pasted text #1 1200 chars]');
+  assert.equal(agyPasteMatches(chars, text), true);
+  assert.equal(agyPasteMatches(chars, text.slice(2)), false);
+  assert.equal(agyPasteMatches(placeholder('extra ' + chars.text), text), false);
+  assert.equal(agyPasteMatches(placeholder('[Pasted text #2 +37 lines]'), 'a\n'.repeat(36) + 'end'), true);
+  assert.equal(agyPasteMatches(placeholder('[Image #1]'), text), false);
+  assert.equal(boxIsOnly(chars, text, 'antigravity'), false);
 });
 
 test("agy: a second Enter waits three seconds for the first to be read alone", () => {

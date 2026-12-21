@@ -10317,8 +10317,6 @@ async function composerStillHolds(internalName, message) {
 //  - then confirmed: the box must let go of the text. If it will not submit,
 //    hop takes its own text back out of the box — a message is never left
 //    there typed and unsent — and tries again later.
-// Claude and Codex only: their boxes are read off the screen (lib/composer.js);
-// anything else is typed the old way.
 // The agents whose input box hop can read, and so type into safely (only an
 // empty one), verify, and take its own text back out of.
 const BOX_AGENTS = new Set(['claude', 'codex', 'antigravity']);
@@ -10882,7 +10880,9 @@ const solid = (t) => String(t || '').replace(/\s+/g, '');
 const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Image)[^\]]*\]/gi;
 // The box shows only what hop typed: the message itself, or the placeholder
 // an app shows for a long paste.
-function boxIsOnly(full, message) {
+function boxIsOnly(full, message, agent) {
+    // An existing agy paste could be someone's draft, even if its size matches.
+    if (full.collapsed && agent === 'antigravity') return false;
     if (full.collapsed && !squash(full.text.replace(PLACEHOLDER_RE, ''))) return true;
     return solid(full.text) === solid(message) || boxShowsEndOf(full, message);
 }
@@ -11097,7 +11097,7 @@ function draftAsidePlan(agent, full) {
     if (full.collapsed) return { reason: "waiting: the input box holds a pasted block or image, which hop can't set aside and put back" };
     // Long, or taller than the box shows whole (a tall draft scrolls inside
     // it): what hop can read would not be all of it.
-    if (full.text.length > DRAFT_RETYPE_MAX || full.rows > DRAFT_RETYPE_ROWS) return { reason: 'waiting: the input box has a long draft in it' };
+    if (full.scrolled || full.text.length > DRAFT_RETYPE_MAX || full.rows > DRAFT_RETYPE_ROWS) return { reason: 'waiting: the input box has a long draft in it' };
     return { how: 'retype' };
 }
 const SET_ASIDE_FILE = path.join(HOME_DIR, 'set-aside-drafts.json');
@@ -11213,7 +11213,7 @@ async function putDraftBack(entry, session, agent, aside, { sent = false } = {})
         if (!same(r) && !claudeBringsIt && await emptyTwice()) {
             const w = await writer();
             if (aside.how === 'stash') sendTerminalInput(w, '\x13');
-            else await sendTerminalInput(w, aside.text);
+            else await sendTerminalInput(w, termInput.agentText(agent, aside.text));
             r = await waitFor(3000);
         }
     } finally {
@@ -11283,17 +11283,28 @@ const AGY_TYPED_IN_WAIT_MS = Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) > 0 ? 
 // break (2026-11-30). Its Enter now waits for the end of the message to
 // show, and then the pause Codex needs between text and a key.
 const CODEX_KEY_AFTER_TEXT_MS = 1000;
+// A matching tail alone can be a clipped message in a new conversation.
+// Only trust a hidden start when the box marks it as scrolled. For a fresh
+// folded paste agy reports Unicode code points or the number of lines.
+function agyPasteMatches(full, message) {
+    if (!full?.found) return false;
+    if (solid(full.text) === solid(message) || boxShowsEndOf(full, message)) return true;
+    if (!full.collapsed) return false;
+    const m = /^\[Pasted text #\d+ (?:(\d+) chars|\+(\d+) lines)\]$/.exec(squash(full.text));
+    if (!m) return false;
+    return m[1] ? Number(m[1]) === Array.from(message).length
+        : Number(m[2]) === message.replace(/\n$/, '').split('\n').length;
+}
 /**
- * The box read once all of `typed` shows in it (or the wait is over): the
- * last read. All of it: as many characters as were typed, or the message's
- * end at the end of the box (the start of a long one scrolls out of a Codex
- * box).
+ * The last read once the text shows or the wait is over. Codex can show
+ * only the end of a long message. agy must still pass verification on timeout.
  */
 async function whenAllTypedIn(session, agent, typed, first) {
     const msg = solid(typed);
     const need = msg.length, tail = msg.slice(-32);
     const whole = (r) => {
         if (!r || !r.full.found) return false;
+        if (agent === 'antigravity') return agyPasteMatches(r.full, typed);
         if (r.full.collapsed) return true;
         const box = solid(r.full.text);
         return box.length >= need || (!!tail && box.endsWith(tail));
@@ -11366,7 +11377,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 // This very message, already sitting in the box typed and never
                 // sent (an earlier delivery, an agent's `hopa send` before it
                 // pressed Enter): send that rather than wait behind it forever.
-                if (!a.state.isEmpty && boxIsOnly(a.full, typed)) alreadyTyped = true;
+                if (!a.state.isEmpty && boxIsOnly(a.full, typed, agent)) alreadyTyped = true;
                 else if (!a.state.isEmpty && (ownBox = strandedOwnBox(cb, a.full))) { /* sent as it is, below */ }
                 else if (!a.state.isEmpty && (stray = strayOtherMessageBox(cb, a.full))) {
                     const to = [...new Set(stray.parts.map((c) => getSessionDisplayName(c.session) || c.session))].join(', ');
@@ -11420,7 +11431,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 if (b && !b.state.found) return { ok: false, reason: "waiting: the agent's input box isn't on screen" };
                 if (b && aside && solid(b.full.text) !== solid(aside.seen)) return { ok: false, reason: 'waiting: someone is typing in the input box' };
                 if (b && ownBox && solid(b.full.text) !== solid(ownBox.text)) return { ok: false, reason: 'waiting: someone is typing in the input box' };
-                if (b && !aside && !ownBox && (alreadyTyped ? !boxIsOnly(b.full, typed) : !b.state.isEmpty)) return { ok: false, reason: 'waiting: the input box has text in it' };
+                if (b && !aside && !ownBox && (alreadyTyped ? !boxIsOnly(b.full, typed, agent) : !b.state.isEmpty)) return { ok: false, reason: 'waiting: the input box has text in it' };
             }
         }
         // Forced into a busy Codex, a check-back queues there (Tab); "send
@@ -11452,7 +11463,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 } else if (ownBox) {
                     log(`[checkback] ${cb.id}: ${ownBox.parts.length === 1 ? 'a message of hop\'s own' : `${ownBox.parts.length} of hop's own messages`} sat typed and unsent in ${entry.displayName || cb.session}'s input box (${ownBox.parts.map((c) => c.id).join(', ')}); sending what is there`, YELLOW);
                 } else {
-                    await sendTerminalInput(e2, typed);
+                    await sendTerminalInput(e2, termInput.agentText(agent, typed));
                     // Codex folds keys within ~half a second of the text into a
                     // paste (measured: 400ms failed, 1s submitted).
                     await sleepMs(agent === 'codex' ? CODEX_KEY_AFTER_TEXT_MS : 500);
@@ -11481,6 +11492,9 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                             return { ok: false, mixed: true, reason: 'typing joined it in the input box, so it was not sent' };
                         }
                     }
+                    if (agent === 'antigravity' && (!t?.state.found || !agyPasteMatches(t.full, typed))) {
+                        return { ok: false, unsent: true, reason: "could not verify the full message in Antigravity's input box, so it was not sent" };
+                    }
                 }
                 sendTerminalInput(e2, submitKey);
                 for (let attempt = 0; attempt < 3; attempt++) {
@@ -11494,9 +11508,14 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                             if (aside && r && r.full.found && solid(r.full.text) === solid(aside.text)) return false;
                             // No box on screen proves nothing: it is not "empty".
                             if (r && r.codexFind) return 'unseen';
-                            return !!r && !r.state.isEmpty && boxStillHolds(r.full, sending);
+                            const held = !!r && !r.state.isEmpty && boxStillHolds(r.full, sending);
+                            if (held && agent === 'antigravity' && !agyPasteMatches(r.full, sending)) return 'changed';
+                            return held;
                         })()
                         : await composerStillHolds(cb.session, typed);
+                    if (still === 'changed') {
+                        return { ok: false, unsent: true, reason: "Antigravity's input changed after Enter, so hop did not press it again" };
+                    }
                     if (still === 'unseen') {
                         const r = await readRoomComposer(cb.session, agent);
                         if (r?.codexFind) await leaveCodexFind(cb.session, entry.displayName || cb.session);

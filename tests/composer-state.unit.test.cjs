@@ -257,6 +257,18 @@ const agyEcho = ['─'.repeat(60), '> [hop message from session "a" (a Codex age
 const agyStatus = [' '.repeat(90) + 'auto · Gemini 4 Carbon · high'];
 const AGY_OPTS = { cursorGhost: false, greyGhost: true };
 
+test('agy: only the grey scroll marker identifies a hidden start, and vertical bars are text', async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) { t.skip('xterm-headless unavailable'); return; }
+  const read = (hint) => composer.readComposerFromSerialized(
+    [agyRule, '> ' + hint, '  “one” │ two ┃ three', agyRule, ...agyStatus].join('\r\n') + '\x1b[3;20H', AGY_W, 12, AGY_OPTS);
+  const r = await read('\x1b[90m↑ 12 more lines\x1b[0m');
+  assert.equal(r.full.scrolled, true);
+  assert.equal(r.full.text.trim(), '“one” │ two ┃ three');
+  assert.equal((await read('↑ 12 more lines')).full.scrolled, false);
+  assert.equal((await read('')).full.scrolled, false);
+});
+
 test("agy: text typed after a line break sits under the `>`, and the box is not empty", async (t) => {
   // A line break got into an empty box (two of hop's Enters, read together
   // as a paste). hop's next message went in after it, the box still read as

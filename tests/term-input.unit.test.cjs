@@ -1,7 +1,17 @@
 // Long input into a terminal: pieces that arrive whole.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { pieces, PIECE_BYTES } = require('../lib/term-input');
+const { agentText, pieces, PIECE_BYTES } = require('../lib/term-input');
+
+test('agy takes one literal paste across pieces, including Option-key characters', () => {
+    const text = 'x'.repeat(249) + '“quoted”\n∆ µ √ ß ≈ ' + '🙂'.repeat(100);
+    const input = pieces(agentText('antigravity', text));
+    assert.ok(input.length > 1);
+    assert.equal(input.join(''), '\x1b[200~' + text + '\x1b[201~');
+    for (const part of input) assert.ok(Buffer.byteLength(part) <= PIECE_BYTES);
+    for (const agent of ['codex', 'claude', null]) assert.equal(agentText(agent, text), text);
+    assert.equal(agentText('antigravity', 'a\x1b[201~“b'), '\x1b[200~a[201~“b\x1b[201~');
+});
 
 test('short input is one piece; long input is pieces that rejoin to it, none over the limit', () => {
     assert.deepEqual(pieces('hello\r'), ['hello\r']);

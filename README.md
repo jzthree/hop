@@ -346,11 +346,14 @@ Claude too) all go this way. hop never types into a box that has your
 half-typed text in it, and if a message will not submit, hop takes it back
 out of the box rather than leave it there unsent. Should its own messages be
 left there all the same (an agent restarting as hop typed), hop knows them
-for its own on its next visit and sends what is there. Into Antigravity and
-Codex, which take a long message in slowly and read keys that arrive
-together as a paste, hop's Enter waits until the whole message shows in the
-box. A long message scrolls inside Codex's box, so hop goes by its end
-there, both to tell it has gone and to know it again for its own.
+for its own on its next visit and sends what is there.
+
+Hop sends each message or check-back to Antigravity as one bracketed paste.
+This keeps characters such as `“` from triggering keyboard shortcuts. Before
+pressing Enter, hop checks the text. For a folded paste, it checks the
+character or line count instead. It uses the ending alone only when
+Antigravity marks the beginning as scrolled out of view.
+In Codex, hop waits for the end of a long message to appear before sending.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that

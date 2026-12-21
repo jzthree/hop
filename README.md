@@ -291,6 +291,11 @@ there moves off again once one does. A moved session re-reads its
 conversation on its first turn, which the new account pays for — so hop
 moves a session only once it has actually stopped.
 
+If Codex hits a limit, hop checks whether the account or workspace changed
+while Codex was running. When the new login has room, hop waits for an
+empty prompt, restarts that session in place and resumes the same
+conversation. `HOP_CODEX_RESTART=0` disables this restart.
+
 ### Antigravity conversations hop keeps a copy of
 
 agy keeps only about its 500 newest conversations and deletes the rest, open

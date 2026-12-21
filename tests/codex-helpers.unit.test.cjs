@@ -194,14 +194,15 @@ function signInEnv({ entries, stops, started, phase = 'idle', box = { working: f
         loadCheckbacks: () => ({ items }), saveCheckbacks: () => {},
         restoreSavedSessions: async (opts) => {
             calls.restores.push(opts);
-            if (opts.dryRun) return { skipped: busy ? [{ name: 'x', reason: 'busy — mid-turn' }] : [] };
+            if (opts.dryRun) return busy ? { skipped: [{ name: 'x', reason: 'busy — mid-turn' }] } : { restored: [{ command: 'codex resume abc' }] };
             return { restored: restoreWorks ? opts.only : [] };
         }
     };
     const code = `let shuttingDown = false; const CODEX_SIGNIN_SWEEP_STUCK_MS = 600000; const CODEX_SIGNIN_CONTINUES = 3;
         let codexSignInSweepBusy = false, codexSignInSweepStartedAt = 0; let signInWaiting = [];
         const signInStale = new Map(), signInContinues = new Map(), signInLogged = new Map();
-        ${fnSource('queueSignInContinue')}; ${fnSource('runCodexSignInSweep')};
+        const AGENT_BIN = { codex: 'codex' };
+        ${fnSource('queueSignInContinue')}; ${fnSource('codexAuthAt')}; ${fnSource('restartStoppedCodex')}; ${fnSource('runCodexSignInSweep')};
         ({ sweep: runCodexSignInSweep, stale: signInStale, waiting: () => signInWaiting })`;
     return { ...vm.runInNewContext(code, sandbox), calls, items, stops, started };
 }

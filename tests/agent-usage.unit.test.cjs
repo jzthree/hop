@@ -135,6 +135,26 @@ test('Codex: a last turn that ended on the usage limit is stopped', () => {
   assert.equal(u.codexLimitStop(jsonl(done({ message: 'stream disconnected', codex_error_info: 'other' }))), null);
 });
 
+test('Codex: only the failed turn supplies the running plan, and only a newer reading can suggest reloading it', () => {
+  const event = (type, more = {}) => ({ type: 'event_msg', timestamp: new Date(NOW - 5000).toISOString(), payload: { type, ...more } });
+  const rates = event('token_count', { rate_limits: { plan_type: 'sci', rate_limit_reached_type: 'workspace_owner_credits_depleted' } });
+  const done = event('task_complete', { error: { codex_error_info: 'usage_limit_exceeded', message: 'Your workspace is out of credits.' } });
+  const stop = u.codexLimitStop(jsonl(event('task_started'), rates, done));
+  assert.equal(stop.codexPlan, 'sci');
+  assert.equal(u.codexLimitStop(jsonl(rates, event('task_complete'), done)).codexPlan, undefined);
+  assert.equal(u.codexLimitStop(jsonl(rates, event('task_started'), done)).codexPlan, undefined);
+  assert.equal(u.codexLimitStop(jsonl(rates, done, event('task_started'))), null);
+  const plan = (plan, usageAt = NOW) => u.planForStop({ stop, session: { homeDir: 'a' }, now: NOW, accounts: [
+    { dir: 'a', loggedIn: true, usageAt, usage: { plan, meters: [], available: true } }
+  ] });
+  assert.equal(plan('pro').reload, true);
+  assert.equal(plan('pro', NOW - 6000).action, 'none');
+  for (const current of ['SCI', 'unknown', null]) {
+    assert.equal(plan(current).action, 'resume');
+    assert.equal(plan(current).reload, undefined);
+  }
+});
+
 test('Codex: a last turn that ended on a replaced sign-in is told from a usage limit and from other refusals', () => {
   const done = (error, timestamp = '2026-11-29T22:59:56Z') => ({ timestamp, type: 'event_msg', payload: { type: 'task_complete', last_agent_message: null, error } });
   const replaced = { message: 'Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.', codex_error_info: 'unauthorized' };

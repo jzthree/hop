@@ -86,8 +86,8 @@ const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {} }) {
-  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [] };
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {} }) {
+  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [] };
   const state = { autoSwitch, excluded: [], actions: [], keepLast: [] };
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
   assert.ok(liveRe, 'hop defines AGY_LIVE_MODEL_RE');
@@ -95,8 +95,26 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     const ACCOUNT_SWEEP_STUCK_MS = 600000;
     let accountSweepBusy = false, accountSweepStartedAt = 0, accountSweepGen = 0, accountWaiting = [];
     ${fnSource('carryOutReset')}
+    const AGENT_BIN = { codex: 'codex' };
+    ${fnSource('codexAuthAt')}
+    ${fnSource('reloadCodexLogin')}
+    ${fnSource('restartStoppedCodex')}
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
     os, path, agentUsage, agentHomesLib,
+    process: { env: codex.env || {} },
+    fs: { statSync: () => ({ mtimeMs: codex.authAt }) },
+    psAgeSnapshot: async () => 'ps',
+    codexHelpers: { codexStartedAt: () => codex.startedAt },
+    loadCodexRestarts: () => calls.restarts,
+    recordCodexRestart: (r) => calls.restarts.push(r),
+    restoreSavedSessions: async (opts) => {
+      if (opts.dryRun) {
+        if (codex.onProbe) codex.onProbe();
+        return { restored: [{ command: 'codex resume abc' }] };
+      }
+      calls.restores.push(opts);
+      return { restored: codex.failed ? [] : opts.only };
+    },
     listAgentHomes: (agent) => ((byAgent || { claude: accounts })[agent] || []).map((a) => ({ dir: a.dir, label: a.label })),
     consumeCodexReset: async (home) => { calls.resets.push(home.dir); return resetOutcome; },
     agentUsageCache: new Map(),
@@ -302,6 +320,63 @@ const codexUsage = (percent, { resets = 0, credits = false, expires = null } = {
   });
 const cx = (name, more = {}) => live(name, { agent: 'codex', agentModel: 'gpt-6.2', agentHome: { dir: 'default' }, ...more });
 const codexAccounts = (list) => ({ claude: [], codex: list, antigravity: [] });
+
+test('a running Codex still on the exhausted workspace reloads the new login before continuing', async () => {
+  const stop = { at: NOW - 60_000, text: 'Your workspace is out of credits.', codexPlan: 'sci' };
+  const codex = { startedAt: NOW - 3600_000, authAt: NOW - 120_000 };
+  const byAgent = codexAccounts([account('default', { ...codexUsage(3), plan: 'pro' }), account('other', codexUsage(0))]);
+  const setup = (extra = {}, box) => sweepEnv({
+    entries: [cx('s_1')], stops: { s_1: stop }, byAgent, codex: { ...codex, ...extra }, boxes: { s_1: box }
+  });
+  const env = setup();
+  await env.sweep();
+  assert.deepEqual(env.calls.restores.map((r) => [Array.from(r.only), r.replaceIdleAgent]), [[['s_1'], true]]);
+  assert.equal(env.calls.restarts[0].why, 'plan-change');
+  assert.equal(env.calls.continues.length, 1);
+  assert.doesNotMatch(env.calls.continues[0][1], /reset/);
+  assert.deepEqual(env.calls.moves, []);
+  assert.deepEqual(env.calls.resets, []);
+  await env.sweep();
+  assert.equal(env.calls.restores.length, 1);
+  assert.equal(env.calls.continues.length, 1);
+
+  for (const guarded of [setup({ env: { HOP_CODEX_RESTART: '0' } }), setup({ startedAt: null }),
+    setup({ authAt: NOW - 7200_000 }), setup({ authAt: NOW + 3600_000 }), setup({}, null),
+    setup({}, { working: true }), setup({}, { state: { found: true, isEmpty: false } }),
+    setup({}, { state: { found: true, isEmpty: true }, full: { text: 'a draft beyond the cursor' } })]) {
+    await guarded.sweep();
+    assert.equal(guarded.calls.restores.length, 0);
+    assert.equal(guarded.calls.continues.length, 0);
+    assert.equal(guarded.waiting().length, 1);
+  }
+  const failed = setup({ failed: true });
+  await failed.sweep();
+  assert.equal(failed.calls.continues.length, 0);
+  assert.equal(failed.calls.actions.length, 0);
+  assert.equal(failed.waiting().length, 1);
+  const recovered = setup({ startedAt: NOW - 5000 });
+  await recovered.sweep();
+  assert.equal(recovered.calls.restores.length, 0);
+  assert.equal(recovered.calls.continues.length, 1);
+  const stops = { s_1: stop };
+  const changed = sweepEnv({ entries: [cx('s_1')], byAgent, stops, codex: { ...codex, onProbe: () => { delete stops.s_1; } } });
+  await changed.sweep();
+  assert.equal(changed.calls.restores.length, 0);
+  assert.equal(changed.calls.continues.length, 0);
+});
+
+test('a known workspace switch on the same plan leaves the old reset time behind', async () => {
+  const env = sweepEnv({
+    entries: [cx('s_1')], stops: { s_1: { ...stopAt(1), text: 'Usage limit. Resets in 5h.', codexPlan: 'prolite' } },
+    byAgent: codexAccounts([account('default', codexUsage(3))]),
+    codex: { startedAt: NOW - 3600_000, authAt: NOW - 120_000 }
+  });
+  env.state.logins = { 'codex:default': { since: NOW - 110_000 } };
+  await env.sweep();
+  assert.equal(env.calls.restores.length, 1);
+  assert.equal(env.calls.continues.length, 1);
+  assert.equal(agentUsage.stopResetsAt({ text: env.calls.actions[0].why }), null);
+});
 
 test('the Codex reading keeps the banked resets, when they expire, and the paid credits', () => {
   const u = codexUsage(100, { resets: 2, credits: true, expires: NOW + 86400_000 });

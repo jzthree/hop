@@ -8115,6 +8115,7 @@ async function runAccountSweep() {
         const phases = await agentPhaseFieldsForAll(entries);
         const now = Date.now();
         const stopped = [];
+        let codexProcesses;
         // Idle and not stopped: Claude and Codex sessions that may sit on an
         // account past its limit, about to spend paid usage on their next turn.
         const idle = [];
@@ -8134,12 +8135,23 @@ async function runAccountSweep() {
             // it: once moved, the session is waiting for its continue, not
             // for another move.)
             if ((stop.screen || stop.signedOut) && loadAccountsState().actions.some((a) => a.session === entry.internalName && a.at >= stop.at)) continue;
+            // A known change of login also covers two workspaces on the same
+            // plan. A reset time from the old workspace must not block the new one.
+            const dir = entry.agentHome?.dir || agentHomesLib.defaultHome(entry.agent, os.homedir());
+            if (entry.agent === 'codex' && loadAccountsState().logins?.[`codex:${dir}`]?.since) {
+                if (codexProcesses === undefined) codexProcesses = await psAgeSnapshot();
+                const startedAt = codexHelpers.codexStartedAt(codexProcesses, entry.internalName);
+                const since = loadAccountsState().logins[`codex:${dir}`].since;
+                if (startedAt && startedAt < since && startedAt < stop.at && startedAt < codexAuthAt(dir)) {
+                    stop = { at: stop.at, text: 'Codex stopped on a previous login', loginChanged: true };
+                }
+            }
             // A limit its notice dates (whatever the meters show): its login is
             // out until then. After the check above: a notice left on the
             // screen from before a move is not the new account's.
             if (!stop.signedOut && !stop.error) {
                 const until = agentUsage.stopResetsAt(stop);
-                if (until) noteHeldQuota(entry.agent, entry.agentHome?.dir || agentHomesLib.defaultHome(entry.agent, os.homedir()), until, stop.text);
+                if (until) noteHeldQuota(entry.agent, dir, until, stop.text);
             }
             stopped.push({ entry, stop });
         }
@@ -8339,9 +8351,18 @@ async function runAccountSweep() {
                 } else log(`[account] ${name}: could not relaunch on ${plan.model}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
             } else if (plan.action === 'resume') {
-                queueContinue(entry.internalName, 'Continue where you left off. (hop: the usage limit this session stopped at has reset.)');
+                if (plan.reload) {
+                    const own = accountsBy[agent].find((a) => a.dir === homeDir);
+                    const result = await reloadCodexLogin(entry.internalName, name, stop, own);
+                    if (result.action === 'wait') {
+                        waiting.push({ session: entry.internalName, name, agent, reason: result.reason, until: result.until || null });
+                        continue;
+                    }
+                }
+                queueContinue(entry.internalName, plan.reload ? 'Continue where you left off.'
+                    : 'Continue where you left off. (hop: the usage limit this session stopped at has reset.)');
                 recordAccountAction({ at: Date.now(), kind: 'resume', session: entry.internalName, name, agent, from: homeDir, to: homeDir, why: stop.text });
-                log(`[account] ${name}: its account has room again — told to continue`, CYAN);
+                log(`[account] ${name}: ${plan.reload ? 'Codex has the current login' : 'its account has room again'} — told to continue`, CYAN);
                 acted = true;
             } else if (plan.action === 'move') {
                 const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
@@ -8536,6 +8557,45 @@ function queueSignInContinue(internalName, stopAt) {
     saveCheckbacks();
     return true;
 }
+function codexAuthAt(dir) {
+    try { return fs.statSync(path.join(dir, 'auth.json')).mtimeMs; } catch (e) { return 0; }
+}
+// A usage probe starts a fresh process. Its plan can have room while the
+// terminal still spends against a different workspace. Confirm the login
+// changed during this process's lifetime before replacing it.
+async function reloadCodexLogin(session, name, stop, own) {
+    const ps = await psAgeSnapshot();
+    const startedAt = ps && codexHelpers.codexStartedAt(ps, session);
+    if (!startedAt) return { action: 'wait', reason: 'could not identify the running Codex' };
+    if (startedAt > stop.at) return { action: 'continue' };
+    if (process.env.HOP_CODEX_RESTART === '0') return { action: 'wait', reason: 'Codex has a different login and automatic restarts are off' };
+    const authAt = codexAuthAt(own.dir);
+    if (!authAt || authAt > own.usageAt) return { action: 'wait', reason: 'waiting for a reading of the current Codex login' };
+    const history = loadCodexRestarts().filter((r) => r.session === session && r.restarted === true);
+    const plan = agentUsage.planForSignInStop({ stop, home: { loggedIn: own.loggedIn, authAt }, history });
+    if (plan.action !== 'restart') return plan;
+    if (startedAt >= authAt) return { action: 'wait', reason: 'Codex reports a different plan but the sign-in has not changed' };
+    return restartStoppedCodex(session, name, stop, 'plan-change');
+}
+async function restartStoppedCodex(session, name, stop, why) {
+    const opts = { includeAgents: true, only: [session], replaceIdleAgent: true };
+    const probe = await restoreSavedSessions({ ...opts, dryRun: true });
+    const target = probe?.restored?.[0];
+    if (!target?.command || target.warning || !target.command.startsWith(`${AGENT_BIN.codex} resume `)) {
+        return { action: 'wait', reason: probe?.skipped?.[0]?.reason || 'no Codex conversation to resume' };
+    }
+    // A draft to the right of the cursor can look like a suggestion.
+    const box = await readRoomComposer(session, 'codex').catch(() => null);
+    if (!box || box.working || !box.state?.found || !box.state.isEmpty || box.full?.text.trim()) {
+        return { action: 'wait', reason: box?.working ? 'the restart waits: it is working' : 'the restart waits: its input box is not empty or not on screen' };
+    }
+    const latest = why === 'sign-in' ? sessionSignInStop(session) : sessionLimitStop(session, 'codex');
+    if (latest?.at !== stop.at) return { action: 'wait', reason: 'the conversation changed during the check' };
+    const result = await restoreSavedSessions(opts);
+    const restarted = (result?.restored || []).length > 0;
+    recordCodexRestart({ at: Date.now(), session, name, why, restarted });
+    return restarted ? { action: 'continue' } : { action: 'wait', reason: result?.skipped?.[0]?.reason || 'the restart did not happen' };
+}
 async function runCodexSignInSweep() {
     if (shuttingDown || process.env.HOP_CODEX_RESTART === '0') return;
     if (codexSignInSweepBusy && Date.now() - codexSignInSweepStartedAt < CODEX_SIGNIN_SWEEP_STUCK_MS) return;
@@ -8578,28 +8638,18 @@ async function runCodexSignInSweep() {
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome('codex', os.homedir());
             const home = listAgentHomes('codex').find((h) => h.dir === homeDir);
             const login = home ? await probeAgentLogin('codex', home).catch(() => null) : null;
-            let authAt = 0;
-            try { authAt = fs.statSync(path.join(homeDir, 'auth.json')).mtimeMs; } catch (e) { /* signed out */ }
+            const authAt = codexAuthAt(homeDir);
             const plan = agentUsage.planForSignInStop({ stop, home: { loggedIn: login?.loggedIn === true, authAt }, history, now });
             if (plan.action === 'wait') { waits(entry, name, plan.reason, plan.until || null); continue; }
             if (plan.action === 'continue') {
                 if (queueSignInContinue(session, stop.at)) { log(`[codex-signin] ${name}: restarted already — told to continue`, CYAN); acted = true; }
                 continue;
             }
-            // Whatever is typed in its box would be lost with the old process.
-            const box = await readRoomComposer(session, 'codex').catch(() => null);
-            if (!box || box.working || !box.state?.found || !box.state.isEmpty) { waits(entry, name, box?.working ? 'the restart waits: it is working' : 'the restart waits: its input box is not empty or not on screen'); continue; }
-            const probe = await restoreSavedSessions({ dryRun: true, includeAgents: true, only: [session], replaceIdleAgent: true });
-            const busy = (probe?.skipped || []).find((x) => /busy/.test(String(x.reason || '')));
-            if (busy) { waits(entry, name, `the restart waits (${busy.reason})`); continue; }
-            const result = await restoreSavedSessions({ includeAgents: true, only: [session], replaceIdleAgent: true });
-            const restarted = (result?.restored || []).length > 0;
-            recordCodexRestart({ at: Date.now(), session, name, why: 'sign-in', restarted });
-            if (restarted) {
-                signInLogged.delete(session);
-                queueSignInContinue(session, stop.at);
-                log(`[codex-signin] ${name}: its account folder was signed in again while it ran, and its last turn ended on that — restarted it in place and told it to continue`, CYAN);
-            } else log(`[codex-signin] ${name}: lost its sign-in, and the restart did not happen`, YELLOW);
+            const result = await restartStoppedCodex(session, name, stop, 'sign-in');
+            if (result.action === 'wait') { waits(entry, name, result.reason); continue; }
+            signInLogged.delete(session);
+            queueSignInContinue(session, stop.at);
+            log(`[codex-signin] ${name}: its account folder was signed in again while it ran, and its last turn ended on that — restarted it in place and told it to continue`, CYAN);
             acted = true;
         }
         signInWaiting = waiting;

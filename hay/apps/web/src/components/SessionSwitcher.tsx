@@ -3963,7 +3963,17 @@ export const SessionSwitcher = ({
                 aria-label="Filter sessions"
               />
             );
-            return searchPortal ? createPortal(input, searchPortal) : input;
+            // hop's own clear button: WebKit's built-in one (the Mac app)
+            // did nothing when pressed in this box.
+            return searchPortal ? createPortal(
+              <span className="search-clear-wrap rail-search-wrap">
+                {input}
+                {filter && (
+                  <button type="button" className="search-clear-btn" aria-label="Clear search" title="Clear search"
+                          onPointerDown={(e) => e.preventDefault()}
+                          onClick={() => { setFocusedKey(null); setFilter(""); filterInputRef.current?.focus(); }}><svg width="8" height="8" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>
+                )}
+              </span>, searchPortal) : input;
           })()}
         </div>
         </>)}

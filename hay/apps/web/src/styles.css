@@ -5958,6 +5958,22 @@ body.pane-dragging { user-select: none; }
 }
 .rail-search::placeholder, .session-rail.docked .rail-filter::placeholder { color: var(--rail-muted, var(--ink-muted)); }
 .rail-search-slot { display: contents; }
+/* Search boxes with hop's own clear button (WebKit's built-in one did nothing
+   when pressed in the sidebar box in the Mac app). The wrap takes the box's
+   margin; the box fills it. */
+.search-clear-wrap { position: relative; display: block; }
+.search-clear-wrap > input { display: block; width: 100%; box-sizing: border-box; margin: 0; padding-right: 30px; }
+.search-clear-wrap > input::-webkit-search-cancel-button { display: none; -webkit-appearance: none; }
+.rail-search-wrap { margin: 0 12px 10px; }
+.rail-filter-wrap { margin: 0 14px 8px; }
+.session-rail.docked .rail-filter-wrap { margin: 0 12px 10px; }
+.search-clear-btn {
+  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 9px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--rail-muted, var(--ink-muted)); color: #fff;
+}
+.search-clear-btn:hover { background: var(--rail-ink, var(--ink)); transform: translateY(-50%); }
 .session-rail.docked .rail-list { padding-top: 2px; border-top: 1px solid var(--rail-line); }
 /* Specimen labels. */
 .session-rail.docked .rail-folder {

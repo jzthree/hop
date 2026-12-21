@@ -421,7 +421,8 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
   const scopeLabel = (v: Scope) => (v === "user" ? "You" : v === "agent" ? "Agents" : "All");
   const searchBox = searchSlot
     ? <div className="rail-search-slot" ref={searchSlot} />
-    : <input ref={inputRef} className="rail-filter" type="search" placeholder={docked ? "Find a session…" : "Jump to…"} value={filter}
+    : <span className="search-clear-wrap rail-filter-wrap">
+      <input ref={inputRef} className="rail-filter" type="search" placeholder={docked ? "Find a session…" : "Jump to…"} value={filter}
              onChange={(e) => setFilter(e.target.value)}
              onKeyDown={(e) => {
                const searchingNow = filter.trim().length > 0;
@@ -440,7 +441,13 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
                  else { inputRef.current?.blur(); onSearchDone?.(); }
                }
              }}
-             aria-label="Jump to a session" />;
+             aria-label="Jump to a session" />
+      {filter && (
+        <button type="button" className="search-clear-btn" aria-label="Clear search" title="Clear search"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => { setFilter(""); inputRef.current?.focus(); }}><svg width="8" height="8" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg></button>
+      )}
+    </span>;
   const list = (
     <div className="rail-list" onContextMenu={openListMenu}>
       {!docked && (

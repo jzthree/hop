@@ -322,6 +322,22 @@ test("agy: a box taller than the scan is found by the cursor in it; a prompt ech
   assert.equal(n.state.found, false);
 });
 
+test('agy: an indented comparison or quote inside a tall input is part of the message', async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');
+  const body = Array.from({ length: 18 }, (_, i) => '  line ' + i);
+  body[7] = '';
+  body[10] = '  >0.40 is the threshold';
+  body[13] = '  > quoted text';
+  const lines = [agyRule, '> first line', ...body, agyRule, '  ● Agent(one)', '  ● Agent(two)', agyRule, ...agyStatus];
+  for (const row of [13, 16, 20]) {
+    const r = await composer.readComposerFromSerialized(lines.join('\r\n') + `\x1b[${row};6H`, AGY_W, 30, AGY_OPTS);
+    assert.equal(r.state.boxTop, 1);
+    assert.equal(r.full.rows, 19);
+    assert.equal(r.full.text, ['first line', ...body.map(l => l.trim())].join('\n'));
+  }
+});
+
 test("agy: its unnumbered pickers are a question on screen, not a box with a draft", async (t) => {
   // "> Yes, I trust this folder" read as text typed in the box: a message
   // due would have had that "draft" set aside and Enter pressed on the list.

@@ -41,6 +41,7 @@ const accountSwitches = new Map();
 const AGENT_TITLE = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 const codexHelpers = require('./lib/codex-helpers');
 const agyAccounts = require('./lib/agy-accounts');
+const agyDelivery = require('./lib/agy-delivery');
 const agyArchive = require('./lib/agy-archive');
 const claudeProcs = require('./lib/claude-procs');
 const agyRecovery = require('./lib/agy-recovery');
@@ -11027,6 +11028,9 @@ function strandedOwnBox(cb, full) {
     const parts = messages.ownMessagesIn(full.text, mine, { scrolled: full.scrolled === true });
     return parts ? { text: full.text, parts } : null;
 }
+function agyReceived(cb) {
+    return !!cb.agyAttempt && agyDelivery.received(cb.agyAttempt, readAgyRecord(cb.session), AGY_DATA_DIR, messages.typedText(cb));
+}
 // ---- Antigravity's external editor, opened on hop's own words -----------
 // Ctrl+G in agy's box opens $EDITOR (vim when unset) on the prompt, saved in
 // a temp file jetski-prompt-N.txt; agy waits until the editor exits. A BEL in
@@ -11134,6 +11138,7 @@ function ownBoxSent(cb, ownBox, entry) {
         if (c.status !== 'pending') continue;
         if (messages.fromItsPerson(c)) noteTypedInput(c.session, messages.typedText(c), true);
         Object.assign(c, checkbacks.afterDelivery(c, now));
+        if (c.status === 'pending') delete c.agyAttempt;
         delete c.sendNow; delete c.failures;
         log(`[checkback] ${c.id} → ${name}: ${JSON.stringify(c.message.slice(0, 80))} (it had sat unsent in the input box)`, DIM);
     }
@@ -11441,6 +11446,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         if (agent === 'antigravity') { const rec = readAgyRecord(cb.session); if (rec) agyConversationExists(rec); }
         // A shell gets its command as written; an agent hears who sent it.
         const typed = gated ? messages.typedText(cb) : cb.message;
+        if (agent === 'antigravity' && agyReceived(cb)) return { ok: true };
         let alreadyTyped = false;
         let ownBox = null; // hop's own earlier messages, typed and unsent in the box: { text, parts }
         let stray = null; // hop's message to another session, recalled into this box: { text, parts }
@@ -11473,8 +11479,11 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 // sent (an earlier delivery, an agent's `hopa send` before it
                 // pressed Enter): send that rather than wait behind it forever.
                 if (!a.state.isEmpty && boxIsOnly(a.full, typed, agent)) alreadyTyped = true;
-                else if (!a.state.isEmpty && (ownBox = strandedOwnBox(cb, a.full))) { /* sent as it is, below */ }
-                else if (!a.state.isEmpty && (stray = strayOtherMessageBox(cb, a.full))) {
+                else if (!a.state.isEmpty && (ownBox = strandedOwnBox(cb, a.full))) {
+                    if (agent === 'antigravity' && ownBox.parts.some(agyReceived)) {
+                        return { ok: false, reason: 'waiting: the input box contains a message Antigravity already received' };
+                    }
+                } else if (!a.state.isEmpty && (stray = strayOtherMessageBox(cb, a.full))) {
                     const to = [...new Set(stray.parts.map((c) => getSessionDisplayName(c.session) || c.session))].join(', ');
                     const ec = await attachTerminalApiClient(cb.session, entry.displayName || cb.session, { actor: 'system', label: 'checkback', typeOnly: true });
                     let gone = false;
@@ -11553,6 +11562,18 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 result = await (async () => {
                 // What the box must no longer hold once it has gone.
                 const sending = ownBox ? ownBox.text : typed;
+                if (agent === 'antigravity') {
+                    // A person can submit the waiting paste during the attach.
+                    const live = alreadyTyped || ownBox ? await readRoomComposer(cb.session, agent) : null;
+                    if (agyReceived(cb)) return { ok: true };
+                    if ((alreadyTyped || ownBox) && (!live?.state.found || live.state.menu || !boxIsOnly(live.full, sending, agent))) {
+                        return { ok: false, reason: 'waiting: the text in Antigravity changed before Enter' };
+                    }
+                    if (!ownBox && !cb.agyAttempt) {
+                        cb.agyAttempt = agyDelivery.start(readAgyRecord(cb.session), AGY_DATA_DIR);
+                        if (cb.agyAttempt) saveCheckbacks(); // keep the boundary across a daemon restart
+                    }
+                }
                 if (alreadyTyped) {
                     log(`[checkback] ${cb.id}: its text was already in the input box, unsent; sending it`, YELLOW);
                 } else if (ownBox) {
@@ -11571,6 +11592,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         // (The text was still arriving: Codex's pause counts from its end.)
                         if (agent === 'codex' && t !== first) await sleepMs(CODEX_KEY_AFTER_TEXT_MS);
                     }
+                    if (agent === 'antigravity' && agyReceived(cb)) return { ok: true };
                     // Gone from under the text (Codex's Find came up as it was
                     // typed): no Enter into whatever is there. Out of it, and
                     // hop's text out of the box, then again on a later pass.
@@ -11594,6 +11616,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 sendTerminalInput(e2, submitKey);
                 for (let attempt = 0; attempt < 3; attempt++) {
                     await sleepMs(agent === 'antigravity' ? AGY_ENTER_GAP_MS : 1500);
+                    if (agent === 'antigravity' && !ownBox && agyReceived(cb)) return { ok: true };
                     const still = gated
                         ? await (async () => {
                             const r = await readRoomComposer(cb.session, agent);
@@ -11647,6 +11670,7 @@ function applyDelivery(cb, r, now, displayName) {
         // The person's own queued message: hop typed it, the words are theirs.
         if (messages.fromItsPerson(cb)) noteTypedInput(cb.session, messages.typedText(cb), true);
         Object.assign(cb, checkbacks.afterDelivery(cb, now));
+        if (cb.status === 'pending') delete cb.agyAttempt;
         delete cb.sendNow; delete cb.failures;
         // hop's own `/model` in an Antigravity session: the record says so now,
         // not at the next hook (its turn may be hours off; `hop who` read the old one).
@@ -21178,6 +21202,7 @@ happens until someone clicks it.
                         const next = String(text || '').replace(/[\r\n]+$/, '').trim();
                         if (!next) return reply(400, { error: 'Nothing to send' });
                         if (next.length > 4000) return reply(400, { error: 'message too long (4000 chars max)' });
+                        if (next !== cb.message) delete cb.agyAttempt;
                         cb.message = next;
                         saveCheckbacks();
                         return reply(200, { ok: true, status: cb.status === 'pending' ? 'queued' : cb.status });

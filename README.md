@@ -364,6 +364,9 @@ This keeps characters such as `“` from triggering keyboard shortcuts. Before
 pressing Enter, hop checks the text. For a folded paste, it checks the
 character or line count instead. It uses the ending alone only when
 Antigravity marks the beginning as scrolled out of view.
+Before retrying, hop checks the conversation log for the exact message
+since it started typing. If Antigravity already accepted it, hop records
+delivery without typing it again or pressing Enter a second time.
 In Codex, hop waits for the end of a long message to appear before sending.
 
 One case has no turn end to wait for: a Codex session pursuing a goal

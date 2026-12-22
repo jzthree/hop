@@ -2435,7 +2435,16 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
     process.stdin.on('data', data => {
       fs.appendFileSync('wire', data);
       input += data;
-      if (input.endsWith('\r')) { input = ''; draw(''); }
+      if (input.endsWith('\r')) {
+        const text = input.slice(6, -7);
+        input = '';
+        if (text.startsWith('slow redraw')) {
+          // Accepted, but the screen still shows the paste past the Enter timeout.
+          fs.appendFileSync('steps.jsonl', JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT',
+            status: 'DONE', created_at: new Date().toISOString(), content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>' }) + '\n');
+          setTimeout(() => draw(''), 4000);
+        } else draw('');
+      }
       else if (input.endsWith('\x1b[201~')) {
         const text = input.slice(6, -6);
         draw(text.startsWith('clip') ? text.slice(-40) : text);
@@ -2452,18 +2461,40 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
   assert.equal(await box(), '');
   const list = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
   const internalName = list.data.sessions.find(s => s.displayName === 'agypaste').internalName;
+  const transcriptPath = path.join(dir, 'steps.jsonl');
+  await fs.writeFile(transcriptPath, '');
+  await fs.writeFile(path.join(hopHome, 'claude-sessions', internalName + '.agy'),
+    JSON.stringify({ sessionId: 'fake-conv', agent: 'antigravity', transcriptPath }));
   await fs.writeFile(path.join(hopHome, 'claude-sessions', internalName + '.turn'),
     JSON.stringify({ sessionId: 'fake-conv', agent: 'antigravity', at: new Date(Date.now() - 60000).toISOString() }));
   const send = text => requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName, text }, userHeaders);
   const text = 'abc '.repeat(64) + '“quoted” µ end';
   const first = await send(text);
   assert.equal(first.data.status, 'sent', JSON.stringify(first.data));
+  const slow = 'slow redraw after Enter';
+  assert.equal((await send(slow)).data.status, 'sent');
+  for (let i = 0; i < 30 && await box(); i++) await delay(100);
+  assert.equal(await box(), '');
   const second = await send('clip ' + text);
   assert.equal(second.data.status, 'queued', JSON.stringify(second.data));
   assert.match(second.data.reason, /could not verify/);
   assert.equal(await box(), text.slice(-40));
-  assert.equal(await fs.readFile(path.join(dir, 'wire'), 'utf8'),
-    '\x1b[200~' + text + '\x1b[201~\r\x1b[200~clip ' + text + '\x1b[201~');
+  const wire = '\x1b[200~' + text + '\x1b[201~\r\x1b[200~' + slow + '\x1b[201~\r\x1b[200~clip ' + text + '\x1b[201~';
+  assert.equal(await fs.readFile(path.join(dir, 'wire'), 'utf8'), wire);
+  // A manual submission during verification reached the same conversation.
+  // The retry should acknowledge it without another paste or Enter.
+  await fs.appendFile(transcriptPath, JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT',
+    status: 'DONE', created_at: new Date().toISOString(), content: '<USER_REQUEST>\nclip ' + text + '\n</USER_REQUEST>' }) + '\n');
+  let retry;
+  for (let i = 0; i < 48; i++) {
+    const queue = await requestJson(state.port, state.sessionSecret, 'GET', '/api/checkbacks');
+    retry = queue.data.items.find(c => c.id === second.data.id);
+    if (retry?.status === 'delivered') break;
+    await delay(250);
+  }
+  assert.equal(retry?.status, 'delivered', JSON.stringify(retry));
+  assert.equal(retry.deliveries, 1);
+  assert.equal(await fs.readFile(path.join(dir, 'wire'), 'utf8'), wire);
   await requestJson(state.port, state.sessionSecret, 'POST', '/api/checkbacks/cancel', { session: internalName }, userHeaders);
   await requestJson(state.port, state.sessionSecret, 'DELETE', `/api/terminals/${term.data.id}?killSession=true`, null, userHeaders);
 });

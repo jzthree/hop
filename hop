@@ -7785,6 +7785,18 @@ async function agySessionLimitStop(internalName) {
         const d = hostRes?.data;
         if (!d || typeof d.data !== 'string') return null;
         stop = agentUsage.agyLimitStop(stripAnsiForSearch(d.data));
+        if (stop && !stop.quotaMenu) {
+            // A relaunch redraws the old account's refusal before the new
+            // account has received even one request.
+            const movedAt = Number(readClaudeSessionMeta(internalName)?.accountAt) || 0;
+            const lastPrompt = movedAt && readPromptAt(internalName);
+            if (lastPrompt && lastPrompt <= movedAt) stop = null;
+            if (stop?.errorStep != null) {
+                const rec = readAgyRecord(internalName);
+                const file = rec && trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR });
+                if (file && agentUsage.agyErrorSuperseded(readFileTail(file, 256 * 1024), stop.errorStep)) stop = null;
+            }
+        }
         if (stop?.quotaMenu) {
             // Confirm the live picker and an empty box above it. Never
             // replace a draft, a running turn or a secondary agent's thread.

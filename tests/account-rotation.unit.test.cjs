@@ -791,7 +791,7 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
     ${fnSource('stripAnsiForSearch')}; ${fnSource('agySessionLimitStop')}; agySessionLimitStop`, {
     agentUsage, composerLib, path, CLAUDE_SESSIONS_DIR: tmp, AGY_DATA_DIR: tmp,
     fs: { readFileSync: () => JSON.stringify({ sessionId, at: new Date(promptAt).toISOString() }) },
-    callExternalHayHostApi: async () => ({ data: { data, cols: 100, rows: 14 } }),
+    callExternalHayHostApi: async () => ({ data: { data, cols: 100, rows: 16 } }),
     readAgyRecord: () => ({ sessionId: 'thread-a' }), readTurnSessionId: () => 'thread-a', readTurnAt: () => NOW,
     screenSaysWorking: require('../lib/agent-phase').screenSaysWorking,
     trajectoryExtract: { antigravityTranscript: () => 'steps' }, readFileTail: () => JSON.stringify(last) + '\n'
@@ -799,6 +799,8 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   const shown = await read('s_1');
   assert.ok(shown?.quotaMenu && shown.screen && shown.answered);
   assert.equal((await read('s_1')).at, shown.at);
+  data = raw.replace('Not now', 'Not now\r\n  Wait until quota resets 4:10 PM');
+  assert.equal((await read('s_1')).at, shown.at, 'the optional reset clock is part of the same picker');
   last = { ...step, created_at: new Date(promptAt - 5000).toISOString() };
   assert.equal((await read('s_1')).answered, false, 'the previous reply does not count');
   last = { type: 'ERROR_MESSAGE' };
@@ -810,6 +812,27 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   data = raw;
   sessionId = 'thread-b';
   assert.equal(await read('s_1'), null);
+});
+
+test('Antigravity: a replayed error does not block the login a session moved to', async () => {
+  let promptAt = NOW - 10000;
+  const notice = '⚠ Individual quota reached. Resets in 1h27m24s.\r\nError ID: 12345678-abcd-4000-8000-123456789abc-123\r\n> ';
+  let step = { type: 'USER_INPUT', status: 'DONE', step_index: 122 };
+  const read = run(`const agyStopSeen = new Map();
+    ${fnSource('stripAnsiForSearch')}; ${fnSource('agySessionLimitStop')}; agySessionLimitStop`, {
+    agentUsage, AGY_DATA_DIR: tmp,
+    callExternalHayHostApi: async () => ({ data: { data: notice } }),
+    readClaudeSessionMeta: () => ({ accountAt: NOW - 5000 }), readPromptAt: () => promptAt,
+    readAgyRecord: () => ({ sessionId: 'thread-a' }),
+    trajectoryExtract: { antigravityTranscript: () => 'steps' },
+    readFileTail: () => 'partial line\n' + JSON.stringify(step) + '\n'
+  });
+  assert.equal(await read('s_1'), null, 'no request since switching accounts');
+  promptAt = NOW;
+  step.step_index = 124;
+  assert.equal(await read('s_1'), null, 'the session has already carried on past this error');
+  step.step_index = 122;
+  assert.equal((await read('s_1')).errorStep, 123, 'a refusal after the latest prompt still counts');
 });
 
 test('Antigravity quota menu: a refusal outweighs apparent room, but a finished reply needs only Escape', async () => {

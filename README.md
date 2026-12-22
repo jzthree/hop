@@ -300,7 +300,8 @@ When Antigravity shows its quota menu, hop checks whether the last request
 got a reply. If it did and the account has room again, hop closes the menu
 with Escape so queued messages can get through. If the request was blocked,
 hop looks for another eligible account even when the usage meter shows
-capacity. It never selects the option to buy credits.
+capacity. It never selects the option to buy credits. When the conversation
+reopens, hop ignores quota warnings from before the account switch.
 
 ### Antigravity conversations hop keeps a copy of
 

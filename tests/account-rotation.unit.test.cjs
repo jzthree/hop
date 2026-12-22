@@ -99,6 +99,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     ${fnSource('codexAuthAt')}
     ${fnSource('reloadCodexLogin')}
     ${fnSource('restartStoppedCodex')}
+    ${fnSource('closeAnsweredAgyQuota')}
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
     os, path, agentUsage, agentHomesLib,
     process: { env: codex.env || {} },
@@ -127,6 +128,9 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     agentPhaseFieldsForAll: async (list) => new Map(list.map((e) => [e.internalName, { agentPhase: working.includes(e.internalName) ? 'working' : 'idle' }])),
     sessionLimitStop: (name) => stops[name] || null,
     agySessionLimitStop: async (name) => stops[name] || null,
+    attachTerminalApiClient: async (name) => ({ id: name, adapter: {} }),
+    sendTerminalInput: async (client, key) => calls.typed.push([client.id, key]),
+    closeTerminalApiEntry: () => {},
     agyBridgeErrorStop: (name) => errors[name] || null,
     sessionSignedOutStop: (name) => signedOut[name] || null,
     signedOutLogged: new Map(),
@@ -767,6 +771,107 @@ const agyUsage = ({ gemini, claude = 0, geminiResets = LATER }) => agentUsage.pa
 const onGemini = (name, dir = 'g1', more = {}) => live(name, { agent: 'antigravity', agentModel: 'gemini-4-carbon-high', agentHome: { dir }, ...more });
 const agyStop = (minutesAgo) => ({ at: Date.now() - minutesAgo * 60_000, text: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached', screen: true });
 const agyEnv = (o) => sweepEnv({ ...o, byAgent: { claude: [], codex: [], antigravity: o.accounts } });
+
+const quotaScreen = [
+  '>', '─'.repeat(100),
+  'Antigravity CLI  quota limit reached', 'Quota limit reached  (Google AI Ultra)', '',
+  '> Add AI credits', '  Purchase top-up credits in your browser',
+  '  Switch model', '  Continue with another available model (/model)', '  Not now', '',
+  'Keyboard: ↑/↓ Navigate  enter Select  esc Close', '', '  auto · Gemini Neon · xhigh'
+].join('\r\n');
+
+test('Antigravity quota menu: only the live picker, with an empty prompt and matching conversation', async (t) => {
+  const composerLib = require('../lib/composer');
+  if (!composerLib.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');
+  const raw = '\x1b[?25l' + quotaScreen;
+  const promptAt = NOW - 90000;
+  const step = { type: 'PLANNER_RESPONSE', created_at: new Date(NOW - 30000).toISOString(), status: 'DONE', content: 'Completed.' };
+  let data = raw, last = step, sessionId = 'thread-a';
+  const read = run(`const agyStopSeen = new Map();
+    ${fnSource('stripAnsiForSearch')}; ${fnSource('agySessionLimitStop')}; agySessionLimitStop`, {
+    agentUsage, composerLib, path, CLAUDE_SESSIONS_DIR: tmp, AGY_DATA_DIR: tmp,
+    fs: { readFileSync: () => JSON.stringify({ sessionId, at: new Date(promptAt).toISOString() }) },
+    callExternalHayHostApi: async () => ({ data: { data, cols: 100, rows: 14 } }),
+    readAgyRecord: () => ({ sessionId: 'thread-a' }), readTurnSessionId: () => 'thread-a', readTurnAt: () => NOW,
+    screenSaysWorking: require('../lib/agent-phase').screenSaysWorking,
+    trajectoryExtract: { antigravityTranscript: () => 'steps' }, readFileTail: () => JSON.stringify(last) + '\n'
+  });
+  const shown = await read('s_1');
+  assert.ok(shown?.quotaMenu && shown.screen && shown.answered);
+  assert.equal((await read('s_1')).at, shown.at);
+  last = { ...step, created_at: new Date(promptAt - 5000).toISOString() };
+  assert.equal((await read('s_1')).answered, false, 'the previous reply does not count');
+  last = { type: 'ERROR_MESSAGE' };
+  assert.equal((await read('s_1')).answered, false);
+  for (data of [quotaScreen, raw.replace('>', '> draft'), raw.replace('esc Close', 'esc Cancel'), raw.replace('Switch model', 'Other choice'),
+    raw + '\r\n\r\n> new input', 'An article about quota limit reached', '> Allow\r\n  Deny\r\n↑/↓ Navigate  enter Select  esc Close']) {
+    assert.equal(await read('s_1'), null);
+  }
+  data = raw;
+  sessionId = 'thread-b';
+  assert.equal(await read('s_1'), null);
+});
+
+test('Antigravity quota menu: a refusal outweighs apparent room, but a finished reply needs only Escape', async () => {
+  const menu = { ...agentUsage.agyLimitStop(quotaScreen), at: NOW - 60000, screen: true };
+  const setup = (answered, accounts, more = {}) => agyEnv({ entries: [onGemini('s_1')], stops: { s_1: { ...menu, answered } }, accounts, ...more });
+  const own = account('g1', agyUsage({ gemini: 3.1 }));
+  const other = account('g2', agyUsage({ gemini: 30 }));
+  const blocked = setup(false, [own, other]);
+  await blocked.sweep();
+  assert.deepEqual(blocked.calls.moves, [['s_1', 'g2']]);
+  assert.equal(blocked.calls.continues.length, 1);
+  assert.deepEqual(blocked.calls.typed, []);
+  const done = setup(true, [own, other]);
+  await done.sweep();
+  assert.deepEqual(done.calls.typed, [['s_1', '\x1b']]);
+  assert.deepEqual(done.calls.moves, []);
+  assert.deepEqual(done.calls.continues, []);
+  const full = setup(true, [account('g1', agyUsage({ gemini: 100 })), other]);
+  await full.sweep();
+  assert.deepEqual(full.calls.moves, [['s_1', 'g2']]);
+  assert.deepEqual(full.calls.continues, []);
+  const alone = setup(false, [own]);
+  await alone.sweep();
+  assert.equal(alone.waiting().length, 1);
+  assert.deepEqual(alone.calls.typed, []);
+  assert.deepEqual(alone.calls.continues, []);
+  const failed = setup(false, [own, other], {
+    stops: { s_1: { ...menu, at: NOW - 20 * 60000, answered: false } },
+    moveResult: { status: 200, body: { ok: true, restarted: false } }
+  });
+  await failed.sweep();
+  assert.equal(failed.calls.actions[0].kind, 'failed');
+  assert.deepEqual(failed.calls.continues, []);
+  await failed.sweep();
+  assert.equal(failed.calls.moves.length, 1, 'respect the cooldown');
+  failed.calls.actions[0].at -= 11 * 60000;
+  await failed.sweep();
+  assert.equal(failed.calls.moves.length, 2, 'a failed switch does not suppress the picker forever');
+  for (const opts of [{ autoSwitch: false }, { working: ['s_1'] }]) {
+    const skip = setup(true, [own, other], opts);
+    await skip.sweep();
+    assert.deepEqual(skip.calls.typed, []);
+    assert.deepEqual(skip.calls.moves, []);
+  }
+});
+
+test('Antigravity quota menu: never press Escape if the screen or turn changed while attaching', async () => {
+  const stop = { quotaMenu: true, answered: true, at: NOW };
+  const keys = [], closed = [];
+  let live;
+  const close = run(`${fnSource('closeAnsweredAgyQuota')}; closeAnsweredAgyQuota`, {
+    attachTerminalApiClient: async () => ({ id: 'client', adapter: {} }),
+    closeTerminalApiEntry: (id) => closed.push(id),
+    agySessionLimitStop: async () => live,
+    sendTerminalInput: async (_, key) => keys.push(key)
+  });
+  for (live of [null, { ...stop, at: NOW + 1 }, { ...stop, answered: false }]) {
+    assert.equal(await close('s_1', 'test', stop), false);
+  }
+  assert.deepEqual(keys, []);
+  assert.equal(closed.length, 3);
+});
 
 test('Antigravity, off unless turned on: a Gemini session with no Gemini usage on any login waits — the Claude Code setting is not it', async () => {
   const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: agyStop(1) }, accounts: [account('g1', agyUsage({ gemini: 100 })), account('g2', agyUsage({ gemini: 100 }))] });

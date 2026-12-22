@@ -296,6 +296,12 @@ while Codex was running. When the new login has room, hop waits for an
 empty prompt, restarts that session in place and resumes the same
 conversation. `HOP_CODEX_RESTART=0` disables this restart.
 
+When Antigravity shows its quota menu, hop checks whether the last request
+got a reply. If it did and the account has room again, hop closes the menu
+with Escape so queued messages can get through. If the request was blocked,
+hop looks for another eligible account even when the usage meter shows
+capacity. It never selects the option to buy credits.
+
 ### Antigravity conversations hop keeps a copy of
 
 agy keeps only about its 500 newest conversations and deletes the rest, open

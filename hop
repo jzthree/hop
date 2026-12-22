@@ -7778,19 +7778,48 @@ function sessionStops(internalName, agent) {
 // dated when hop first saw it, and the same notice keeps that date.
 const agyStopSeen = new Map(); // internalName -> { text, at }
 async function agySessionLimitStop(internalName) {
-    let text = '';
+    let stop = null, promptAt = 0;
     try {
         const hostRes = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
         const d = hostRes?.data;
         if (!d || typeof d.data !== 'string') return null;
-        text = stripAnsiForSearch(d.data);
+        stop = agentUsage.agyLimitStop(stripAnsiForSearch(d.data));
+        if (stop?.quotaMenu) {
+            // Confirm the live picker and an empty box above it. Never
+            // replace a draft, a running turn or a secondary agent's thread.
+            const box = await composerLib.readComposerFromSerialized(d.data, d.cols, d.rows, { cursorGhost: false, greyGhost: true });
+            if (!box?.state.menu || !box.cursorHidden || !agentUsage.agyLimitStop(box.screen.join('\n'))?.quotaMenu) return null;
+            const title = box.screen.findIndex((l) => /^\s*Antigravity CLI\s+quota limit reached/i.test(l));
+            if (title < 2 || box.screen[title - 2].trim() !== '>' || !/^\s*─+\s*$/.test(box.screen[title - 1]) || screenSaysWorking(box.screen.join('\n'))) return null;
+            const rec = readAgyRecord(internalName);
+            if (!rec) return null;
+            const prompt = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`), 'utf8'));
+            if (prompt.sessionId !== rec.sessionId) return null;
+            promptAt = Date.parse(prompt.at) || 0;
+            const file = trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR });
+            stop.answered = !!file && readTurnSessionId(internalName) === rec.sessionId
+                && agentUsage.agyTurnAnswered(readFileTail(file, 256 * 1024), promptAt, readTurnAt(internalName));
+        }
     } catch (e) { return null; }
-    const stop = agentUsage.agyLimitStop(text);
     if (!stop) { agyStopSeen.delete(internalName); return null; }
     const seen = agyStopSeen.get(internalName);
-    const at = seen && seen.text === stop.text ? seen.at : Date.now();
-    agyStopSeen.set(internalName, { text: stop.text, at });
-    return { at, text: stop.text, screen: true };
+    const at = seen && seen.text === stop.text && seen.promptAt === promptAt ? seen.at : Date.now();
+    agyStopSeen.set(internalName, { text: stop.text, at, promptAt });
+    return { ...stop, at, screen: true };
+}
+// The selected option opens billing. Only Escape closes the stale picker
+// without selecting anything. Re-read after attaching in case it changed.
+async function closeAnsweredAgyQuota(session, name, stop) {
+    const client = await attachTerminalApiClient(session, name, { actor: 'system', label: 'quota', typeOnly: true });
+    try {
+        if (client.adapter.ready && !await Promise.race([client.adapter.ready, sleepMs(4000)])) return false;
+        const live = await agySessionLimitStop(session);
+        if (!live?.quotaMenu || !live.answered || live.at !== stop.at) return false;
+        await sendTerminalInput(client, '\x1b');
+        return true;
+    } finally {
+        closeTerminalApiEntry(client.id);
+    }
 }
 // An Antigravity session hop put on another model (state.bridged), whose turn
 // there ended in an error agy gave up on — a conversation that model cannot
@@ -8134,7 +8163,9 @@ async function runAccountSweep() {
             // (So does a login's refusal, in the conversation and redrawn with
             // it: once moved, the session is waiting for its continue, not
             // for another move.)
-            if ((stop.screen || stop.signedOut) && loadAccountsState().actions.some((a) => a.session === entry.internalName && a.at >= stop.at)) continue;
+            // A failed switch leaves the picker open. Retry after the usual cooldown.
+            if ((stop.screen || stop.signedOut) && loadAccountsState().actions.some((a) =>
+                a.session === entry.internalName && a.at >= stop.at && !(stop.quotaMenu && a.kind === 'failed'))) continue;
             // A known change of login also covers two workspaces on the same
             // plan. A reset time from the old workspace must not block the new one.
             const dir = entry.agentHome?.dir || agentHomesLib.defaultHome(entry.agent, os.homedir());
@@ -8207,7 +8238,9 @@ async function runAccountSweep() {
             if (b.agent !== 'antigravity' || b.flag) continue;
             const entry = entries.find((x) => x.internalName === bridgedName && x.agent === 'antigravity');
             if (!entry) continue;
-            const wasStopped = stopped.some((x) => x.entry.internalName === bridgedName);
+            const pendingStop = stopped.find((x) => x.entry.internalName === bridgedName);
+            if (pendingStop?.stop.quotaMenu) continue; // /model cannot be typed into a picker
+            const wasStopped = !!pendingStop;
             // Told to continue, one a sweep, as the stopped are below.
             if (wasStopped && (acted || continuePending(bridgedName))) continue;
             const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome('antigravity', os.homedir());
@@ -8334,6 +8367,17 @@ async function runAccountSweep() {
                 }
             }
             if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
+            if (plan.action === 'dismiss') {
+                if (await closeAnsweredAgyQuota(entry.internalName, name, stop)) {
+                    log(`[account] ${name}: closed Antigravity's quota menu after its reply finished`, CYAN);
+                    acted = true;
+                }
+                continue;
+            }
+            if (stop.quotaMenu && (plan.action === 'move' || plan.action === 'model')) {
+                const live = await agySessionLimitStop(entry.internalName);
+                if (!live?.quotaMenu || live.at !== stop.at || live.answered !== stop.answered) continue;
+            }
             if (plan.action === 'model') {
                 const r = await switchSessionModel(entry.internalName, plan.launchModel !== undefined ? plan.launchModel : plan.model, { homeDir: plan.move ? plan.target.dir : null, why: plan.back ? 'its own model has room again' : 'no account has room for its model' });
                 const ok = r.status === 200 && r.body?.ok === true;
@@ -8344,10 +8388,10 @@ async function runAccountSweep() {
                     if (plan.back) delete st.bridged[entry.internalName];
                     else st.bridged[entry.internalName] = { agent, from, flag: bridge ? bridge.flag || null : r.body.was || null, to: plan.model, at: Date.now() };
                     saveAccountsState();
-                    queueContinue(entry.internalName, plan.back
+                    if (!stop.answered) queueContinue(entry.internalName, plan.back
                         ? `Continue where you left off. (hop: ${fromName || 'its own model'} has usage left again, so this session is back on it.)`
                         : `Continue where you left off. (hop: no account has ${fromName || 'this model'} usage left, so this session now runs on ${plan.model} until one does.)`);
-                    log(`[account] ${name}: ${plan.back ? `back on ${plan.model}` : `no account has room for ${from || 'its model'} — now on ${plan.model}`}${plan.move ? `, moved to ${plan.target.label}` : ''} (${plan.reason}) and told to continue`, CYAN);
+                    log(`[account] ${name}: ${plan.back ? `back on ${plan.model}` : `no account has room for ${from || 'its model'} — now on ${plan.model}`}${plan.move ? `, moved to ${plan.target.label}` : ''} (${plan.reason})${stop.answered ? '' : ' and told to continue'}`, CYAN);
                 } else log(`[account] ${name}: could not relaunch on ${plan.model}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
             } else if (plan.action === 'resume') {
@@ -8366,14 +8410,14 @@ async function runAccountSweep() {
                 acted = true;
             } else if (plan.action === 'move') {
                 const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
-                const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
+                const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true && r.body.restarted !== false;
                 // A move that did not happen still counts as a try: the next one waits its turn.
                 recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
                 if (ok) {
-                    queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
+                    if (!stop.answered) queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
                         : stop.notServed ? "Continue where you left off: your last turn was refused, so act on the message before this one. (hop moved this session to another account, since its last one's plan does not run its model.)"
                         : 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
-                    log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason}) and told to continue`, CYAN);
+                    log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason})${stop.answered ? '' : ' and told to continue'}`, CYAN);
                 } else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
                 acted = true;
             } else if (plan.action === 'reset') {

@@ -360,8 +360,10 @@ out of the box rather than leave it there unsent. Should its own messages be
 left there all the same (an agent restarting as hop typed), hop knows them
 for its own on its next visit and sends what is there.
 
-Hop sends each message or check-back to Antigravity as one bracketed paste.
-This keeps characters such as `“` from triggering keyboard shortcuts. Before
+Hop sends each message or check-back to Antigravity and Codex as one
+bracketed paste (a slash command for Codex is typed, so Codex reads it as a
+command). This keeps characters such as `“` from triggering keyboard
+shortcuts in Antigravity, and lets Codex take an Enter right after. Before
 pressing Enter, hop checks the text. For a folded paste, it checks the
 character or line count instead. It uses the ending alone only when
 Antigravity marks the beginning as scrolled out of view.
@@ -369,6 +371,8 @@ Before retrying, hop checks the conversation log for the exact message
 since it started typing. If Antigravity already accepted it, hop records
 delivery without typing it again or pressing Enter a second time.
 In Codex, hop waits for the end of a long message to appear before sending.
+Each step waits for what the screen shows rather than a fixed time, so a
+message reaches an idle agent in about a quarter of a second.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that

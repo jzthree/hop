@@ -318,7 +318,7 @@ test("agy: hop's Enter waits until the whole message shows in the box", async ()
   const message = '[hop message from session "a" (a Codex agent, not your user).] ' + 'word '.repeat(200) + 'end.';
   const run = async (reads) => {
     const clock = { now: 0, slept: 0, read: 0 };
-    const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000;
+    const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000, BOX_POLL_MS = 40;
       const solid = (t) => String(t || '').replace(/\\s+/g, '');
       ${constSource('squash')} ${constSource('SCROLLED_OWN_MIN')}
       ${fnSource('boxShowsEndOf')} ${fnSource('agyPasteMatches')}
@@ -335,22 +335,22 @@ test("agy: hop's Enter waits until the whole message shows in the box", async ()
   // Arriving in parts: the read that shows all of it is the one returned.
   const parts = await run([box(message.slice(0, 300)), box(message.slice(0, 700)), box(message.slice(0, 900)), box(message)]);
   assert.equal(parts.last.full.text, message);
-  assert.equal(parts.clock.slept, 1200, 'three more reads, 400 ms apart');
+  assert.equal(parts.clock.slept, 120, 'three more reads, 40 ms apart');
   // Already whole (or re-flowed by the app's wrapping): no wait.
   const whole = await run([box(message.replace(/ /g, '\n  '))]);
   assert.equal(whole.clock.slept, 0);
   // A clipped message has the correct tail, even when most of it survived.
   const tail = message.slice(160);
   const clipped = await run([box(tail), box('x' + message.slice(1)), box(tail, { scrolled: true })]);
-  assert.equal(clipped.clock.slept, 800);
+  assert.equal(clipped.clock.slept, 80);
   assert.equal(clipped.last.full.scrolled, true);
   const collapsed = await run([box('[Pasted text #1 +12 lines]', { collapsed: true }),
     box(`[Pasted text #1 ${message.length} chars]`, { collapsed: true })]);
-  assert.equal(collapsed.clock.slept, 400);
+  assert.equal(collapsed.clock.slept, 40);
   // Never whole (a box that scrolls its text): the wait ends, and the last read is returned.
   const never = await run([box(message.slice(0, 300))]);
   assert.equal(never.last.full.text, message.slice(0, 300));
-  assert.ok(never.clock.slept >= 10000 && never.clock.slept <= 10400);
+  assert.ok(never.clock.slept >= 10000 && never.clock.slept <= 10300);
 });
 
 test('agy: only a fresh, matching folded paste is evidence of delivery', () => {
@@ -372,8 +372,12 @@ test('agy: only a fresh, matching folded paste is evidence of delivery', () => {
 test("agy: a second Enter waits three seconds for the first to be read alone", () => {
   const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
   assert.match(SRC, /^const AGY_ENTER_GAP_MS = .* : 3000;$/m);
-  assert.match(body, /await sleepMs\(agent === 'antigravity' \? AGY_ENTER_GAP_MS : 1500\);/);
-  assert.match(body, /if \(agent === 'antigravity' \|\| agent === 'codex'\) \{\s+const first = t;\s+t = await whenAllTypedIn\(cb\.session, agent, typed, t\);/);
+  // Read often after Enter, but Enter again only once the whole gap is over.
+  assert.match(body, /const gapEnd = Date\.now\(\) \+ \(agent === 'antigravity' \? AGY_ENTER_GAP_MS : 1500\);/);
+  assert.match(body, /if \(!early\) await sleepMs\(Math\.max\(0, gapEnd - Date\.now\(\)\)\);/);
+  assert.ok(body.indexOf('if (attempt < 2) sendTerminalInput(e2, submitKey);') > body.indexOf('if (!early) await sleepMs('), 'the next Enter comes after the gap');
+  // The first Enter waits for the whole message to show.
+  assert.match(body, /let t = await whenAllTypedIn\(cb\.session, agent, typed, await readRoomComposer\(cb\.session, agent\)\);/);
 });
 
 // ---- Codex: a long message whose top has scrolled out of the box -----------
@@ -433,7 +437,7 @@ test("Codex: hop's Enter waits for the end of a long message to show, then Codex
   const box = (text, extra = {}) => ({ state: { found: true, isEmpty: !text }, full: { found: true, text, collapsed: false, ...extra } });
   // Arriving: the first 1,200 characters, then (scrolled) up to 2,400, then its end.
   const reads = [box(message.slice(0, 1200)), box(message.slice(600, 2400), { scrolled: true }), box(message.slice(1500), { scrolled: true })];
-  const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000;
+  const whenAllTypedIn = vm.runInNewContext(`const AGY_TYPED_IN_WAIT_MS = 10000, BOX_POLL_MS = 40;
     const solid = (t) => String(t || '').replace(/\\s+/g, '');
     ${fnSource('whenAllTypedIn')}; whenAllTypedIn`, {
     Date: { now: () => clock.now },
@@ -442,9 +446,10 @@ test("Codex: hop's Enter waits for the end of a long message to show, then Codex
   });
   const last = await whenAllTypedIn('s_x', 'codex', message, reads[0]);
   assert.equal(last, reads[2], 'the read that shows its end');
-  assert.equal(clock.slept, 800);
+  assert.equal(clock.slept, 80);
   const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
-  assert.match(body, /if \(agent === 'codex' && t !== first\) await sleepMs\(CODEX_KEY_AFTER_TEXT_MS\);/);
+  // A typed slash command's pause counts from when the end of the text shows.
+  assert.match(body, /traceDelivery\(cb, 'shown'\);\s+\/\/[^\n]*\n\s+\/\/[^\n]*\n\s+if \(agent === 'codex' && !termInput\.framed\(agent, typed\)\) \{\s+await sleepMs\(CODEX_KEY_AFTER_TEXT_MS\);/);
 });
 
 // ---- agy's folder-trust question after an account move ----------------------

@@ -11395,6 +11395,15 @@ const AGY_TYPED_IN_WAIT_MS = Number(process.env.HOP_AGY_TYPED_IN_WAIT_MS) > 0 ? 
 // break (2026-11-30). Its Enter now waits for the end of the message to
 // show, and then the pause Codex needs between text and a key.
 const CODEX_KEY_AFTER_TEXT_MS = 1000;
+// Fast delivery: each step waits for what the screen shows, not a fixed
+// time. A read of the box costs ~10 ms (the room's screen, rebuilt).
+// An empty box is looked at again this soon before typing (typing that
+// starts as hop types is caught after, and hop's text taken back out); a
+// box with text in it gets the long look.
+const EMPTY_BOX_RECHECK_MS = Number(process.env.HOP_EMPTY_BOX_RECHECK_MS) >= 0 && process.env.HOP_EMPTY_BOX_RECHECK_MS ? Number(process.env.HOP_EMPTY_BOX_RECHECK_MS) : 120;
+const FULL_BOX_RECHECK_MS = 1200;
+// How often the box is read while the text arrives and after Enter.
+const BOX_POLL_MS = 40;
 // A matching tail alone can be a clipped message in a new conversation.
 // Only trust a hidden start when the box marks it as scrolled. For a fresh
 // folded paste agy reports Unicode code points or the number of lines.
@@ -11422,9 +11431,10 @@ async function whenAllTypedIn(session, agent, typed, first) {
         return box.length >= need || (!!tail && box.endsWith(tail));
     };
     let r = first;
-    const until = Date.now() + AGY_TYPED_IN_WAIT_MS;
+    const t0 = Date.now(), until = t0 + AGY_TYPED_IN_WAIT_MS;
     while (!whole(r) && Date.now() < until) {
-        await sleepMs(400);
+        // Often while a short message lands; less once it is a long one.
+        await sleepMs(Date.now() - t0 < 1500 ? BOX_POLL_MS : 300);
         r = await readRoomComposer(session, agent) || r;
     }
     return r;
@@ -11441,6 +11451,21 @@ function senderFields(fromSession, actor) {
  * { ok } or { ok: false, reason, mixed?, unsent?, quiet? } — the reason is
  * what the person sees beside the queued message.
  */
+// HOP_DELIVERY_TRACE=1: a line per delivery with the time of each step (ms since it began).
+const DELIVERY_TRACE = process.env.HOP_DELIVERY_TRACE === '1';
+const deliveryTraces = new Map();
+function traceDelivery(cb, step) {
+    if (!DELIVERY_TRACE) return;
+    let t = deliveryTraces.get(cb.id);
+    if (!t) deliveryTraces.set(cb.id, t = { t0: Date.now(), steps: [] });
+    t.steps.push(`${step} ${Date.now() - t.t0}`);
+}
+function traceDeliveryEnd(cb) {
+    const t = deliveryTraces.get(cb.id);
+    if (!t) return;
+    deliveryTraces.delete(cb.id);
+    log(`[trace] ${cb.id}: ${t.steps.join(', ')}`, DIM);
+}
 async function deliverIntoAgent(cb, entry, phase, opts = {}) {
     if (deliveriesInFlight.has(cb.id)) return { ok: false, quiet: true };
     if (!takeDeliveryLock(cb.session, cb.id)) return { ok: false, quiet: true };
@@ -11465,6 +11490,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         let aside = null; // the person's draft, set aside for this message: { text, how, clear?, seen }
         if (gated) {
             const a = await readRoomComposer(cb.session, agent);
+            traceDelivery(cb, 'read');
             if (a) {
                 // agy's external editor over the screen (its rows of ~ hide the
                 // box; what is above may still read as a turn running).
@@ -11539,8 +11565,9 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         : { text: a.full.text, how: plan.how, seen: a.full.text };
                 }
                 // The same a moment later too: nobody is mid-word.
-                await sleepMs(1200);
+                await sleepMs(aside || ownBox || alreadyTyped ? FULL_BOX_RECHECK_MS : EMPTY_BOX_RECHECK_MS);
                 const b = await readRoomComposer(cb.session, agent);
+                traceDelivery(cb, 'reread');
                 if (b && b.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
                 screenWorking = b ? b.working === true : a.working === true;
                 if (b && b.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };
@@ -11560,8 +11587,11 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         try {
             // The attach returns before its socket is open; type only once it
             // is, or the text and the Enter leave in one burst.
+            traceDelivery(cb, 'attach');
             try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
-            await sleepMs(300);
+            traceDelivery(cb, 'ready');
+            // (Enter waits for the text to show, so the socket's answer is enough.)
+            if (!gated) await sleepMs(300);
             if (aside) {
                 const set = await setDraftAside(e2, cb.session, agent, aside);
                 if (!set.ok) return { ok: false, reason: set.reason };
@@ -11591,18 +11621,20 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 } else if (ownBox) {
                     log(`[checkback] ${cb.id}: ${ownBox.parts.length === 1 ? 'a message of hop\'s own' : `${ownBox.parts.length} of hop's own messages`} sat typed and unsent in ${entry.displayName || cb.session}'s input box (${ownBox.parts.map((c) => c.id).join(', ')}); sending what is there`, YELLOW);
                 } else {
+                    traceDelivery(cb, 'type');
                     await sendTerminalInput(e2, termInput.agentText(agent, typed));
-                    // Codex folds keys within ~half a second of the text into a
-                    // paste (measured: 400ms failed, 1s submitted).
-                    await sleepMs(agent === 'codex' ? CODEX_KEY_AFTER_TEXT_MS : 500);
+                    // A shell: its Enter a moment after. An agent's waits
+                    // below for the whole text to show in its box.
+                    if (!gated) await sleepMs(500);
                 }
                 if (gated && !alreadyTyped && !ownBox) {
-                    let t = await readRoomComposer(cb.session, agent);
-                    if (agent === 'antigravity' || agent === 'codex') {
-                        const first = t;
-                        t = await whenAllTypedIn(cb.session, agent, typed, t);
-                        // (The text was still arriving: Codex's pause counts from its end.)
-                        if (agent === 'codex' && t !== first) await sleepMs(CODEX_KEY_AFTER_TEXT_MS);
+                    let t = await whenAllTypedIn(cb.session, agent, typed, await readRoomComposer(cb.session, agent));
+                    traceDelivery(cb, 'shown');
+                    // A slash command typed into Codex: the pause Codex needs
+                    // between typing and a key (a message is a paste, lib/term-input.js).
+                    if (agent === 'codex' && !termInput.framed(agent, typed)) {
+                        await sleepMs(CODEX_KEY_AFTER_TEXT_MS);
+                        t = await readRoomComposer(cb.session, agent) || t;
                     }
                     if (agent === 'antigravity' && agyReceived(cb)) return { ok: true };
                     // Gone from under the text (Codex's Find came up as it was
@@ -11625,13 +11657,27 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         return { ok: false, unsent: true, reason: "could not verify the full message in Antigravity's input box, so it was not sent" };
                     }
                 }
+                traceDelivery(cb, 'enter');
                 sendTerminalInput(e2, submitKey);
                 for (let attempt = 0; attempt < 3; attempt++) {
-                    await sleepMs(agent === 'antigravity' ? AGY_ENTER_GAP_MS : 1500);
+                    // Gone as soon as the box shows it gone; Enter again only
+                    // after the whole gap (a second Enter too soon is a line break).
+                    const gapEnd = Date.now() + (agent === 'antigravity' ? AGY_ENTER_GAP_MS : 1500);
+                    let early = null;
+                    while (gated && Date.now() + BOX_POLL_MS < gapEnd) {
+                        await sleepMs(BOX_POLL_MS);
+                        if (agent === 'antigravity' && !ownBox && agyReceived(cb)) return { ok: true };
+                        const r = await readRoomComposer(cb.session, agent);
+                        if (r && r.full.found && !r.state.menu && !r.working
+                            && (r.state.isEmpty || (aside && solid(r.full.text) === solid(aside.text)))) { early = r; break; }
+                        // A turn under way: the agent has it.
+                        if (r && r.working && r.full.found && !boxStillHolds(r.full, sending)) { early = r; break; }
+                    }
+                    if (!early) await sleepMs(Math.max(0, gapEnd - Date.now()));
                     if (agent === 'antigravity' && !ownBox && agyReceived(cb)) return { ok: true };
                     const still = gated
                         ? await (async () => {
-                            const r = await readRoomComposer(cb.session, agent);
+                            const r = early || await readRoomComposer(cb.session, agent);
                             // The draft back in the box (Claude restores its stash on
                             // submit) means the message went. A pasted block in it
                             // reads like hop's own collapsed text: never press Enter on it.
@@ -11652,6 +11698,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         log(`[checkback] ${cb.id}: after Enter ${entry.displayName || cb.session}'s input box was not on screen${r?.codexFind ? " (Codex's transcript Find)" : ''}; not counted as sent`, YELLOW);
                         return { ok: false, unsent: true, reason: "the input box was not on screen after Enter, so hop cannot say it went; trying again" };
                     }
+                    traceDelivery(cb, 'checked');
                     if (!still) return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
                     if (attempt < 2) sendTerminalInput(e2, submitKey);
                 }
@@ -11718,16 +11765,21 @@ async function attemptQueuedNow(cb) {
         // Not ahead of an older message still waiting for the same session
         // ("send now" aside: the person asked for that one).
         if (cb.queued && !cb.sendNow && !cb.ifStopped && cb.createdBy !== 'system' && checkbacks.olderQueuedWaiting(loadCheckbacks().items, cb)) return;
+        traceDelivery(cb, 'start');
         const { entry, phase } = await sessionEntryAndPhase(cb.session);
+        traceDelivery(cb, 'entry');
         if (!entry) return;
         if (!checkbacks.mayDeliver(cb, { phase })) return;
         const ready = await agentScreenReady(entry);
+        traceDelivery(cb, 'screenReady');
         if (!ready.ok) { if (cb.lastError !== ready.reason) { cb.lastError = ready.reason; saveCheckbacks(); } return; }
         const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null);
         if (held) { if (cb.lastError !== held) { cb.lastError = held; saveCheckbacks(); } return; }
         const r = await deliverIntoAgent(cb, entry, phase);
         if (applyDelivery(cb, r, Date.now(), entry.displayName || cb.session)) saveCheckbacks();
+        traceDelivery(cb, 'saved');
     } catch (e) { /* the sweep tries again */ }
+    finally { traceDeliveryEnd(cb); }
 }
 
 // A sweep waits on the host, the screen and shell probes. Each of those is

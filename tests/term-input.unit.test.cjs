@@ -1,7 +1,7 @@
 // Long input into a terminal: pieces that arrive whole.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { agentText, pieces, PIECE_BYTES } = require('../lib/term-input');
+const { agentText, framed, pieces, PIECE_BYTES } = require('../lib/term-input');
 
 test('agy takes one literal paste across pieces, including Option-key characters', () => {
     const text = 'x'.repeat(249) + '“quoted”\n∆ µ √ ß ≈ ' + '🙂'.repeat(100);
@@ -9,8 +9,20 @@ test('agy takes one literal paste across pieces, including Option-key characters
     assert.ok(input.length > 1);
     assert.equal(input.join(''), '\x1b[200~' + text + '\x1b[201~');
     for (const part of input) assert.ok(Buffer.byteLength(part) <= PIECE_BYTES);
-    for (const agent of ['codex', 'claude', null]) assert.equal(agentText(agent, text), text);
+    for (const agent of ['claude', null]) assert.equal(agentText(agent, text), text);
     assert.equal(agentText('antigravity', 'a\x1b[201~“b'), '\x1b[200~a[201~“b\x1b[201~');
+});
+
+test('Codex takes a message as one paste, so an Enter right after submits; a slash command is typed', () => {
+    const text = 'line one\nline “two”';
+    assert.equal(agentText('codex', text), '\x1b[200~' + text + '\x1b[201~');
+    assert.equal(framed('codex', text), true);
+    assert.equal(agentText('codex', '/compact'), '/compact');
+    assert.equal(agentText('codex', '  /model gpt-6.3-astra xhigh'), '  /model gpt-6.3-astra xhigh');
+    assert.equal(framed('codex', '/compact'), false);
+    assert.equal(framed('claude', text), false);
+    assert.equal(framed('antigravity', '/model gemini-4-neon-high'), true, 'agy reads a pasted /model as its command');
+    assert.equal(agentText('codex', ''), '');
 });
 
 test('short input is one piece; long input is pieces that rejoin to it, none over the limit', () => {

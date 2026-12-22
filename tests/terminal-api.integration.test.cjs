@@ -2473,7 +2473,8 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
   assert.equal(first.data.status, 'sent', JSON.stringify(first.data));
   const slow = 'slow redraw after Enter';
   assert.equal((await send(slow)).data.status, 'sent');
-  for (let i = 0; i < 30 && await box(); i++) await delay(100);
+  // hop knows it went from agy's log at once; the fake clears its box 4 s after Enter.
+  for (let i = 0; i < 60 && await box(); i++) await delay(100);
   assert.equal(await box(), '');
   const second = await send('clip ' + text);
   assert.equal(second.data.status, 'queued', JSON.stringify(second.data));
@@ -3162,4 +3163,80 @@ test('a deliberate restart relaunches the agent inside its own terminal: watcher
   await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/delete', { name: internal, internalName: internal });
   await fs.rm(rollout, { force: true });
   await fs.rm(turnFile, { force: true });
+});
+
+// How long a message to an idle agent takes, from `hop send` to the agent
+// holding it (its Enter) and to hop's answer. Fakes, so it measures hop.
+test('delivery speed: a message reaches an idle agent fast', async () => {
+  const rows = [];
+  const sessDir = path.join(hopHome, 'claude-sessions');
+  await fs.mkdir(sessDir, { recursive: true });
+  const FAKE_AGY = String.raw`
+    const fs = require('fs');
+    let input = '';
+    function draw(text) {
+      const rule = '─'.repeat(64);
+      process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n> ' + text + '\r\n' + rule + '\r\n? for shortcuts\x1b[2;' + (3 + text.length) + 'H');
+      fs.writeFileSync('box.txt', text);
+    }
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', data => {
+      input += data;
+      if (input.endsWith('\r')) {
+        const text = input.slice(6, -7);
+        input = '';
+        fs.appendFileSync('got.log', text + '\n');
+        fs.appendFileSync('steps.jsonl', JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT',
+          status: 'DONE', created_at: new Date().toISOString(), content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>' }) + '\n');
+        draw('');
+      } else if (input.endsWith('\x1b[201~')) draw(input.slice(6, -6));
+    });
+    draw('');
+  `;
+  for (const agent of ['claude', 'codex', 'antigravity']) {
+    const name = `speed${agent}`;
+    const dir = path.join(tempDir, name);
+    await fs.mkdir(dir, { recursive: true });
+    const script = path.join(dir, 'fake.js');
+    await fs.writeFile(script, agent === 'antigravity' ? FAKE_AGY : FAKE_CLAUDE);
+    const term = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', {
+      name, cwd: dir, startup: agent === 'antigravity' ? `node ${script}` : `node ${script} ${dir}`, autoStart: true, cols: 160, rows: 30
+    }, userHeaders);
+    assert.equal(term.status, 200);
+    for (let i = 0; i < 60; i++) { try { if (await fs.readFile(path.join(dir, 'box.txt'), 'utf8') === '') break; } catch {} await delay(250); }
+    const list = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+    const internal = list.data.sessions.find((s) => s.displayName === name).internalName;
+    const stamp = (at) => fs.writeFile(path.join(sessDir, `${internal}.turn`), JSON.stringify({ sessionId: `conv-${agent}`, agent, at: new Date(at).toISOString() }));
+    if (agent === 'antigravity') {
+      await fs.writeFile(path.join(dir, 'steps.jsonl'), '');
+      await fs.writeFile(path.join(sessDir, `${internal}.agy`), JSON.stringify({ sessionId: `conv-${agent}`, agent, transcriptPath: path.join(dir, 'steps.jsonl') }));
+    }
+    await stamp(Date.now() - 60_000);
+    await delay(1500);
+    for (let i = 0; i < 5; i++) {
+      const text = `speed check ${agent} ${i}`;
+      const t0 = Date.now();
+      const r = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName: internal, text, from: 'test' }, userHeaders);
+      const replied = Date.now() - t0;
+      assert.equal(r.data.status, 'sent', `${agent} #${i}: ${JSON.stringify(r.data)}`);
+      const got = (await fs.stat(path.join(dir, 'got.log'))).mtimeMs - t0;
+      const lines = (await fs.readFile(path.join(dir, 'got.log'), 'utf8')).split('\n').filter(Boolean);
+      assert.equal(lines.filter((l) => l === text).length, 1, `${agent}: sent once`);
+      rows.push({ agent, i, got: Math.round(got), replied });
+      await delay(200);
+      await stamp(Date.now()); // the agent's turn ended (its hook)
+      await delay(300);
+    }
+    await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/delete', { name: internal, internalName: internal });
+  }
+  const med = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  for (const agent of ['claude', 'codex', 'antigravity']) {
+    const mine = rows.filter((r) => r.agent === agent);
+    const got = med(mine.map((r) => r.got)), replied = med(mine.map((r) => r.replied));
+    console.log(`[speed] ${agent}: agent has it ${got} ms, hop answers ${replied} ms (each: ${mine.map((r) => `${r.got}/${r.replied}`).join(' ')})`);
+    // ~0.2 s on a Mac (2026-12-22; it was 3.6 s Claude, 4.1 s Codex, 5.0 s agy).
+    assert.ok(got < 1000, `${agent}: the agent had it after ${got} ms`);
+    assert.ok(replied < 1500, `${agent}: hop answered after ${replied} ms`);
+  }
 });

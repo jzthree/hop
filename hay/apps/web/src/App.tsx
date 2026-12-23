@@ -24,6 +24,7 @@ import { getMathTip } from "./utils/mathTooltip";
 import { scanKeyboardProtocol } from "./utils/keyboardProtocol";
 import { locateDroppedFiles, originalPathHint, pasteableUploadPaths } from "./utils/fileDrop";
 import { claimOnAttach, claimOnClick, isPlainClick } from "./utils/sizeClaim";
+import { createResizeSchedule, type ResizeSchedule } from "./utils/resizeSchedule";
 import { installDragSelect } from "./utils/dragSelect";
 import { enableViewBlocks } from "./utils/viewBlocks";
 import { CheckbacksPanel } from "./components/CheckbacksPanel";
@@ -2043,6 +2044,10 @@ const App = () => {
   // Last size actually sent, to skip redundant resize messages. Reset when a
   // new connection opens so the server always learns the size once.
   const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  // Sizes sent and not yet confirmed, oldest first. A drag sends several; over
+  // a slow link an earlier one's confirmation can land after a later fit, and
+  // must not snap the terminal back to it (see active_size).
+  const unconfirmedSizesRef = useRef<Array<{ cols: number; rows: number }>>([]);
   // Our own id per the server (from hello) — active_size carries the OWNER's
   // clientId, so "is this size ours" is an identity check, never a size
   // comparison (comparing sizes is how a follower gets fooled into thinking
@@ -2099,6 +2104,9 @@ const App = () => {
       return;
     }
     lastSentSizeRef.current = { cols, rows };
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      unconfirmedSizesRef.current = [...unconfirmedSizesRef.current.slice(-7), { cols, rows }];
+    }
     const deliberate = claim === "attach" && deliberateAttachRef.current;
     if (deliberate) deliberateAttachRef.current = false;
     // An explicit Fit says "use MY size" even over someone typing now;
@@ -2402,6 +2410,7 @@ const App = () => {
       if (switchingToRef.current === targetRoom) switchingToRef.current = null;
       reconnectAttemptRef.current = 0; // Reset backoff on successful connection
       lastSentSizeRef.current = null; // fresh connection must learn the size once
+      unconfirmedSizesRef.current = [];
       // No resize here: the connect URL already declared our size, and the
       // real fit (with the attach claim) goes out after the snapshot. The
       // old immediate send carried the PREVIOUS session's grid and could
@@ -2621,7 +2630,13 @@ const App = () => {
           if (viewModeRef.current === "fit") {
             if (message.clientId === clientIdRef.current) {
               exitFollow();
-              if (termRef.current && (termRef.current.cols !== message.cols || termRef.current.rows !== message.rows)) {
+              // The confirmation of an earlier resize of ours while a later
+              // one is still on its way is stale: the later one's follows.
+              const unconfirmed = unconfirmedSizesRef.current;
+              const at = unconfirmed.findIndex((s) => s.cols === message.cols && s.rows === message.rows);
+              if (at >= 0) unconfirmed.splice(0, at + 1);
+              const stale = at >= 0 && unconfirmed.length > 0;
+              if (!stale && termRef.current && (termRef.current.cols !== message.cols || termRef.current.rows !== message.rows)) {
                 termRef.current.resize(message.cols, message.rows);
                 // Our declared fit may have gone stale (e.g. rotated while
                 // following) — true it up; the resulting resize applies
@@ -3102,24 +3117,25 @@ const App = () => {
       return true;
     });
 
-    // Debounced: a window drag / keyboard animation / orientation change
-    // emits a burst of observer callbacks, and every winning resize used to
-    // be a real SIGWINCH + grid reflow. One trailing fit per 150ms burst.
-    let fitDebounce: number | null = null;
+    // A single change (a panel, the rail, rotation) fits at once; a window
+    // drag or keyboard animation fits every 100 ms so the terminal follows
+    // it, then once more when it stops (utils/resizeSchedule). Each fit is a
+    // SIGWINCH and an agent redraw, so not one per frame.
+    const resizeSchedule = createResizeSchedule(() => {
+      if (termRef.current !== terminal || viewModeRef.current !== "fit") return;
+      fitToViewport();
+      // Force a full refresh to clear any stale canvas content after resize
+      terminal.refresh(0, terminal.rows - 1);
+      // Owner: the refit flows straight to the PTY. Follower: this is a
+      // declaration of the new natural fit (fitToViewport only re-scaled).
+      handleResize();
+    });
     const resizeObserver = new ResizeObserver(() => {
       if (viewModeRef.current !== "fit") return;
-      if (fitDebounce !== null) window.clearTimeout(fitDebounce);
-      fitDebounce = window.setTimeout(() => {
-        fitDebounce = null;
-        fitToViewport();
-        // Force a full refresh to clear any stale canvas content after resize
-        terminal.refresh(0, terminal.rows - 1);
-        // Owner: the refit flows straight to the PTY. Follower: this is a
-        // declaration of the new natural fit (fitToViewport only re-scaled).
-        handleResize();
-      }, 150);
+      resizeSchedule.changed();
     });
     (terminal as any).__resizeObserver = resizeObserver;
+    (terminal as any).__resizeSchedule = resizeSchedule;
 
     const scrollContainer = containerRef.current.closest(".terminal-scroll");
     if (scrollContainer) {
@@ -3795,6 +3811,7 @@ const App = () => {
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
+      ((terminal as any)?.__resizeSchedule as ResizeSchedule | undefined)?.dispose();
       if (terminal) {
         // Clear any custom touch cleanup hooks from the momentum handler.
         if ((terminal as any).__touchCleanup) {

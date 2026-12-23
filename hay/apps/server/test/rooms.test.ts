@@ -291,6 +291,22 @@ describe("Room", () => {
     expect(storms[0]).toContain("60x20 by b/web/Blake (user-claim)");
   });
 
+  it("does not call one window's drag a storm", () => {
+    let pty: FakePty | null = null;
+    const manager = new RoomManager(() => (pty = new FakePty() as unknown as FakePty) as any);
+    const room = manager.getRoom("drag", { cols: 80, rows: 24 }, "/tmp");
+    const socket = new FakeSocket();
+    room.attachClient({ id: "a", name: "Alex", colorIndex: 0, cols: 80, rows: 24 }, socket);
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => { logs.push(a.join(" ")); });
+    try {
+      for (let i = 0; i < 10; i++) socket.emitMessage({ type: "resize", cols: 140 - i * 4, rows: 40 });
+    } finally { spy.mockRestore(); }
+    // Every step reaches the PTY; none of it is logged as a storm.
+    expect(pty!.resizes.at(-1)).toEqual({ cols: 104, rows: 40 });
+    expect(logs.filter((l) => l.includes("resize storm"))).toEqual([]);
+  });
+
   it("lets a monitor size only an unattended session", () => {
     let ptyInstance: FakePty | null = null;
     const factory: PtyFactory = () => {

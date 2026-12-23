@@ -1411,14 +1411,16 @@ export class Room extends EventEmitter {
   // Resize storm diagnostics: two clients fighting over the size flash the
   // terminal between two grids. When the size changes RESIZE_STORM_COUNT
   // times within RESIZE_STORM_MS, log who and why (once per storm), so the
-  // next fight names its cause instead of having to be reproduced.
+  // next fight names its cause instead of having to be reproduced. One
+  // client alone is not a fight: a window drag resizes about every 100 ms.
   private recentResizes: Array<{ at: number; who: string; size: string; why: string }> = [];
   private lastStormLogAt = 0;
   private noteResize(client: ClientState, cols: number, rows: number, why: string) {
     const t = now();
     this.recentResizes.push({ at: t, who: `${client.id}/${client.source || "web"}/${client.name}`, size: `${cols}x${rows}`, why });
     while (this.recentResizes.length && t - this.recentResizes[0].at > RESIZE_STORM_MS) this.recentResizes.shift();
-    if (this.recentResizes.length >= RESIZE_STORM_COUNT && t - this.lastStormLogAt > RESIZE_STORM_MS) {
+    if (this.recentResizes.length >= RESIZE_STORM_COUNT && t - this.lastStormLogAt > RESIZE_STORM_MS
+      && new Set(this.recentResizes.map((r) => r.who)).size > 1) {
       this.lastStormLogAt = t;
       const trail = this.recentResizes.slice(-8).map((r) => `${r.size} by ${r.who} (${r.why})`).join("; ");
       console.log(`[hay] room=${this.id} resize storm: ${this.recentResizes.length} size changes in ${RESIZE_STORM_MS / 1000}s — ${trail}`);

@@ -5238,6 +5238,16 @@ const App = () => {
     setSwitcherOpen(false);
     switchSession(target);
   };
+  // A view's session: the one in hand just closes Views onto it (beside it,
+  // Views stays); any other is switched to.
+  const openSessionFromViews = (key: string) => {
+    if (session && sessionKeyOf(key) === currentKey) {
+      if (!viewsSideNow) setViewsOpen(null);
+      focusTerminalSoon();
+      return;
+    }
+    goToSession(key);
+  };
   const openViews = () => {
     setPlace(null);
     if (viewsSideNow) { setViewsOpen(null); return; }
@@ -6910,7 +6920,7 @@ const App = () => {
                     placement={!railDocked ? "modal" : viewsSideNow ? "side" : "page"}
                     onToggleSide={railDocked ? toggleViewsSide : undefined}
                     onResizeSide={resizeViewsSide}
-                    onOpenSession={viewsPage ? goToSession : undefined}
+                    onOpenSession={openSessionFromViews}
                     inSession={sessionTabs && viewsPage && !!viewsOpen.session}
                     onClearSession={viewsPage ? () => setViewsOpen({ page: true }) : undefined}
                     onClose={() => setViewsOpen(null)} />

@@ -706,6 +706,24 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       ? [i.how === "wrote" ? "wrote" : "named", relativeTime(i.at || (i.mtime || 0) * 1000, now)].filter(Boolean).join(" · ")
       : [label(i.session), relativeTime((i.mtime || 0) * 1000, now)].filter(Boolean).join(" · ");
 
+  // Every view leads back to the session that made it, if that session is
+  // still around: in the all-sessions gallery its name is the only sign of
+  // where a result came from. Not a session's own results inside its tab.
+  const sessionOf = (i: ViewItem): string | null => {
+    if (!onOpenSession || !i.session || i.kind === "found") return null;
+    const lc = i.session.toLowerCase();
+    if (inSession && resolvedSession && resolvedSession.toLowerCase() === lc) return null;
+    const hit = sessions.find((s) => [s.internalName, s.name, s.displayName].some((n) => (n || "").toLowerCase() === lc));
+    return hit ? (hit.internalName || hit.name) : null;
+  };
+  const openSessionOf = (event: MouseEvent, i: ViewItem) => {
+    const key = sessionOf(i);
+    if (!key || !onOpenSession) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onOpenSession(key);
+  };
+
   // A found file becomes a view: copied into the session's Views (its
   // original stays where the agent left it), and read there from now on.
   const pinFound = (i: ViewItem) => {
@@ -747,7 +765,13 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       </span>
       <span className="vg-caption">
         <span className="views-title">{i.title || i.name}</span>
-        <span className="views-meta">{metaOf(i)}</span>
+        {sessionOf(i) && i.kind !== "server" ? (
+          <span className="views-meta">
+            <span className="vg-session" role="link" title={`Open ${label(i.session)}`}
+                  onClick={(e) => openSessionOf(e, i)}>{label(i.session)}</span>
+            {` · ${relativeTime((i.mtime || 0) * 1000, now)}`}
+          </span>
+        ) : <span className="views-meta">{metaOf(i)}</span>}
       </span>
     </a>
   );
@@ -884,6 +908,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         <button type="button" className="views-act" aria-label="Next view" title="Next (→)"
                 disabled={at < 0 || at >= navList.length - 1} onClick={() => step(1)}>›</button>
         <span className="views-nav-acts">
+          {sessionOf(open) && (
+            <button type="button" className="views-act vg-reader-session" title={`Open ${label(open.session)}`}
+                    aria-label={`Open session ${label(open.session)}`} onClick={(e) => openSessionOf(e, open)}>
+              {label(open.session)} →
+            </button>
+          )}
           {sideToggle}
           {open.kind !== "server" && open.kind !== "link" && (
             <button type="button" className="views-act" title="Download" aria-label={`Download ${open.name}`}
@@ -996,7 +1026,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
                         className={showAll ? "on" : ""} onClick={() => setShowAll(true)}>all</button>
               </span>
             )}
-            {session && !showAll && onOpenSession && resolvedSession && !inSession && (
+            {session && !showAll && asPage && onOpenSession && resolvedSession && !inSession && (
               <button type="button" className="vg-open-session" onClick={() => onOpenSession(resolvedSession)}
                       title="Open this session">
                 Open session →

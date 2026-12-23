@@ -6530,6 +6530,13 @@ body.rail-resizing iframe, body.rail-resizing .xterm { pointer-events: none; }
   padding: 4px 10px; border-radius: 8px; font: 600 12px/1.3 var(--font-sans); transform: none;
 }
 .vg-open-session:hover { border-color: color-mix(in srgb, #7c3aed 55%, var(--card-line)); color: #6d28d9; transform: none; }
+/* A view's session, in its card and in the reader: one click to it. */
+.vg-session { cursor: pointer; color: var(--accent); font-weight: 500; }
+.vg-session:hover { text-decoration: underline; text-underline-offset: 2px; }
+.views-nav .views-act.vg-reader-session {
+  max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 600 12px/1.3 var(--font-sans); padding: 4px 9px;
+}
 /* The sidebar's selection, echoed in the Views head; × lets it go. */
 .views-scope-chip {
   display: inline-flex; align-items: center; gap: 2px; padding: 2px 3px 2px 9px; border-radius: 999px;

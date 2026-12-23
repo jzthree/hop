@@ -780,6 +780,23 @@ const quotaScreen = [
   'Keyboard: ↑/↓ Navigate  enter Select  esc Close', '', '  auto · Gemini Neon · xhigh'
 ].join('\r\n');
 
+const starterScreen = quotaScreen.replace('Google AI Ultra', 'Antigravity Starter Quota')
+  .replace('Add AI credits', 'Upgrade your plan')
+  .replace('Purchase top-up credits in your browser', 'Higher rate limits and faster quota refreshes')
+  .replace('Not now', 'Not now\r\n  Wait until quota resets 9:00 PM');
+
+test('Antigravity quota picker detection does not depend on the billing offer or highlighted choice', () => {
+  for (const screen of [starterScreen, quotaScreen]) {
+    for (const choice of ['Switch model', 'Not now']) {
+      const moved = screen.replace('> ', '  ').replace('  ' + choice, '> ' + choice);
+      assert.equal(agentUsage.agyLimitStop(moved)?.quotaMenu, true);
+    }
+    assert.equal(agentUsage.agyLimitStop(screen.replace('> ', '  ')), null);
+    assert.equal(agentUsage.agyLimitStop(screen.replace('Switch model', 'Other action')), null);
+    assert.equal(agentUsage.agyLimitStop(screen.replace('esc Close', 'esc Cancel')), null);
+  }
+});
+
 test('Antigravity quota menu: only the live picker, with an empty prompt and matching conversation', async (t) => {
   const composerLib = require('../lib/composer');
   if (!composerLib.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');
@@ -805,6 +822,9 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   assert.equal((await read('s_1')).answered, false, 'the previous reply does not count');
   last = { type: 'ERROR_MESSAGE' };
   assert.equal((await read('s_1')).answered, false);
+  data = '\x1b[?25l' + starterScreen;
+  const starter = await read('s_1');
+  assert.ok(starter?.quotaMenu && !starter.answered);
   for (data of [quotaScreen, raw.replace('>', '> draft'), raw.replace('esc Close', 'esc Cancel'), raw.replace('Switch model', 'Other choice'),
     raw + '\r\n\r\n> new input', 'An article about quota limit reached', '> Allow\r\n  Deny\r\n↑/↓ Navigate  enter Select  esc Close']) {
     assert.equal(await read('s_1'), null);
@@ -836,7 +856,7 @@ test('Antigravity: a replayed error does not block the login a session moved to'
 });
 
 test('Antigravity quota menu: a refusal outweighs apparent room, but a finished reply needs only Escape', async () => {
-  const menu = { ...agentUsage.agyLimitStop(quotaScreen), at: NOW - 60000, screen: true };
+  const menu = { ...agentUsage.agyLimitStop(starterScreen), at: NOW - 60000, screen: true };
   const setup = (answered, accounts, more = {}) => agyEnv({ entries: [onGemini('s_1')], stops: { s_1: { ...menu, answered } }, accounts, ...more });
   const own = account('g1', agyUsage({ gemini: 3.1 }));
   const other = account('g2', agyUsage({ gemini: 30 }));

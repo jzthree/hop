@@ -807,7 +807,7 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   const read = run(`const agyStopSeen = new Map();
     ${fnSource('stripAnsiForSearch')}; ${fnSource('agySessionLimitStop')}; agySessionLimitStop`, {
     agentUsage, composerLib, path, CLAUDE_SESSIONS_DIR: tmp, AGY_DATA_DIR: tmp,
-    fs: { readFileSync: () => JSON.stringify({ sessionId, at: new Date(promptAt).toISOString() }) },
+    readCached: () => JSON.stringify({ sessionId, at: new Date(promptAt).toISOString() }),
     callExternalHayHostApi: async () => ({ data: { data, cols: 100, rows: 16 } }),
     readAgyRecord: () => ({ sessionId: 'thread-a' }), readTurnSessionId: () => 'thread-a', readTurnAt: () => NOW,
     screenSaysWorking: require('../lib/agent-phase').screenSaysWorking,

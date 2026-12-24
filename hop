@@ -20,6 +20,7 @@ const { generateSessionName, getThemeChoices, isValidTheme, DEFAULT_THEME } = re
 const { AuthSessionStore, isSessionToken: isAuthSessionToken } = require('./lib/auth-sessions');
 const { HOST_TOKEN_HEADER, hostToken } = require('./lib/host-token');
 const { agentPhase, screenSaysWorking } = require('./lib/agent-phase');
+const { readCached } = require('./lib/read-cached');
 const { snapshotFromMetas, planRefiles, pruneList, snapshotFileName } = require('./lib/identity-snapshot');
 const recentlyClosed = require('./lib/recently-closed');
 const messageLog = require('./lib/message-log');
@@ -6327,8 +6328,7 @@ const CLAUDE_HOOK_SCRIPT = path.join(__dirname, 'scripts', 'claude-session-hook.
 // stream, no PTY write, just a number the sessions poll already carries.
 function readTurnCount(internalName) {
     try {
-        const c = JSON.parse(fs.readFileSync(
-            path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8')).count;
+        const c = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`))).count;
         return Number.isInteger(c) && c >= 0 ? c : 0;
     } catch (e) { return 0; }
 }
@@ -6345,8 +6345,7 @@ function readTurnCount(internalName) {
 // beside it so the phone can say what is being asked.
 function readAsk(internalName) {
     try {
-        const a = JSON.parse(fs.readFileSync(
-            path.join(CLAUDE_SESSIONS_DIR, `${internalName}.ask`), 'utf8'));
+        const a = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.ask`)));
         if (!a || !Number.isInteger(a.count) || a.count < 0) return null;
         const atMs = Date.parse(a.at);
         return {
@@ -6376,7 +6375,7 @@ function askOf(internalName) {
 // "finished" notification can say WHAT it finished, not just that it did.
 function readTurnMessage(internalName) {
     try {
-        const rec = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8'));
+        const rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
         if (typeof rec.lastMessage !== 'string') return '';
         // Plain text for a notification: drop code blocks and Markdown marks.
         return rec.lastMessage
@@ -6392,8 +6391,7 @@ function readTurnMessage(internalName) {
 }
 function readTurnAt(internalName) {
     try {
-        const at = Date.parse(JSON.parse(fs.readFileSync(
-            path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8')).at);
+        const at = Date.parse(JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`))).at);
         return Number.isFinite(at) ? at : 0;
     } catch (e) { return 0; }
 }
@@ -6401,8 +6399,7 @@ function readTurnAt(internalName) {
 // has no equivalent, so 0 there). Paired with readTurnAt by agentPhase().
 function readPromptAt(internalName) {
     try {
-        const at = Date.parse(JSON.parse(fs.readFileSync(
-            path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`), 'utf8')).at);
+        const at = Date.parse(JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`))).at);
         return Number.isFinite(at) ? at : 0;
     } catch (e) { return 0; }
 }
@@ -6458,17 +6455,25 @@ async function agentPhaseFieldsForAll(entries) {
 }
 // The newest published view's time (ms) for a session, from the manifest
 // the views summary already reads. `hop view` rings one bell per publish.
+// Newest view per session, indexed once per change of the manifest: it lists
+// every view ever made (~1 MB), and this is asked for each session in a list.
+let latestViewIndex = { stamp: '', bySession: new Map() };
 function latestViewAtMs(internalName) {
+    const none = { at: 0, title: '' };
     try {
-        const items = JSON.parse(fs.readFileSync(path.join(VIEWS_DIR, 'manifest.json'), 'utf8')).items || [];
-        let best = 0, title = '';
-        for (const it of items) {
-            if (it.session !== internalName) continue;
-            const ms = Number(it.mtime) < 1e11 ? Number(it.mtime) * 1000 : Number(it.mtime);
-            if (ms > best) { best = ms; title = it.title || it.name || ''; }
+        const file = path.join(VIEWS_DIR, 'manifest.json');
+        const st = fs.statSync(file, { bigint: true });
+        const stamp = `${st.ino}:${st.size}:${st.mtimeNs}`;
+        if (stamp !== latestViewIndex.stamp) {
+            const bySession = new Map();
+            for (const it of JSON.parse(fs.readFileSync(file, 'utf8')).items || []) {
+                const ms = Number(it.mtime) < 1e11 ? Number(it.mtime) * 1000 : Number(it.mtime);
+                if (ms > (bySession.get(it.session)?.at || 0)) bySession.set(it.session, { at: ms, title: it.title || it.name || '' });
+            }
+            latestViewIndex = { stamp, bySession };
         }
-        return { at: best, title };
-    } catch (e) { return { at: 0, title: '' }; }
+        return latestViewIndex.bySession.get(internalName) || none;
+    } catch (e) { return none; }
 }
 // WHY a session wants attention — the thing Jian could not find when the UI
 // said a Codex session "needs your input" and the screen showed a finished
@@ -6560,7 +6565,7 @@ function readShellSessionBuffer(internalName) {
 function readClaudeSessionRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const raw = fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.json`), 'utf8');
+        const raw = readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.json`));
         const rec = JSON.parse(raw);
         return rec && typeof rec.sessionId === 'string' && rec.sessionId ? rec : null;
     } catch (e) {
@@ -6575,7 +6580,7 @@ function readClaudeSessionRecord(internalName) {
 function readTurnSessionId(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const t = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8'));
+        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
         return typeof t.sessionId === 'string' && t.sessionId ? t.sessionId : null;
     } catch (e) { return null; }
 }
@@ -6586,7 +6591,7 @@ function readTurnSessionId(internalName) {
 function readTurnInfo(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const t = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8'));
+        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
         if (typeof t.sessionId !== 'string' || !t.sessionId) return null;
         return { sessionId: t.sessionId, agent: t.agent === 'codex' || t.agent === 'antigravity' ? t.agent : 'claude' };
     } catch (e) { return null; }
@@ -6614,7 +6619,7 @@ const FORK_TARGETS = ['claude', 'codex', 'antigravity'];
 function readAgyRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const rec = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.agy`), 'utf8'));
+        const rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.agy`)));
         return rec && typeof rec.sessionId === 'string' && /^[A-Za-z0-9-]{8,}$/.test(rec.sessionId) ? rec : null;
     } catch (e) { return null; }
 }
@@ -7806,7 +7811,7 @@ async function agySessionLimitStop(internalName) {
             if (title < 2 || box.screen[title - 2].trim() !== '>' || !/^\s*─+\s*$/.test(box.screen[title - 1]) || screenSaysWorking(box.screen.join('\n'))) return null;
             const rec = readAgyRecord(internalName);
             if (!rec) return null;
-            const prompt = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`), 'utf8'));
+            const prompt = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`)));
             if (prompt.sessionId !== rec.sessionId) return null;
             promptAt = Date.parse(prompt.at) || 0;
             const file = trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR });
@@ -8806,7 +8811,10 @@ function agyTranscriptModel(file) {
             while ((m = AGY_MODEL_RE.exec(text))) last = m[1].trim();
             return last;
         };
-        model = scan(Math.max(0, st.size - 4 * 1024 * 1024), st.size) || scan(0, Math.min(st.size, 512 * 1024));
+        // Grew since last look: only the new bytes can change the answer. (Each
+        // list used to read the last 4 MB again for every busy session.)
+        if (hit && st.size > hit.size) model = scan(Math.max(0, hit.size - 512), st.size) || hit.model;
+        else model = scan(Math.max(0, st.size - 4 * 1024 * 1024), st.size) || scan(0, Math.min(st.size, 512 * 1024));
     } catch (e) { /* unknown */ }
     finally { if (fd !== null) try { fs.closeSync(fd); } catch (e) { } }
     agentModelCache.set(file, { size: st.size, model });
@@ -9674,7 +9682,7 @@ function recoverRecordFromTurn(internalName, cwd) {
 function readClaudeSessionRecordOther(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const rec = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.other.json`), 'utf8'));
+        const rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.other.json`)));
         return rec && typeof rec.sessionId === 'string' && rec.sessionId ? rec : null;
     } catch (e) {
         return null;
@@ -9847,7 +9855,7 @@ function writeClaudeSessionMeta(internalName, meta) {
 function readClaudeSessionMeta(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        return JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.meta`), 'utf8'));
+        return JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.meta`)));
     } catch (e) {
         return null;
     }
@@ -10022,7 +10030,7 @@ function logAgentMessage(m) {
 function readTurnLast(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const t = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`), 'utf8'));
+        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
         return { count: Number(t.count), at: t.at, lastMessage: t.lastMessage };
     } catch (e) { return null; }
 }
@@ -20926,7 +20934,7 @@ happens until someone clicks it.
             if (!internal || !SESSION_NAME_RE.test(internal)) return reply(404, { error: 'No such session' });
             if (!canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(internal))) return reply(403, { error: 'Agent access not permitted' });
             let rec = null;
-            try { rec = JSON.parse(fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internal}.answer`), 'utf8')); } catch (e) { /* none yet */ }
+            try { rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internal}.answer`))); } catch (e) { /* none yet */ }
             const text = rec && typeof rec.text === 'string' ? rec.text.trim() : '';
             if (!text) return reply(200, { text: null });
             return reply(200, { at: typeof rec.at === 'string' ? rec.at : null, agent: rec.agent || sessionAgentKind(internal) || null, text: text.slice(0, 20000), truncated: text.length > 20000 });

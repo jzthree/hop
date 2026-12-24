@@ -977,6 +977,19 @@ button.primary {
   overflow: hidden;
 }
 
+/* What was typed but not echoed yet, on a slow link (utils/typeAheadLayer.ts). */
+.hop-type-ahead {
+  position: absolute;
+  z-index: 5;
+  white-space: pre;
+  pointer-events: none;
+}
+.hop-type-ahead > span {
+  display: inline-block;
+  height: 100%;
+  vertical-align: top;
+}
+
 /* NOTE: never force `position` on .xterm-screen canvas. xterm stacks its
    renderer canvases absolutely at the screen's top-left; a legacy
    `position: relative !important` here (inert under the old DOM renderer,

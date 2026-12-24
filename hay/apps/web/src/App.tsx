@@ -11,7 +11,8 @@ import {
 } from "hay-shared";
 import { activityLabel, sortPresence } from "./utils/presence";
 import { readerTakesZoomKeys } from "./utils/zoom";
-import { createOptimisticEcho, hasActiveOtherTypist } from "./utils/optimisticEcho";
+import { hasActiveOtherTypist } from "./utils/otherTypist";
+import { installTypeAhead, type TypeAheadLayer } from "./utils/typeAheadLayer";
 import { attachScrollFlywheel } from "./utils/scrollFlywheel";
 import { collectTerminalMatches, selectTerminalMatch } from "./utils/terminalSearch";
 import { createVoiceHold, speechRecognitionCtor } from "./utils/voiceHold";
@@ -284,7 +285,7 @@ const shortenPath = (cwdPath: string) => {
 
 type ConnectionStatus = "idle" | "connecting" | "connected" | "disconnected" | "ended";
 
-// Latency compensation (optimistic echo) and auto-fit-on-type are always on;
+// Latency compensation (type-ahead, utils/typeAhead.ts) and auto-fit-on-type are always on;
 // kept as constants so the gated code paths stay obvious.
 const LATENCY_COMP = true;
 // A WebSocket handshake normally completes in well under a second. One still
@@ -870,8 +871,7 @@ const App = () => {
   const activeSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const optimisticEchoRef = useRef(createOptimisticEcho());
-  const optimisticPrevRef = useRef(false);
+  const typeAheadRef = useRef<TypeAheadLayer | null>(null);
   const typingTimeout = useRef<number | null>(null);
   const viewportTouchRef = useRef<{
     start?: (ev: TouchEvent) => void;
@@ -1572,8 +1572,8 @@ const App = () => {
   // you were the only person typing, which is the overwhelmingly common
   // case. Echo now stays on unless another client is ACTUALLY typing right
   // now (presence carries the flag), and drops the instant one starts. A
-  // sub-second overlap before presence propagates is absorbed by the
-  // reconciler's guards (complex-chunk passthrough, two-strike clear).
+  // sub-second overlap before presence propagates is harmless: a guess the
+  // buffer does not bear out is dropped (utils/typeAhead.ts).
   // Keep the keystroke-time mirrors current every render.
   presenceRef.current = presence;
   collabModeRef.current = collabMode;
@@ -1583,14 +1583,8 @@ const App = () => {
   // echo if we've seen them typing RECENTLY (ghosts age out).
   const echoEnabledNow = () =>
     LATENCY_COMP && statusForChromeRef.current === "connected"
-    // NOT on the alternate screen. A full-screen TUI (Claude Code's composer,
-    // vim, less) repaints on every keystroke, and that redraw IS the echo —
-    // an optimistic char painted first then overwritten by the redraw is a
-    // visible flicker ("rendered wrong, then changes"), for no latency win the
-    // app's own fast repaint doesn't already give. Optimistic echo belongs to
-    // the SHELL, where the terminal echoes char-by-char with no redraw to
-    // fight. (Reconcile's TUI guard still protects any in-flight echo when the
-    // app flips to alt-screen mid-keystroke.)
+    // Not when a full-screen app owns the screen (Claude Code, Codex, vim):
+    // its own repaint is the echo, and what a key does there is its business.
     && !remoteAppOwnsScreen({
       altScreen: remoteAltScreenRef.current,
       mouseReporting: remoteMouseReportingRef.current,
@@ -1599,14 +1593,6 @@ const App = () => {
     }, Date.now())
     && !hasActiveOtherTypist(presenceRef.current, clientIdRef.current, typingLastSeenRef.current, Date.now())
     && (collabModeRef.current ? true : controllerIdRef.current === clientIdRef.current);
-  const optimisticActive = echoEnabledNow();
-
-  useEffect(() => {
-    if (optimisticPrevRef.current && !optimisticActive) {
-      optimisticEchoRef.current.reset();
-    }
-    optimisticPrevRef.current = optimisticActive;
-  }, [optimisticActive]);
 
   useEffect(() => {
     viewModeRef.current = viewMode;
@@ -1908,10 +1894,7 @@ const App = () => {
       }
       return;
     }
-    const echoed = optimisticEchoRef.current.onInput(sanitized, echoEnabledNow());
-    if (echoed) {
-      writeToTerminal(echoed);
-    }
+    typeAheadRef.current?.onInput(sanitized, echoEnabledNow());
     // From a window the person is not in, input reaches the app but never
     // takes the shared size (two windows otherwise traded it back and forth).
     sendMessage({ type: "input", data: sanitized, ...(document.hasFocus() ? {} : { passive: true }) });
@@ -2239,6 +2222,7 @@ const App = () => {
     // Filter focus reporting sequences that can leak as visible text
     const filtered = data.replace(/\x1b\[I/g, '').replace(/\x1b\[O/g, '');
     termRef.current.write(filtered, () => {
+      typeAheadRef.current?.onParsed();
       // Auto-scroll to bottom unless the user has explicitly scrolled up
       if (!userScrolledUpRef.current) {
         termRef.current?.scrollToBottom();
@@ -2313,7 +2297,7 @@ const App = () => {
     remoteMouseReportingRef.current = false;
     remoteMouseSgrRef.current = false;
     activeSizeRef.current = null;
-    optimisticEchoRef.current.reset();
+    typeAheadRef.current?.reset();
     userScrolledUpRef.current = false;
     // reset() can emit onScroll(0). Clear the previous room's history guards
     // first so that event cannot masquerade as a real scroll-to-top gesture.
@@ -2492,10 +2476,7 @@ const App = () => {
         case "output":
           {
             remoteKbdEnhancedRef.current = scanKeyboardProtocol(message.data, remoteKbdEnhancedRef.current);
-            const reconciled = optimisticEchoRef.current.reconcileOutput(message.data);
-            if (reconciled) {
-              writeToTerminal(reconciled);
-            }
+            writeToTerminal(message.data);
           }
           break;
         case "snapshot":
@@ -2519,7 +2500,7 @@ const App = () => {
           // ("35;197;31M") at a shell prompt.
           remoteMouseReportingRef.current = message.mouseReporting === true;
           remoteMouseSgrRef.current = message.mouseSgr === true;
-          optimisticEchoRef.current.reset();
+          typeAheadRef.current?.reset();
           userScrolledUpRef.current = false;
           // Deeper history exists than this snapshot carries: the server says
           // so outright for serialized snapshots (which are a few KB no
@@ -2703,7 +2684,7 @@ const App = () => {
       if (!shouldReconnectRef.current) {
         return;
       }
-      optimisticEchoRef.current.reset();
+      typeAheadRef.current?.reset();
       setStatus("disconnected");
       scheduleReconnect(nextSession);
     });
@@ -2715,7 +2696,7 @@ const App = () => {
       if (activeSessionRoomRef.current !== targetRoom || !shouldReconnectRef.current) {
         return;
       }
-      optimisticEchoRef.current.reset();
+      typeAheadRef.current?.reset();
       setStatus("disconnected");
       // Error is usually followed by close, so don't double-schedule
     });
@@ -2920,6 +2901,7 @@ const App = () => {
 
     termRef.current = terminal;
     fitRef.current = fitAddon;
+    typeAheadRef.current = installTypeAhead(terminal);
     // Debug handle for probes and the console (selection, buffer, size).
     (window as any).__hopTerm = terminal;
     fitWhenReady();
@@ -3799,7 +3781,7 @@ const App = () => {
       }
       wsRef.current?.close();
       wsRef.current = null;
-      optimisticEchoRef.current.reset();
+      typeAheadRef.current?.reset();
       reconnectAttemptRef.current = 0;
     }
   }, [session]);
@@ -3826,6 +3808,8 @@ const App = () => {
           (terminal as any).__overlayScrollbarCleanup();
           (terminal as any).__overlayScrollbarCleanup = null;
         }
+        typeAheadRef.current?.dispose();
+        typeAheadRef.current = null;
         if ((terminal as any).__viewBlocksCleanup) {
           (terminal as any).__viewBlocksCleanup();
           (terminal as any).__viewBlocksCleanup = null;
@@ -4345,7 +4329,7 @@ const App = () => {
       return;
     }
 
-    optimisticEchoRef.current.reset();
+    typeAheadRef.current?.reset();
     pendingInputRef.current = [];
     switchingToRef.current = targetRoom;
     activeSessionRoomRef.current = targetRoom;

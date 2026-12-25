@@ -16,6 +16,7 @@
 // room silently falls back to the raw-tail snapshot (+ wiggle), so a broken
 // dependency degrades to the old behavior instead of breaking attach.
 
+import { keepAltScreenHeight } from "hay-shared";
 import { injectHyperlinks } from "./hyperlinks";
 
 type HeadlessCell = { getChars(): string; getWidth(): number; extended?: { urlId?: number } };
@@ -28,6 +29,7 @@ type HeadlessTerminal = {
   write(data: string, callback?: () => void): void;
   resize(cols: number, rows: number): void;
   loadAddon(addon: unknown): void;
+  onResize(listener: (size: { cols: number; rows: number }) => void): unknown;
   dispose(): void;
 };
 
@@ -157,6 +159,7 @@ export const createScreenGrid = (cols: number, rows: number): ScreenGrid | null 
       scrollback: GRID_SCROLLBACK,
       allowProposedApi: true
     });
+    keepAltScreenHeight(term);
     addon = new deps.SerializeAddon();
     term.loadAddon(addon);
   } catch {

@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { keepAltScreenHeight } from "hay-shared";
 import { enableMathHover } from "../utils/mathLinkProvider";
 import { getMathTip } from "../utils/mathTooltip";
 import { claimOnTileFocus, sizeIsForeign } from "../utils/sizeClaim";
@@ -686,6 +687,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       },
       theme: theme as never
     });
+    keepAltScreenHeight(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Same as the full-screen terminal: URLs are links (line-wrapped OAuth

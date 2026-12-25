@@ -7,7 +7,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import {
   safeParseServerMessage,
   type PresenceClient,
-  type ClientMessage
+  type ClientMessage,
+  keepAltScreenHeight
 } from "hay-shared";
 import { activityLabel, sortPresence } from "./utils/presence";
 import { readerTakesZoomKeys } from "./utils/zoom";
@@ -2797,6 +2798,7 @@ const App = () => {
       },
       theme: resolveTerminalTheme(themeMode)
     });
+    keepAltScreenHeight(terminal);
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     // Desktop: URLs become real links (handles line-wrapped OAuth monsters).

@@ -3,7 +3,7 @@ import { installDragSelect } from "../utils/dragSelect";
 import { bufferLooksLikeClaude } from "../utils/voiceHold";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { safeParseServerMessage } from "hay-shared";
+import { keepAltScreenHeight, safeParseServerMessage } from "hay-shared";
 import { PaneButtons, PaneIcon, type DragHandle } from "./PaneLayout";
 import { enableMathHover } from "../utils/mathLinkProvider";
 import { getMathTip } from "../utils/mathTooltip";
@@ -95,6 +95,7 @@ export const SecondaryPane = ({
       scrollback: 2000,
       convertEol: false
     });
+    keepAltScreenHeight(term);
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     enableMathHover(term, getMathTip());

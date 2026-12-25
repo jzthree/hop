@@ -5756,7 +5756,7 @@ body.pane-dragging { user-select: none; }
   width: 28px; height: 28px; cursor: pointer; border-radius: 6px;
 }
 .rail-filter {
-  margin: 0 14px 8px; padding: 8px 10px; border-radius: 9px;
+  padding: 8px 10px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--bg); color: var(--ink); font-size: 14px;
 }
 .rail-list { flex: 1; overflow-y: auto; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
@@ -5961,7 +5961,8 @@ body.pane-dragging { user-select: none; }
 .rail-options-sep { height: 1px; margin: 6px 4px; background: var(--line); }
 .session-rail.docked .rail-filter,
 .rail-search {
-  margin: 0 12px 10px; padding: 7px 10px; border-radius: 7px; font: 400 13.5px/1.3 var(--font-sans);
+  /* No margin here (the wrap has it), and room on the right for the clear button. */
+  padding: 7px 30px 7px 10px; border-radius: 7px; font: 400 13.5px/1.3 var(--font-sans);
   border: 1px solid transparent; background: var(--rail-input, var(--bg)); color: var(--rail-ink, var(--ink));
   outline: none; transition: border-color 0.15s, box-shadow 0.15s;
 }

@@ -7721,8 +7721,47 @@ function currentSignIn() {
 // Every 30s, when it is on: a live session whose agent sits idle on its own
 // usage-limit notice is moved to an account with room and told to continue;
 // or told to continue where it is, once its own account has room again. One
-// session per sweep, so a crowd that stopped together moves in a file.
+// session per sweep, so a crowd that stopped together moves in a file; the
+// next sweep follows at once while others are in line (ten that stopped
+// together waited five minutes at one per 30 s, 2026-12-26).
 const ACCOUNT_SWEEP_MS = 30_000;
+const ACCOUNT_SWEEP_NEXT_MS = 1000;
+let accountSweepTimer = null;
+function accountSweepSoon(ms = ACCOUNT_SWEEP_NEXT_MS) {
+    if (accountSweepTimer || shuttingDown) return;
+    accountSweepTimer = setTimeout(() => {
+        accountSweepTimer = null;
+        if (accountSweepBusy) accountSweepSoon(); else runAccountSweep();
+    }, ms);
+    accountSweepTimer.unref?.();
+}
+// agy refuses within a second or two of a prompt. Its hooks record each
+// prompt and each end of a turn: look at that one screen shortly after, and
+// sweep then instead of at the next tick. The tick still catches the rest.
+const AGY_REFUSAL_LOOKS_MS = [3000, 10_000];
+const agyRefusalLooks = new Map(); // internalName -> timer
+function lookForAgyRefusal(internalName, step = 0) {
+    clearTimeout(agyRefusalLooks.get(internalName));
+    const wait = AGY_REFUSAL_LOOKS_MS[step] - (AGY_REFUSAL_LOOKS_MS[step - 1] || 0);
+    const timer = setTimeout(async () => {
+        agyRefusalLooks.delete(internalName);
+        if (shuttingDown || !loadAccountsState().autoSwitch) return;
+        if (await agySessionLimitStop(internalName)) accountSweepSoon();
+        else if (step + 1 < AGY_REFUSAL_LOOKS_MS.length && !agyRefusalLooks.has(internalName)) lookForAgyRefusal(internalName, step + 1);
+    }, wait);
+    timer.unref?.();
+    agyRefusalLooks.set(internalName, timer);
+}
+function watchAgyTurns() {
+    try {
+        const watcher = fs.watch(CLAUDE_SESSIONS_DIR, (event, file) => {
+            const m = /^([\w-]+)\.(?:turn|prompt)$/.exec(String(file || ''));
+            if (m && sessionAgentKind(m[1]) === 'antigravity') lookForAgyRefusal(m[1]);
+        });
+        watcher.on('error', (e) => { log(`[account] cannot watch for ended turns: ${e?.message || e}`, YELLOW); watcher.close(); });
+        watcher.unref?.();
+    } catch (e) { log(`[account] cannot watch for ended turns: ${e?.message || e}`, YELLOW); }
+}
 const ACCOUNT_SWEEP_STUCK_MS = 10 * 60_000;
 let accountSweepBusy = false;
 let accountSweepStartedAt = 0;
@@ -8504,6 +8543,7 @@ async function runAccountSweep() {
             break;
         }
         accountWaiting = waiting;
+        if (acted && waiting.some((w) => w.reason === 'next in line')) accountSweepSoon();
     } catch (e) {
         log(`[account] sweep failed: ${e?.message || e}`, YELLOW);
     } finally {
@@ -29071,6 +29111,7 @@ async function main() {
         // The account rotation (a no-op until it is turned on in Settings).
         setTimeout(runAccountSweep, 45000).unref?.();
         setInterval(runAccountSweep, ACCOUNT_SWEEP_MS).unref?.();
+        watchAgyTurns();
         // Trust questions left on screen, whoever relaunched the agent.
         setInterval(runTrustSweep, 15_000).unref?.();
         // Codex sessions whose helper servers have piled up: restarted while idle.

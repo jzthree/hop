@@ -96,6 +96,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
   resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {} }) {
   const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [] };
   const state = { autoSwitch, excluded: [], actions: [], keepLast: [] };
+  const soon = { n: 0 }; // sweeps asked for ahead of the next tick
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
   assert.ok(liveRe, 'hop defines AGY_LIVE_MODEL_RE');
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = ''; ${liveRe[0]}
@@ -108,8 +109,9 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     ${fnSource('restartStoppedCodex')}
     ${fnSource('closeAnsweredAgyQuota')}
     const noteAgyAnswer = () => {};
+    const accountSweepSoon = () => { soon.n++; };
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
-    os, path, agentUsage, agentHomesLib,
+    os, path, agentUsage, agentHomesLib, soon,
     process: { env: codex.env || {} },
     fs: { statSync: () => ({ mtimeMs: codex.authAt }) },
     psAgeSnapshot: async () => 'ps',
@@ -162,7 +164,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     recordAccountAction: (a) => { calls.actions.push(a); state.actions.push(a); }
   });
   // (What the sweep leaves is made in its own context: copy it into this one to compare.)
-  return { sweep: env.sweep, waiting: () => JSON.parse(JSON.stringify(env.waiting())), calls, state };
+  return { sweep: env.sweep, waiting: () => JSON.parse(JSON.stringify(env.waiting())), calls, state, soon };
 }
 const stopAt = (minutesAgo) => ({ at: Date.now() - minutesAgo * 60_000, text: "You've hit your 5-hour limit" });
 
@@ -191,8 +193,54 @@ test('a crowd that stopped together moves one per sweep', async () => {
   await env.sweep();
   assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
   assert.deepEqual(env.waiting().map((w) => [w.session, w.reason]), [['s_2', 'next in line'], ['s_3', 'next in line']]);
+  assert.equal(env.soon.n, 1, 'the next one does not wait for the tick');
   await env.sweep();
   assert.deepEqual(env.calls.moves, [['s_1', 'b'], ['s_2', 'b']]);
+  await env.sweep();
+  assert.equal(env.calls.moves.length, 3);
+  const n = env.soon.n;
+  await env.sweep();
+  assert.equal(env.soon.n, n, 'nothing left in line: back to the tick');
+});
+
+test('Antigravity: a refused prompt is looked for right after it, and a sweep already running is waited out', async () => {
+  const timers = [];
+  let stop = null, sweeps = 0;
+  const f = run(`let shuttingDown = false, accountSweepBusy = false, accountSweepTimer = null; const ACCOUNT_SWEEP_NEXT_MS = 1000;
+    ${constSource('AGY_REFUSAL_LOOKS_MS')} const agyRefusalLooks = new Map();
+    ${fnSource('accountSweepSoon')} ${fnSource('lookForAgyRefusal')} ({ look: lookForAgyRefusal, busy: (b) => { accountSweepBusy = b; } })`, {
+    setTimeout: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+    clearTimeout: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
+    loadAccountsState: () => ({ autoSwitch: true }), agySessionLimitStop: async () => stop, runAccountSweep: () => { sweeps++; }
+  });
+  const fire = async () => { const t = timers.shift(); await t.fn(); return t.ms; };
+  f.look('s_1'); f.look('s_1');
+  assert.equal(timers.length, 1, 'one look at a time per session');
+  assert.equal(await fire(), 3000);
+  assert.equal(await fire(), 7000);
+  assert.equal(timers.length, 0, 'not refused: left to the tick');
+  stop = { text: 'x' };
+  f.look('s_1'); await fire();
+  f.look('s_2'); await timers.splice(1, 1)[0].fn();
+  assert.equal(timers.length, 1, 'one sweep for both');
+  f.busy(true); await fire();
+  assert.equal(sweeps, 0);
+  f.busy(false); await fire();
+  assert.equal(sweeps, 1);
+});
+
+test("agy's refusal without a picker, with a clock time (1.6.4)", () => {
+  const id = (n) => `Error ID: 12345678-abcd-4000-8000-123456789abc-${n}`;
+  const notice = (n) => `⚠ You've reached your Antigravity Starter Quota limit. Resets 3:55 PM.\nFree users and Google AI Plus users receive the minimum base limits on Antigravity.\nUpgrade your plan:\nhttps://example.org/upgrade\n${id(n)}\n`;
+  const box = '────────\n>\n────────\n? for shortcuts';
+  const stop = agentUsage.agyLimitStop(notice(40) + '\n' + notice(43) + box);
+  assert.deepEqual(JSON.parse(JSON.stringify(stop)), { text: "⚠ You've reached your Antigravity Starter Quota limit. Resets 3:55 PM.", errorStep: 43 });
+  assert.equal(agentUsage.agyLimitStop(notice(43).replace('Resets 3', 'Resets\n3') + box).text, stop.text, 'wrapped');
+  assert.equal(agentUsage.agyLimitStop("It said you've reached your Antigravity limit.\n" + box), null);
+  const at = (h, m) => new Date(2026, 11, 26, h, m).getTime();
+  assert.equal(agentUsage.stopResetsAt({ ...stop, at: at(15, 27) }), at(15, 55));
+  assert.equal(agentUsage.stopResetsAt({ ...stop, at: at(16, 30) }), null, 'an old notice, first seen after its reset');
+  assert.equal(agentUsage.stopResetsAt({ text: stop.text.replace('3:55 PM', '1:10 AM'), at: at(23, 0) }), new Date(2026, 11, 27, 1, 10).getTime());
 });
 
 test('a working session, a shell, and a stopped session that is not running are left alone', async () => {

@@ -7435,15 +7435,35 @@ function heldFromActions(agent) {
     }
     return out;
 }
+const quotaHolds = (agent) => [...Object.values(loadAccountsState().held || {}), ...heldFromActions(agent)]
+    .filter((h) => h && h.agent === agent && h.until > Date.now());
+const agyAnsweredAt = new Map(); // Antigravity folder -> when a session on it last got an answer
+function noteAgyAnswer(entry) {
+    try {
+        const dir = entry.agentHome?.dir || agentHomesLib.defaultHome('antigravity', os.homedir());
+        // Read only while a notice is held against the folder.
+        if (!quotaHolds('antigravity').some((h) => h.dir === dir && h.at >= (agyAnsweredAt.get(dir) || 0))) return;
+        const rec = readAgyRecord(entry.internalName);
+        const file = rec && trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR });
+        if (!file) return;
+        const at = agentUsage.agyLastAnswerAt(readFileTail(file, 256 * 1024));
+        // An answer from before it moved here was another login's.
+        const movedAt = Number(readClaudeSessionMeta(entry.internalName)?.accountAt) || 0;
+        if (at > movedAt && at > (agyAnsweredAt.get(dir) || 0)) agyAnsweredAt.set(dir, at);
+    } catch (e) { /* no conversation to read yet */ }
+}
 function withHeldQuota(agent, a, all) {
-    const held = [...Object.values(loadAccountsState().held || {}), ...heldFromActions(agent)].filter((h) => h && h.agent === agent && h.until > Date.now());
+    const held = quotaHolds(agent);
     if (!held.length || !a) return a;
     // Its own folder only. Two folders signed in to one Google login share
     // their meters but not this: RNAS2D, refused on gpta for 85 h, ran on at
     // once in default, the same login (2026-12-15).
     // Nor one from before the folder was signed in to another login.
     const since = loadAccountsState().logins[`${agent}:${a.dir}`]?.since || 0;
-    const hit = held.filter((h) => h.dir === a.dir && h.at >= since).sort((x, y) => y.until - x.until)[0];
+    // Nor one the login has answered since: its quota was given back early
+    // (a login at 8% used stayed out two days on a notice, 2026-12-26).
+    const answered = (agent === 'antigravity' && agyAnsweredAt.get(a.dir)) || 0;
+    const hit = held.filter((h) => h.dir === a.dir && h.at >= since && h.at >= answered).sort((x, y) => y.until - x.until)[0];
     if (!hit || !a.usage) return a;
     const meters = (a.usage.meters || []).filter((m) => m.id !== UNLISTED_METER_ID);
     meters.push({ id: UNLISTED_METER_ID, window: 'notice', label: 'Quota (from its own notice)', percent: 100, resetsAt: hit.until, model: null });
@@ -8167,6 +8187,7 @@ async function runAccountSweep() {
         // account past its limit, about to spend paid usage on their next turn.
         const idle = [];
         for (const entry of entries) {
+            if (entry.agent === 'antigravity') noteAgyAnswer(entry);
             if (phases.get(entry.internalName)?.agentPhase === 'working') continue;
             let stop = entry.agent === 'antigravity' ? await agySessionLimitStop(entry.internalName) : sessionLimitStop(entry.internalName, entry.agent);
             if (!stop && entry.agent === 'antigravity') stop = agyBridgeErrorStop(entry.internalName);

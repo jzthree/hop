@@ -85,6 +85,13 @@ const ROOMY = claudeUsage([row('weekly_all', 10)]);
 const account = (dir, usage, more = {}) => ({ dir, label: dir, login: { loggedIn: true, email: `${dir}@example.org` }, pooled: true, usage, usageAt: Date.now(), ...more });
 const live = (name, more = {}) => ({ internalName: name, displayName: name, live: true, agent: 'claude', agentModel: 'claude-opus-5-5', agentHome: { dir: 'a' }, ...more });
 
+// A `const name = …;` of hop's, up to the line that ends it.
+function constSource(name) {
+  const m = new RegExp('^const ' + name + ' = [\\s\\S]*?;$', 'm').exec(SRC);
+  assert.ok(m, 'hop defines ' + name);
+  return m[0];
+}
+
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
   resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {} }) {
   const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [] };
@@ -100,6 +107,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     ${fnSource('reloadCodexLogin')}
     ${fnSource('restartStoppedCodex')}
     ${fnSource('closeAnsweredAgyQuota')}
+    const noteAgyAnswer = () => {};
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
     os, path, agentUsage, agentHomesLib,
     process: { env: codex.env || {} },
@@ -488,7 +496,7 @@ test('idle on an account to be used last, where hop put it: off it once another 
 
 test('used last goes with the login, not the folder; a notice from before another login was signed in is dropped', () => {
   let state = { keepLast: [{ agent: 'codex', dir: '/x/.codex_p', email: 'p@example.org', org: 'personal' }], logins: {}, held: {}, actions: [] };
-  const f = run(`const UNLISTED_METER_ID = 'notice'; ${['isKeptLast', 'noteFolderLogin', 'heldFromActions', 'withHeldQuota'].map(fnSource).join('\n')}; ({ isKeptLast, noteFolderLogin, withHeldQuota })`,
+  const f = run(`const UNLISTED_METER_ID = 'notice'; const agyAnsweredAt = new Map(); ${constSource('quotaHolds')} ${['isKeptLast', 'noteFolderLogin', 'heldFromActions', 'withHeldQuota'].map(fnSource).join('\n')}; ({ isKeptLast, noteFolderLogin, withHeldQuota })`,
     { agentUsage, loadAccountsState: () => state, saveAccountsState: () => {} });
   const at = (dir, email, org) => ({ dir, login: { loggedIn: true, email, org }, usage: { meters: [] } });
   assert.equal(f.isKeptLast('codex', at('/x/.codex_p', 'p@example.org', 'personal')), true);
@@ -788,6 +796,35 @@ const starterScreen = quotaScreen.replace('Google AI Ultra', 'Antigravity Starte
 // With a line about the plan above the first offer (agy 1.6.4, 2026-12-26).
 const bestPlanScreen = quotaScreen.replace('(Google AI Ultra)', '(Google AI Ultra)\r\nYou are subscribed to the best Google AI plan.')
   .replace('Not now', 'Not now\r\n  Wait until quota resets 10:21 AM');
+
+test('an Antigravity login that answered after its quota notice is in use again', () => {
+  const step = (at, extra = {}) => JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(at).toISOString(), ...extra });
+  const at = Math.floor(Date.now() / 1000) * 1000 - 3600_000; // the notice
+  const dir = '/h/.gemini_b';
+  let tail = '', accountAt = 0, reads = 0;
+  const state = { actions: [], logins: {}, held: { x: { agent: 'antigravity', dir, until: Date.now() + 86400_000, text: 'Individual quota reached', at } } };
+  const f = run(`const UNLISTED_METER_ID = 'notice'; const agyAnsweredAt = new Map(); ${constSource('quotaHolds')}
+    ${['heldFromActions', 'noteAgyAnswer', 'withHeldQuota'].map(fnSource).join('\n')}; ({ noteAgyAnswer, withHeldQuota })`, {
+    agentUsage, os, agentHomesLib, AGY_DATA_DIR: tmp, loadAccountsState: () => state,
+    readAgyRecord: () => ({ sessionId: 'thread-a' }), trajectoryExtract: { antigravityTranscript: () => 'steps' },
+    readFileTail: () => { reads++; return tail; }, readClaudeSessionMeta: () => ({ accountAt })
+  });
+  const entry = { internalName: 's_1', agentHome: { dir } };
+  const out = () => f.withHeldQuota('antigravity', { dir, usage: { meters: [] } }, []).held;
+  for (const t of ['', step(at - 5000), step(at + 5000, { status: 'ERROR' }), 'not json PLANNER_RESPONSE']) {
+    tail = t; f.noteAgyAnswer(entry);
+    assert.ok(out(), 'no answer since the notice');
+  }
+  tail = step(at + 5000); accountAt = at + 9000; f.noteAgyAnswer(entry);
+  assert.ok(out(), 'answered on the login it was on before');
+  accountAt = 0; f.noteAgyAnswer(entry);
+  assert.equal(out(), undefined);
+  const n = reads; f.noteAgyAnswer(entry);
+  assert.equal(reads, n, 'nothing is read once no notice is held');
+  state.held.x.at = at + 60_000; // refused again since
+  f.noteAgyAnswer(entry);
+  assert.ok(out());
+});
 
 test('Antigravity quota picker detection does not depend on the billing offer or highlighted choice', () => {
   for (const screen of [starterScreen, quotaScreen, bestPlanScreen]) {

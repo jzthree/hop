@@ -785,8 +785,13 @@ const starterScreen = quotaScreen.replace('Google AI Ultra', 'Antigravity Starte
   .replace('Purchase top-up credits in your browser', 'Higher rate limits and faster quota refreshes')
   .replace('Not now', 'Not now\r\n  Wait until quota resets 9:00 PM');
 
+// With a line about the plan above the first offer (agy 1.6.4, 2026-12-26).
+const bestPlanScreen = quotaScreen.replace('(Google AI Ultra)', '(Google AI Ultra)\r\nYou are subscribed to the best Google AI plan.')
+  .replace('Not now', 'Not now\r\n  Wait until quota resets 10:21 AM');
+
 test('Antigravity quota picker detection does not depend on the billing offer or highlighted choice', () => {
-  for (const screen of [starterScreen, quotaScreen]) {
+  for (const screen of [starterScreen, quotaScreen, bestPlanScreen]) {
+    assert.equal(agentUsage.agyLimitStop(screen)?.quotaMenu, true);
     for (const choice of ['Switch model', 'Not now']) {
       const moved = screen.replace('> ', '  ').replace('  ' + choice, '> ' + choice);
       assert.equal(agentUsage.agyLimitStop(moved)?.quotaMenu, true);
@@ -825,6 +830,8 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   data = '\x1b[?25l' + starterScreen;
   const starter = await read('s_1');
   assert.ok(starter?.quotaMenu && !starter.answered);
+  data = '\x1b[?25l' + bestPlanScreen;
+  assert.ok((await read('s_1'))?.quotaMenu, 'a line about the plan above the first offer');
   for (data of [quotaScreen, raw.replace('>', '> draft'), raw.replace('esc Close', 'esc Cancel'), raw.replace('Switch model', 'Other choice'),
     raw + '\r\n\r\n> new input', 'An article about quota limit reached', '> Allow\r\n  Deny\r\n↑/↓ Navigate  enter Select  esc Close']) {
     assert.equal(await read('s_1'), null);

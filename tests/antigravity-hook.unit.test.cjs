@@ -43,6 +43,37 @@ test('a turn: the first model call marks it begun, Stop when fully idle marks it
     assert.deepStrictEqual([read(home, 'turn').agent, read(home, 'turn').count, read(home, 'turn').sessionId], ['antigravity', 2, id]);
 });
 
+test("a helper's events never take over the session's record, prompt or turn", (t) => {
+    let sqlite;
+    try { sqlite = require('node:sqlite'); } catch { return t.skip('no node:sqlite'); }
+    const { main } = require(SCRIPT);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyhook-'));
+    const was = process.env.HOP_HOME;
+    process.env.HOP_HOME = home;
+    t.after(() => { if (was === undefined) delete process.env.HOP_HOME; else process.env.HOP_HOME = was; });
+    fs.mkdirSync(path.join(home, 'conversations'));
+    const [top, helper, other, late] = ['a', 'b', 'c', 'd'].map((c) => `${c}1b2c3d4-e5f6-7890-abcd-ef1234567890`);
+    const store = (id, root) => {
+        const db = new sqlite.DatabaseSync(path.join(home, 'conversations', `${id}.db`));
+        db.exec('create table trajectory_metadata_blob (id text primary key, data blob)');
+        // field 1: 200 bytes; 25: 1; 6: the top's id
+        db.prepare('insert into trajectory_metadata_blob values (?, ?)').run('main', Buffer.concat([Buffer.from([10, 200, 1]), Buffer.alloc(200, 120), Buffer.from([200, 1, 1, 50, 36]), Buffer.from(root)]));
+        db.close();
+    };
+    store(top, top); store(helper, top); store(other, other);
+    const send = (event, id, cmd = 'agy --dangerously-skip-permissions') => main(event, JSON.stringify({ conversationId: id, fullyIdle: true, invocationNum: 0, transcriptPath: path.join(home, 'brain', id, 'logs', 't.jsonl') }), { HOP_SESSION: 's_aaaaaaaaaa' }, () => cmd);
+    const all = () => ['agy', 'prompt', 'turn'].map((e) => read(home, e)?.sessionId);
+    for (const e of ['SessionStart', 'PreInvocation', 'Stop']) send(e, top);
+    assert.deepStrictEqual(all(), [top, top, top]);
+    for (const id of [helper, late]) for (const e of ['SessionStart', 'PreInvocation', 'Stop']) send(e, id);
+    assert.deepStrictEqual(all(), [top, top, top]);
+    assert.strictEqual(read(home, 'turn').count, 1);
+    for (const e of ['PreInvocation', 'Stop']) send(e, other);
+    assert.deepStrictEqual(all(), [other, other, other], 'another top-level conversation is the session\'s from then on');
+    send('PreInvocation', helper, `agy --conversation ${helper}`);
+    assert.strictEqual(read(home, 'agy').sessionId, helper, 'opened on the helper itself');
+});
+
 test('outside a hop session it records nothing and still answers agy', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyhook-'));
     const out = execFileSync(process.execPath, [SCRIPT, 'Stop'], { input: '{"conversationId":"x"}', encoding: 'utf8', env: { ...process.env, HOP_HOME: home, HOP_SESSION: '' } });

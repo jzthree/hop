@@ -75,6 +75,44 @@ function agyLaunchCmd() {
   return null;
 }
 
+/**
+ * The conversation a helper (subagent) works for, at the top of its tree;
+ * a top-level conversation's own id; null when agy has not written it yet;
+ * "" when there is no store to ask. agy runs these hooks for its helpers
+ * too, in the session's own environment. Filed like the session's own, a
+ * helper took over the record, and the next relaunch (an account move)
+ * reopened the helper in place of the conversation: eight sessions,
+ * 2026-12-26. The store's one metadata row has the top's id as field 6.
+ */
+function rootConversation(payload) {
+  const id = String(payload.conversationId || "");
+  const m = /^(.*)\/brain\/[^/]+\//.exec(typeof payload.transcriptPath === "string" ? payload.transcriptPath : "");
+  if (!m || !/^[\w-]+$/.test(id)) return "";
+  const warn = process.emitWarning;
+  try {
+    process.emitWarning = () => {}; // node:sqlite calls itself experimental on stderr
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(path.join(m[1], "conversations", `${id}.db`), { readOnly: true });
+    let row;
+    try { row = db.prepare("select data from trajectory_metadata_blob where id = 'main'").get(); } finally { db.close(); }
+    const buf = Buffer.from(row.data);
+    let i = 0;
+    const varint = () => { let n = 0, k = 1, c; do { c = buf[i++]; n += (c & 127) * k; k *= 128; } while (c > 127); return n; };
+    while (i < buf.length) {
+      const key = varint(), field = Math.floor(key / 8), wire = key % 8;
+      if (wire === 0) varint();
+      else if (wire === 1) i += 8;
+      else if (wire === 5) i += 4;
+      else if (wire === 2) {
+        const n = varint();
+        if (field === 6) return buf.toString("utf8", i, i + n);
+        i += n;
+      } else return null;
+    }
+  } catch (e) { return e && e.code === "ERR_UNKNOWN_BUILTIN_MODULE" ? "" : null; } finally { process.emitWarning = warn; }
+  return null;
+}
+
 // The conversation's own directory: the first workspace path, else where agy runs.
 function workspaceOf(payload) {
   const w = Array.isArray(payload.workspacePaths) ? payload.workspacePaths.find((p) => typeof p === "string" && p) : null;
@@ -265,6 +303,11 @@ function main(event, raw, env = process.env, launchCmd = agyLaunchCmd) {
   const cmd = launchCmd();
   if (!cmd || notInteractive(cmd)) return;
   const dir = sessionsDir();
+  // A helper's events are not the session's, unless agy was opened on that
+  // very conversation. Not known yet: never in place of another's record.
+  const id = payload.conversationId;
+  const root = id && !cmd.includes(id) ? rootConversation(payload) : "";
+  if (root ? root !== id : root === null && (readJson(path.join(dir, `${hopSession}.agy`)) || { sessionId: id }).sessionId !== id) return;
   if (event === "SessionStart") recordSession(dir, hopSession, payload, cmd);
   else if (event === "PreInvocation") {
     // A turn begins with its first model call; later calls are the same turn.
@@ -293,4 +336,4 @@ if (require.main === module) {
 }
 
 module.exports = {
-  lastUserInput, main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };
+  lastUserInput, rootConversation, main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };

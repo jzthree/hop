@@ -188,6 +188,19 @@ test('with the rotation off nothing is read and nothing moves', async () => {
   assert.deepEqual(env.calls.moves, []);
 });
 
+test('a login that runs out right after a session was moved to it is left at once, not after the cooldown', () => {
+  const now = Date.now(), min = 60_000;
+  const acct = (dir, usage, ago = 0) => ({ dir, loggedIn: true, email: `${dir}@example.org`, pooled: true, usage, usageAt: now - ago });
+  const plan = (own, history, stop = { at: now - 5000, text: 'limit' }) => agentUsage.planForStop({ stop, session: { model: 'claude-opus-5-5', homeDir: 'b' }, accounts: [own, acct('c', ROOMY)], history, now }).action;
+  const moved = [{ at: now - 3 * min, kind: 'move', to: 'b' }];
+  assert.equal(plan(acct('b', FULL), moved), 'move');
+  assert.equal(plan(acct('b', FULL, 10_000), moved), 'none', 'a reading from before the stop');
+  assert.equal(plan(acct('b', ROOMY), moved), 'none', 'the meters show room');
+  assert.equal(plan(acct('b', FULL), moved, { at: now - 4 * min, text: 'limit' }), 'none', 'a notice from before the move');
+  assert.equal(plan(acct('b', FULL), [...moved, { at: now - min, kind: 'failed', to: 'c' }]), 'none', 'a move that just failed waits');
+  assert.equal(plan(acct('b', FULL), Array.from({ length: 12 }, (_, i) => ({ at: now - (3 + i) * min, kind: 'move', to: 'b' }))), 'wait', 'the daily limit on moves stands');
+});
+
 test('a crowd that stopped together moves one per sweep', async () => {
   const env = sweepEnv({ entries: [live('s_1'), live('s_2'), live('s_3')], stops: { s_1: stopAt(1), s_2: stopAt(1), s_3: stopAt(1) }, accounts: [account('a', FULL), account('b', ROOMY)] });
   await env.sweep();

@@ -6,7 +6,7 @@ import WebKit
 // for folder names), file pickers, downloads, links out to the default
 // browser, and new windows for hop pages opened in a "new tab".
 
-final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     private var origin: URL
     private var onClose: ((WebWindowController) -> Void)?
@@ -156,8 +156,8 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
         decisionHandler(response.canShowMIMEType ? .allow : .download)
     }
 
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { Downloads.shared.begin(download, in: webView) }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { Downloads.shared.begin(download, in: webView, name: navigationResponse.response.suggestedFilename) }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 
@@ -173,25 +173,6 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         Log.note("could not open \(webView.url?.absoluteString ?? "-"): \(error.localizedDescription)")
-    }
-
-    // MARK: - Downloads: to ~/Downloads, never over an existing file
-
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
-        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-        let name = (suggestedFilename as NSString)
-        var dest = dir.appendingPathComponent(suggestedFilename)
-        var n = 1
-        while FileManager.default.fileExists(atPath: dest.path) {
-            n += 1
-            let base = name.deletingPathExtension, ext = name.pathExtension
-            dest = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-        }
-        completionHandler(dest)
-    }
-
-    func downloadDidFinish(_ download: WKDownload) {
-        NSSound(named: "Glass")?.play()
     }
 
     // MARK: - What a browser provides

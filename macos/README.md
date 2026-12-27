@@ -14,7 +14,8 @@ terminals, as an app of its own instead of a browser tab.
 - **Sessions outlive it.** The daemon is its own process: quitting the app
   stops nothing. If hop is not running, the window offers to start it.
 - **What a browser gave.** Confirm and prompt dialogs, file pickers and
-  drag-and-drop, downloads to ~/Downloads, links out to your browser, hop
+  drag-and-drop, downloads to ~/Downloads (a card in the corner shows each
+  one's progress and where it was saved), links out to your browser, hop
   pages "in a new tab" as new windows, Open at Login, the Safari Web
   Inspector (Develop menu).
 - **Usage in the menu bar.** Every agent account's limits as pies (Codex

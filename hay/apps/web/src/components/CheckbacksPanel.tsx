@@ -75,7 +75,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
   const now = Date.now();
 
   const load = () => {
-    fetch(all ? "/api/checkbacks" : `/api/checkbacks?session=${encodeURIComponent(session)}`, { cache: "no-store" })
+    fetch(all ? "/api/checkbacks?queued=0" : `/api/checkbacks?queued=0&session=${encodeURIComponent(session)}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
         // The queue (messages waiting for a turn to end) has its own card above the terminal.

@@ -44,6 +44,11 @@ const codexHelpers = require('./lib/codex-helpers');
 const agyAccounts = require('./lib/agy-accounts');
 const agyDelivery = require('./lib/agy-delivery');
 const agyArchive = require('./lib/agy-archive');
+const { storeJson } = require('./lib/store-json');
+const { createListDelta } = require('./lib/list-delta');
+const { sendBody, assetCacheControl, TEXT: TEXT_TYPE } = require('./lib/send-body');
+const { createRelay } = require('./lib/terminal-relay');
+const { watchTyping } = require('./lib/client-typing');
 const claudeProcs = require('./lib/claude-procs');
 const agyRecovery = require('./lib/agy-recovery');
 const agyFirstRun = require('./lib/agy-firstrun');
@@ -219,9 +224,10 @@ function ensurePrivateDir(dirPath) {
 
 function ensurePrivateFile(filePath, mode = PRIVATE_FILE_MODE) {
     try {
-        if (fs.existsSync(filePath)) {
-            fs.chmodSync(filePath, mode);
-        }
+        // Looked at before it is set: a chmod is a write to the disk (and an
+        // event to every watcher), and the password file is checked per request.
+        const st = fs.statSync(filePath, { throwIfNoEntry: false });
+        if (st && (st.mode & 0o777) !== mode) fs.chmodSync(filePath, mode);
     } catch (e) { }
 }
 
@@ -1037,7 +1043,7 @@ function verifyPassword(password, stored) {
 function getStoredPassword() {
     if (fs.existsSync(PASSWORD_FILE_PATH)) {
         ensurePrivateFile(PASSWORD_FILE_PATH);
-        return fs.readFileSync(PASSWORD_FILE_PATH, 'utf8').trim();
+        return readCached(PASSWORD_FILE_PATH).trim();
     }
     return null;
 }
@@ -3776,7 +3782,7 @@ function getRegistrationConfig() {
     }
     let stored = {};
     try {
-        stored = JSON.parse(fs.readFileSync(REGISTRATION_FILE, 'utf8')) || {};
+        stored = JSON.parse(readCached(REGISTRATION_FILE)) || {};
     } catch (e) { /* absent or corrupt: defaults below */ }
     // How identity is proven. 'smtp' (default) mails a confirmation link;
     // 'cloudflare-access' trusts a verified Access JWT at CLAIM time instead,
@@ -5391,60 +5397,15 @@ function interactionScore(sessionName, now = Date.now()) {
     return Math.round(score * 100) / 100;
 }
 
-/**
- * Watch a proxied client socket for the human TYPING (hay `input` frames),
- * without touching the stream. Attaches alone over-count: a browser tab left
- * open on a session reconnects all night and every reconnect looked like an
- * open. Typing is the honest signal. Terminal auto-replies (cursor reports,
- * focus, mouse) are escape sequences, stripped before deciding.
- */
-const TERMINAL_SEQ = /\x1b(?:\[[\d;?<>=]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\|[^\[\]P])/g;
-function isHumanKeystrokes(data) {
-    const rest = String(data || '').replace(TERMINAL_SEQ, '');
-    return /[\x20-\x7e\r\x7f\u00a0-\uffff]/.test(rest);
-}
-function watchClientTyping(socket, sessionName) {
-    let buf = Buffer.alloc(0);
-    let skip = 0;  // bytes of a frame we decided not to read
-    socket.on('data', (chunk) => {
-        try {
-            if (skip) {
-                const n = Math.min(skip, chunk.length);
-                skip -= n;
-                chunk = chunk.subarray(n);
-                if (!chunk.length) return;
-            }
-            buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-            for (;;) {
-                if (buf.length < 2) return;
-                const b0 = buf[0], b1 = buf[1];
-                let len = b1 & 0x7f, off = 2;
-                if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
-                else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-                const masked = (b1 & 0x80) !== 0;
-                const head = off + (masked ? 4 : 0);
-                const opcode = b0 & 0x0f;
-                const compressed = (b0 & 0x40) !== 0;
-                if (opcode !== 1 || compressed || len > 64 * 1024) {
-                    // Not a plain text frame we care about: step over it.
-                    if (buf.length >= head + len) { buf = buf.subarray(head + len); continue; }
-                    skip = head + len - buf.length;
-                    buf = Buffer.alloc(0);
-                    return;
-                }
-                if (buf.length < head + len) return;
-                const payload = Buffer.from(buf.subarray(head, head + len));
-                if (masked) { const m = buf.subarray(off, off + 4); for (let i = 0; i < payload.length; i++) payload[i] ^= m[i & 3]; }
-                buf = buf.subarray(head + len);
-                const text = payload.toString('utf8');
-                if (text.includes('"input"')) {
-                    const msg = JSON.parse(text);
-                    if (msg && msg.type === 'input' && isHumanKeystrokes(msg.data)) recordInteraction(sessionName);
-                }
-            }
-        } catch (e) { buf = Buffer.alloc(0); skip = 0; }  // observe only — never break the stream
-    });
-}
+const sessionListDelta = createListDelta({ keyOf: (s) => s.name });
+
+// The terminals' own process (lib/terminal-relay.js): once a terminal is let
+// in, its bytes never pass through this one. HOP_TERMINAL_RELAY=0 carries them
+// here, as before.
+const terminalRelay = process.env.HOP_TERMINAL_RELAY === '0' ? null : createRelay({
+    log: (m) => log(m, YELLOW),
+    onTyping: (sessionName) => recordInteraction(sessionName)
+});
 
 function getSessionSeenInfo(sessionName) {
     const attachedNow = (userViewingCounts.get(sessionName) || 0) > 0;
@@ -6723,7 +6684,7 @@ async function runAgyArchiveSweep() {
                 log(`[agy] put conversation ${rec.sessionId.slice(0, 8)}… of ${e.displayName || e.internalName} back from hop's copy (agy had deleted it while the session was open)`, CYAN);
             }
         }
-        for (const id of agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) fs.rmSync(path.join(AGY_ARCHIVE_DIR, id), { recursive: true, force: true });
+        for (const id of agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) await fs.promises.rm(path.join(AGY_ARCHIVE_DIR, id), { recursive: true, force: true });
     } catch (e) {
         log(`[agy] conversation copy sweep failed: ${e?.message || e}`, YELLOW);
     } finally {
@@ -7822,7 +7783,7 @@ function sessionStops(internalName, agent) {
         let file = null;
         if (agent === 'claude') {
             const rec = readClaudeSessionRecord(internalName);
-            file = rec && rec.sessionId ? resolveClaudeTranscriptPath(rec) : null;
+            file = rec && rec.sessionId ? resolveClaudeTranscriptPath(rec, { recentMiss: true }) : null;
         } else if (agent === 'codex') {
             const turn = readTurnInfo(internalName);
             file = turn && turn.sessionId ? findCodexRolloutById(codexRootThreadId(turn.sessionId)) : null;
@@ -9812,7 +9773,7 @@ function snapshotLiveSession(entry) {
     const internalName = entry.internalName;
     const records = {};
     for (const ext of recentlyClosed.RECORD_EXTS) {
-        try { records[ext] = fs.readFileSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.${ext}`), 'utf8'); } catch (e) { /* absent */ }
+        try { records[ext] = readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.${ext}`)); } catch (e) { /* absent */ }
     }
     return {
         displayName: entry.displayName || getSessionDisplayName(internalName) || internalName,
@@ -10050,7 +10011,7 @@ function loadCheckbacks() {
     return checkbackStore;
 }
 function saveCheckbacks() {
-    const text = JSON.stringify(loadCheckbacks(), null, 1);
+    const text = storeJson(loadCheckbacks(), 'items');
     try { writePrivateFile(CHECKBACKS_FILE, text, 0o600); }
     catch (e) { log(`[checkback] could not save: ${e?.message || e}`, YELLOW); }
     if (Date.now() - checkbackBackupAt > CHECKBACKS_BACKUP_MS) {
@@ -10073,7 +10034,7 @@ function loadMessageLog() {
     return messageLogCache;
 }
 function saveMessageLog() {
-    try { writePrivateFile(MESSAGE_LOG_FILE, JSON.stringify(loadMessageLog()), 0o600); } catch (e) { /* best effort */ }
+    try { writePrivateFile(MESSAGE_LOG_FILE, storeJson(loadMessageLog(), 'messages'), 0o600); } catch (e) { /* best effort */ }
 }
 /** One message from a session (or an agent outside hop) to another, as sent. */
 function logAgentMessage(m) {
@@ -10178,7 +10139,7 @@ let answersChanges = 0;
 const answersRev = () => `${answersEpoch}.${answersChanges}`;
 function saveAnswers() {
     answersChanges++;
-    try { writePrivateFile(ANSWERS_FILE, JSON.stringify(loadAnswers()), 0o600); } catch (e) { /* best effort */ }
+    try { writePrivateFile(ANSWERS_FILE, storeJson(loadAnswers(), 'items'), 0o600); } catch (e) { /* best effort */ }
 }
 const answerWatch = new Map();
 const answersSince = Date.now();
@@ -10315,14 +10276,26 @@ function newSessionFolderProblem(cwd, create) {
     if (!st.isDirectory()) return { status: 400, error: `${tildePath(cwd)} is a file, not a folder`, code: 'cwd-not-dir', cwd };
     return null;
 }
-function pendingCheckbacksFor(internalName) {
-    return loadCheckbacks().items.filter((c) => c.status === 'pending' && !c.queued && c.session === internalName).length;
+// The check-backs a list has something to say about, by session. The queue
+// keeps a day of delivered ones too (thousands): a list that asks for every
+// session walks it once and hands each session its own.
+function openCheckbacksBySession() {
+    const by = new Map();
+    for (const c of loadCheckbacks().items) {
+        if (c.status !== 'pending' && c.status !== 'failed') continue;
+        const mine = by.get(c.session);
+        if (mine) mine.push(c); else by.set(c.session, [c]);
+    }
+    return by;
+}
+function pendingCheckbacksFor(internalName, items = loadCheckbacks().items) {
+    return items.filter((c) => c.status === 'pending' && !c.queued && c.session === internalName).length;
 }
 // The messages waiting for this session's turn to end (and any that would
 // not go, for a while), for the strip above its terminal.
-function queuedMessagesFor(internalName, now = Date.now()) {
+function queuedMessagesFor(internalName, now = Date.now(), items = loadCheckbacks().items) {
     const out = [];
-    for (const c of loadCheckbacks().items) {
+    for (const c of items) {
         if (c.session !== internalName) continue;
         // A check-back whose moment has come is waiting just as a queued
         // message is (and says why when it is held up).
@@ -10341,11 +10314,22 @@ function queuedMessagesFor(internalName, now = Date.now()) {
     }
     return out;
 }
+// In the session list, which every page polls: the first ones waiting and how
+// many there are. (One session had 653, 841 KB of the list's 981.)
+const LIST_QUEUED_MAX = 20;
+function queuedForList(internalName, items) {
+    const q = queuedMessagesFor(internalName, Date.now(), items);
+    if (!q.length) return {};
+    // What is being typed or needs a decision is never among the unsaid ones.
+    const first = q.length <= LIST_QUEUED_MAX ? q
+        : [...q.filter((x) => x.sending || x.failed || x.paused), ...q.filter((x) => !(x.sending || x.failed || x.paused))].slice(0, LIST_QUEUED_MAX);
+    return { queued: first, ...(q.length > first.length ? { queuedCount: q.length } : {}) };
+}
 // When the soonest TIMED check-back on a session is due (ms), or null when
 // everything waiting is a condition (a job, a file, idle) with no clock time.
-function nextCheckbackAt(internalName) {
+function nextCheckbackAt(internalName, items = loadCheckbacks().items) {
     let next = null;
-    for (const c of loadCheckbacks().items) {
+    for (const c of items) {
         if (c.status !== 'pending' || c.session !== internalName) continue;
         const t = c.trigger || {};
         const at = t.kind === 'at' ? t.at : t.kind === 'every' ? t.next : null;
@@ -10409,7 +10393,12 @@ function codexAutomationsForSession(internalName) {
     return readCodexAutomations().filter((a) => a.thread === turn.sessionId);
 }
 // Prune delivered/cancelled records older than a day so the file stays small.
+let checkbacksPrunedAt = 0;
 function pruneCheckbacks(now = Date.now()) {
+    // Every few minutes: with a day's thousands, one expires on nearly every
+    // sweep, and each time the whole file was written again.
+    if (now - checkbacksPrunedAt < 10 * 60_000) return;
+    checkbacksPrunedAt = now;
     const store = loadCheckbacks();
     const before = store.items.length;
     store.items = store.items.filter((c) => c.status === 'pending' || (now - (c.deliveredAt || c.cancelledAt || c.createdAt || 0)) < 86_400_000);
@@ -11119,9 +11108,15 @@ function agyReceived(cb) {
 // vim sat on CEO-antigravity's prompt for an hour and three messages waited
 // as "the input box isn't on screen"). The editor runs with agy's
 // environment, so its HOP_SESSION names the session.
-function agyEditorFor(internalName) {
-    let out = '';
-    try { out = execFileSync('ps', ['-axEwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 4000, maxBuffer: 64 * 1024 * 1024 }); } catch (e) { return null; }
+async function agyEditorFor(internalName) {
+    // Never waited on by the event loop: every process with its environment
+    // takes ps about a second here, and froze typing for that long. Whether
+    // any such editor is open at all is asked first (pgrep: 1 = none).
+    const ask = (bin, args) => new Promise((resolve) => execFile(bin, args, { encoding: 'utf8', timeout: 4000, maxBuffer: 64 * 1024 * 1024 },
+        (err, stdout) => resolve({ code: err ? err.code : 0, out: String(stdout || '') })));
+    if ((await ask('pgrep', ['-f', 'jetski-prompt-'])).code === 1) return null;
+    const { code, out } = await ask('ps', ['-axEwwo', 'pid=,ppid=,command=']);
+    if (code !== 0) return null;
     const procs = new Map();
     const editors = [];
     for (const line of out.split('\n')) {
@@ -11563,7 +11558,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
             if (a) {
                 // agy's external editor over the screen (its rows of ~ hide the
                 // box; what is above may still read as a turn running).
-                if (!a.state.found && agent === 'antigravity') { const ed = agyEditorFor(cb.session); if (ed) return await closeAgyEditor(cb, entry, ed); }
+                if (!a.state.found && agent === 'antigravity') { const ed = await agyEditorFor(cb.session); if (ed) return await closeAgyEditor(cb, entry, ed); }
                 // A turn just started (the phase had not caught up): wait it out.
                 if (a.working && !intoBusy) return { ok: false, quiet: !cb.lastError, reason: null };
                 // Past agy's first-run welcome and terms first; the message goes on the next pass.
@@ -12055,7 +12050,12 @@ function claudeTranscriptLivesUnder(rec, cwd) {
     }
     return false;
 }
-function resolveClaudeTranscriptPath(rec) {
+// What the walk over every project folder found, per conversation: thousands
+// of folders, half a second of the event loop. A find is used while the file
+// is there; "nowhere" is believed for a minute, and only by a caller that
+// asks again anyway (`recentMiss`: the account sweep).
+const transcriptWalks = new Map(); // key -> { file, at }
+function resolveClaudeTranscriptPath(rec, { recentMiss = false } = {}) {
     if (!rec || !rec.sessionId || !rec.cwd) return null;
     const findIn = (base) => findClaudeTranscriptIn(base, rec.sessionId);
     for (const root of claudeConfigRootsForRestore(rec.configDir)) {
@@ -12070,16 +12070,22 @@ function resolveClaudeTranscriptPath(rec) {
     // from inside the transcript dir, so its file lives under a doubly-
     // encoded slug) would otherwise read as "no transcript on this host"
     // and restore to a bare shell, when the transcript is right there.
+    const walkKey = `${rec.configDir || ''}\n${rec.sessionId}`;
+    const walked = transcriptWalks.get(walkKey);
+    if (walked && walked.file && fs.existsSync(walked.file)) return walked.file;
+    if (walked && !walked.file && recentMiss && Date.now() - walked.at < 60_000) return null;
+    if (transcriptWalks.size > 1000) transcriptWalks.clear();
+    const found = (file) => { transcriptWalks.set(walkKey, { file, at: Date.now() }); return file; };
     for (const root of claudeConfigRootsForRestore(rec.configDir)) {
         const projects = path.join(root, 'projects');
         let slugs = [];
         try { slugs = fs.readdirSync(projects); } catch (e) { continue; }
         for (const slug of slugs) {
             const hit = findIn(path.join(projects, slug));
-            if (hit) return hit;
+            if (hit) return found(hit);
         }
     }
-    return null;
+    return found(null);
 }
 
 function claudeTranscriptExists(rec) {
@@ -15308,11 +15314,16 @@ function detectAiProvider() {
     if (Date.now() - aiProviderCache.at < 300000) return aiProviderCache.id;
     let found = null;
     for (const bin of ['claude', 'codex']) {
-        try {
-            execSync(`command -v ${bin} >/dev/null 2>&1`, { shell: '/bin/sh', timeout: 5000, stdio: 'ignore' });
-            found = bin;
-            break;
-        } catch (e) { /* next */ }
+        // Looked up in PATH here, not by a shell: starting one held the event
+        // loop up to a second on a busy machine.
+        const there = String(process.env.PATH || '').split(path.delimiter).some((dir) => {
+            try {
+                const file = path.join(dir || '.', bin);
+                fs.accessSync(file, fs.constants.X_OK);
+                return fs.statSync(file).isFile();
+            } catch (e) { return false; }
+        });
+        if (there) { found = bin; break; }
     }
     aiProviderCache = { at: Date.now(), id: found };
     return found;
@@ -19053,6 +19064,8 @@ happens until someone clicks it.
             const viewsBySession = viewSummaryBySession();
             const answersUnreadBy = answers.unreadBySession(loadAnswers());
             const phaseBySession = await agentPhaseFieldsForAll(visibleEntries);
+            const openCheckbacks = openCheckbacksBySession();
+            const checkbacksOf = (name) => openCheckbacks.get(name) || [];
             const sessions = visibleEntries.map(s => ({
                 views: viewsBySession[s.internalName] || undefined,
                 // Answers to its person's questions not yet read (Answers).
@@ -19080,10 +19093,10 @@ happens until someone clicks it.
                 // Lines other programs put on it (hop badge): a job monitor's count, CI.
                 badges: badgesFor(s.internalName),
                 // Scheduled check-backs waiting on this session (hop checkback).
-                checkbacks: pendingCheckbacksFor(s.internalName) || undefined,
+                checkbacks: pendingCheckbacksFor(s.internalName, checkbacksOf(s.internalName)) || undefined,
                 // Messages waiting for its turn to end (the strip above the terminal).
-                queued: (() => { const q = queuedMessagesFor(s.internalName); return q.length ? q : undefined; })(),
-                checkbackNext: nextCheckbackAt(s.internalName) || undefined,
+                ...queuedForList(s.internalName, checkbacksOf(s.internalName)),
+                checkbackNext: nextCheckbackAt(s.internalName, checkbacksOf(s.internalName)) || undefined,
                 codexAutomations: codexAutomationsForSession(s.internalName).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
                 // How much the human uses it (decayed; the "Most used" layout).
                 interactionScore: (ingestAgentInteractions(s.internalName), interactionScore(s.internalName)),
@@ -19148,9 +19161,7 @@ happens until someone clicks it.
             const folders = sessionStore.order.folders
                 .map((id) => sessionStore.folders[id])
                 .filter(Boolean);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                sessions,
+            const rest = JSON.stringify({
                 active: activeSessionNames,
                 starting: startingSessionNames,
                 folders,
@@ -19161,7 +19172,12 @@ happens until someone clicks it.
                 messagesAt: (() => { const m = loadMessageLog().messages; return m.length ? Math.max(m[m.length - 1].at, m[m.length - 1].replyAt || 0) : 0; })(),
                 // Servers shown with hop port that have a place in the sidebar (hop pin).
                 apps: pinnedAppsLib.pinnedApps(sessionStore.sessions)
-            }));
+            });
+            // `?have=<rev>`: what changed since (lib/list-delta.js).
+            const asksChanges = typeof parsedUrl.query.have === 'string' && !req.headers['x-hop-machine-link'];
+            const d = asksChanges ? sessionListDelta(sessions, parsedUrl.query.have) : null;
+            const own = d ? `"rev":${JSON.stringify(d.rev)},${d.since ? `"since":${JSON.stringify(d.since)},` : ''}${d.keys ? `"keys":${d.keys},` : ''}` : '';
+            sendBody(req, res, 200, { 'Content-Type': 'application/json' }, `{${own}"sessions":${d ? d.items : JSON.stringify(sessions)},${rest.slice(1)}`);
             return;
         }
 
@@ -20931,13 +20947,19 @@ happens until someone clicks it.
         // API: check-backs — list / schedule / cancel (lib/checkbacks.js)
         if (parsedUrl.pathname === '/api/checkbacks' && req.method === 'GET') {
             const now = Date.now();
-            const items = loadCheckbacks().items.map((c) => ({ ...c, sessionName: getSessionDisplayName(c.session) || c.session, line: checkbacks.describe(c, now) }));
-            // ?session=: also the Codex automations aimed at that session's thread.
-            const forSession = typeof parsedUrl.query.session === 'string' && parsedUrl.query.session
-                ? resolveSessionInternalName(parsedUrl.query.session, parsedUrl.query.session) : null;
+            // ?session=: only that session's, and the Codex automations aimed
+            // at its thread. ?id=, ?status=, ?queued=0 narrow it too: the
+            // whole of it is a day of every message sent (13 MB).
+            const q = parsedUrl.query;
+            const forSession = typeof q.session === 'string' && q.session
+                ? resolveSessionInternalName(q.session, q.session) : null;
+            const names = new Map();
+            const nameOf = (id) => { if (!names.has(id)) names.set(id, getSessionDisplayName(id) || id); return names.get(id); };
+            const items = loadCheckbacks().items
+                .filter((c) => (!forSession || c.session === forSession) && (!q.id || c.id === q.id) && (!q.status || c.status === q.status) && (q.queued !== '0' || !c.queued))
+                .map((c) => ({ ...c, sessionName: nameOf(c.session), line: checkbacks.describe(c, now) }));
             const automations = forSession ? codexAutomationsForSession(forSession) : undefined;
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ items, now, ...(automations ? { automations } : {}) }));
+            sendBody(req, res, 200, { 'Content-Type': 'application/json' }, JSON.stringify({ items, now, ...(automations ? { automations } : {}) }));
             return;
         }
         if (parsedUrl.pathname === '/api/checkbacks' && req.method === 'POST') {
@@ -22124,7 +22146,7 @@ happens until someone clicks it.
             // ('private' keeps every shared cache out); html and Views files
             // stay on the no-store default.
             if (hubExt !== '.html' && !parsedUrl.pathname.startsWith('/assets/view/')) {
-                res.hopCacheControl = 'private, max-age=3600';
+                res.hopCacheControl = assetCacheControl(resolvedHub);
             }
             let hubContent = fs.readFileSync(resolvedHub);
             if (hubExt === '.html') {
@@ -22147,8 +22169,9 @@ happens until someone clicks it.
                 );
                 setNoCache(res);
             }
-            res.writeHead(200, { 'Content-Type': hubTypes[hubExt] || 'application/octet-stream' });
-            res.end(hubContent);
+            const hubType = hubTypes[hubExt] || 'application/octet-stream';
+            if (!TEXT_TYPE.test(hubType)) { res.writeHead(200, { 'Content-Type': hubType }); res.end(hubContent); return; }
+            sendBody(req, res, 200, { 'Content-Type': hubType }, hubContent, hubExt === '.html' ? null : `${resolvedHub}@${fs.statSync(resolvedHub).mtimeMs}`);
             return;
         }
         // --- CHECK FOR iOS - Intercept and inject virtual keyboard ---
@@ -22288,7 +22311,7 @@ happens until someone clicks it.
         // Same split as hub scope: hashed bundles browser-cache privately,
         // html and Views files keep the no-store default.
         if (ext !== '.html' && !reqPath.startsWith('/assets/view/')) {
-            res.hopCacheControl = 'private, max-age=3600';
+            res.hopCacheControl = assetCacheControl(filePath);
         }
         const contentTypes = STATIC_CONTENT_TYPES;
         const contentType = contentTypes[ext] || 'application/octet-stream';
@@ -22336,6 +22359,7 @@ happens until someone clicks it.
             headers['Pragma'] = 'no-cache';
             headers['Expires'] = '0';
         }
+        if (TEXT_TYPE.test(contentType)) { sendBody(req, res, 200, headers, content, ext === '.html' ? null : `${filePath}@${fs.statSync(filePath).mtimeMs}`); return; }
         res.writeHead(200, headers);
         res.end(content);
     });
@@ -22497,11 +22521,15 @@ happens until someone clicks it.
                     disconnected = true;
                     noteClientDisconnected(sessionName, source, viewing);
                 };
-                socket.once('close', handleDisconnect);
-                socket.once('error', handleDisconnect);
-
                 try {
                     const targetPort = getExternalHayHostPortForSession(sessionName);
+                    if (terminalRelay && !socket.destroyed && terminalRelay.hand({
+                        socket, head, port: targetPort, path: buildExternalHayWsPath(parsedUrl, sessionName),
+                        rawHeaders: req.rawHeaders, extra: hostAuthHeaders(),
+                        watch: isUserViewingSource(source), tag: sessionName, closed: handleDisconnect
+                    })) return;
+                    socket.once('close', handleDisconnect);
+                    socket.once('error', handleDisconnect);
                     const proxy = httpProxy.createProxyServer({ target: `ws://127.0.0.1:${targetPort}`, ws: true, headers: hostAuthHeaders() });
                     proxy.once('error', () => {
                         handleDisconnect();
@@ -22509,7 +22537,7 @@ happens until someone clicks it.
                     });
                     const originalUrl = req.url;
                     req.url = buildExternalHayWsPath(parsedUrl, sessionName);
-                    if (isUserViewingSource(source)) watchClientTyping(socket, sessionName);
+                    if (isUserViewingSource(source)) watchTyping(socket, () => recordInteraction(sessionName));
                     proxy.ws(req, socket, head);
                     req.url = originalUrl;
                 } catch (e) {
@@ -26430,7 +26458,7 @@ async function main() {
         const state = isServerRunning();
         if (!state) { log('Hop is not running.', YELLOW); process.exit(1); }
         if (has('--list')) {
-            const r = await callLocalApi(state, '/api/checkbacks', 'GET');
+            const r = await callLocalApi(state, `/api/checkbacks${has('--all') ? '' : '?status=pending'}`, 'GET');
             const items = (r?.data?.items || []).filter((c) => has('--all') || c.status === 'pending');
             if (!items.length) { log(has('--all') ? 'No check-backs.' : 'No pending check-backs.', DIM); process.exit(0); }
             for (const c of items) console.log(c.line.replace(c.session, c.sessionName || c.session));
@@ -29136,6 +29164,18 @@ async function main() {
     }
 
     if (DAEMON_FLAG) {
+        // How long this process was held up, on record: anything that waits on
+        // the disk or another program here delays every page and list.
+        let beat = Date.now(), worst = 0, stalls = 0;
+        setInterval(() => {
+            const late = Date.now() - beat - 50;
+            beat = Date.now();
+            if (late > 200) { stalls++; worst = Math.max(worst, late); }
+        }, 50).unref?.();
+        setInterval(() => {
+            if (stalls) log(`[loop] held up ${stalls} times for over 200 ms in the last 10 minutes, ${worst} ms at the longest`, DIM);
+            stalls = 0; worst = 0;
+        }, 10 * 60_000).unref?.();
         const cleanup = () => {
             if (shuttingDown) return;
             shuttingDown = true;

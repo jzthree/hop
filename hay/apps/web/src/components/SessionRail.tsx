@@ -36,6 +36,7 @@ export type RailSession = {
   checkbacks?: number;
   /** Messages hop holds until the agent's turn ends. */
   queued?: Array<{ id: string }>;
+  queuedCount?: number;
   cwd?: string;
   agent?: "claude" | "codex" | "antigravity" | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
@@ -402,8 +403,8 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
           </span>
         )}
         {!!s.queued?.length && (
-          <span className="rail-mark rail-queued" title={`${s.queued.length} message${s.queued.length === 1 ? "" : "s"} queued for when the turn ends`}>
-            ⧗{s.queued.length}
+          <span className="rail-mark rail-queued" title={`${s.queuedCount ?? s.queued.length} message${s.queued.length === 1 ? "" : "s"} queued for when the turn ends`}>
+            ⧗{s.queuedCount ?? s.queued.length}
           </span>
         )}
         {/* News, not an error: a spark, never a warning sign. */}

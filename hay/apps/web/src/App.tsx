@@ -75,6 +75,7 @@ import type { AgentHomes } from "./utils/switcherModel";
 import { currentNames, renamer, threadFor, useBriefing } from "./utils/briefingFeed";
 import { pulseItemsFor, usePulse, type PulseAction } from "./utils/pulseFeed";
 import { QueueCard, normalizeQueued, type QueuedMessage } from "./components/QueueCard";
+import { createSessionFeed, sameItems } from "./utils/sessionFeed";
 import { sendToSession } from "./utils/quickReply";
 import { agyCursorAt, agyWalkTo, boxIndexAt, clickTargetAfter, hasWideChars, inputBoxRows, mouseClick, selectedCharCount, selectionInBox, type Selection } from "./utils/inputBox";
 import type { ViewsSummary, SessionBadge } from "./utils/switcherModel";
@@ -421,6 +422,8 @@ type SessionInfo = {
   checkbackNext?: number;
   // Messages hop holds until the agent's turn ends (components/QueueCard).
   queued?: QueuedMessage[];
+  /** How many wait, when the list carries only the first of them. */
+  queuedCount?: number;
   codexAutomations?: number;
   attentionReason?: string;
   attentionNote?: string;
@@ -3981,6 +3984,10 @@ const App = () => {
     };
   }, []);
 
+  // Sessions as last built, by name: one nothing has changed about stays the
+  // same object, and a poll that changed nothing redraws nothing.
+  const sessionFeedRef = useRef<ReturnType<typeof createSessionFeed> | null>(null);
+  const builtSessionsRef = useRef(new Map<string, { raw: unknown; info: SessionInfo; shown: SessionInfo }>());
   const fetchSessions = useCallback(async (options: { showLoading?: boolean } = {}) => {
     const { showLoading = true } = options;
     if (showLoading) {
@@ -3992,8 +3999,11 @@ const App = () => {
     // the old one — the rename "didn't display" until the next poll ~5s later.
     const seq = ++fetchSeqRef.current;
     try {
-      const res = await fetch("/api/sessions");
-      const data = await res.json();
+      sessionFeedRef.current ??= createSessionFeed(async (url) => (await fetch(url)).json());
+      const data = await sessionFeedRef.current.load();
+      const activeNames = new Set<string>(data.active || []);
+      const startingNames = new Set<string>(data.starting || []);
+      const built = builtSessionsRef.current;
       if (Number.isFinite(data.messagesAt)) setMessagesAt(data.messagesAt);
       if (Array.isArray(data.apps)) {
         const next = data.apps as PinnedApp[];
@@ -4003,11 +4013,17 @@ const App = () => {
 
       // Process sessions from the API
       for (const s of data.sessions || []) {
+        const active = activeNames.has(s.name), starting = startingNames.has(s.name);
+        const was = built.get(s.name);
+        if (was && was.raw === s && was.info.active === active && was.info.starting === starting) {
+          sessionMap.set(s.name, was.info);
+          continue;
+        }
         sessionMap.set(s.name, {
           name: s.name,
           displayName: s.displayName || s.name,
-          active: (data.active || []).includes(s.name),
-          starting: (data.starting || []).includes(s.name),
+          active,
+          starting,
           type: s.type,
           port: s.port,
           cwd: s.cwd,
@@ -4031,6 +4047,7 @@ const App = () => {
           codexAutomations: Number(s.codexAutomations) > 0 ? Number(s.codexAutomations) : undefined,
           // Messages waiting for the turn to end: the card above the terminal.
           queued: normalizeQueued(s.queued),
+          queuedCount: Number(s.queuedCount) > 0 ? Number(s.queuedCount) : undefined,
           interactionScore: Number(s.interactionScore) > 0 ? Number(s.interactionScore) : 0,
           cols: Number.isInteger(s.cols) ? s.cols : undefined,
           rows: Number.isInteger(s.rows) ? s.rows : undefined,
@@ -4104,11 +4121,11 @@ const App = () => {
           markers[key] = marker;
           markersDirty = true;
         }
-        return {
-          ...info,
-          unread: !isCurrent && out > marker.out,
-          bellUnseen: !isCurrent && bell > marker.bell
-        };
+        const unread = !isCurrent && out > marker.out;
+        const bellUnseen = !isCurrent && bell > marker.bell;
+        const was = built.get(info.name)?.shown;
+        return was && built.get(info.name)!.info === info && was.unread === unread && was.bellUnseen === bellUnseen
+          ? was : { ...info, unread, bellUnseen };
       });
       if (list.length > 0) {
         const liveKeys = new Set(list.map((info) => info.internalName || info.name));
@@ -4126,12 +4143,15 @@ const App = () => {
       // Drop a response superseded by a newer fetch started while this was
       // in flight (see the sequence-guard note above).
       if (seq !== fetchSeqRef.current) return;
-      setFolders(Array.isArray(data.folders)
+      const rawByName = new Map((data.sessions || []).map((s) => [s.name, s]));
+      builtSessionsRef.current = new Map(list.map((shown) => [shown.name, { raw: rawByName.get(shown.name), info: sessionMap.get(shown.name)!, shown }]));
+      const nextFolders: { id: string; name: string }[] = Array.isArray(data.folders)
         ? data.folders
             .filter((f: { id?: string; name?: string }) => f && f.id && f.name)
             .map((f: { id: string; name: string }) => ({ id: String(f.id), name: String(f.name) }))
-        : []);
-      setSessions(list);
+        : [];
+      setFolders((cur) => (JSON.stringify(cur) === JSON.stringify(nextFolders) ? cur : nextFolders));
+      setSessions((cur) => sameItems(cur, list));
       setSessionsError(false);
       sessionListLoadedRef.current = true;
       sessionListFetchedAtRef.current = Date.now();
@@ -6359,7 +6379,7 @@ const App = () => {
                     </div>
                   )}
                   {!!currentInfo?.queued?.length && !queueHidden && (
-                    <QueueCard items={currentInfo.queued}
+                    <QueueCard items={currentInfo.queued} total={currentInfo.queuedCount}
                                agentLabel={currentInfo.agent === "codex" ? "Codex" : currentInfo.agent === "claude" ? "Claude" : currentInfo.agent === "antigravity" ? "Antigravity" : "the agent"}
                                onSendNow={(id) => queueOp("now", id)}
                                onEdit={(id, text) => queueOp("edit", id, text)}
@@ -6377,7 +6397,7 @@ const App = () => {
                             aria-pressed={!queueHidden}
                             title={queueHidden ? "Show the queued messages" : "Hide the queued messages"}
                             onClick={() => setQueueHidden((v) => !v)}>
-                      ⧗ {currentInfo.queued.length} queued
+                      ⧗ {currentInfo.queuedCount ?? currentInfo.queued.length} queued
                     </button>
                   )}
                   {visibleStatus === "connected" ? (

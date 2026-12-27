@@ -2274,8 +2274,9 @@ button.primary {
   animation: fresh-pulse 1.8s ease-in-out infinite;
 }
 @keyframes fresh-pulse {
-  0%, 100% { filter: brightness(1); box-shadow: 0 0 4px 0 color-mix(in srgb, #22a06b 60%, transparent); }
-  50% { filter: brightness(1.35); box-shadow: 0 0 7px 1px color-mix(in srgb, #22a06b 75%, transparent); }
+  /* Opacity alone: an animated shadow or filter repaints the page every frame. */
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
 }
 @media (prefers-reduced-motion: reduce) {
   .switcher-card.active-now .switcher-card-fresh { animation: none; }
@@ -5807,10 +5808,17 @@ body.pane-dragging { user-select: none; }
 .rail-dot.wants {
   background: linear-gradient(135deg, #8b5cf6, #06b6d4);
   box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.18), 0 0 8px rgba(99, 102, 241, 0.55);
+  position: relative;
+}
+/* The second glow fades in over the first. Only opacity moves: an animated
+   shadow made the browser paint the page again on every frame, all day. */
+.rail-dot.wants::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; opacity: 0; pointer-events: none;
+  box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.16), 0 0 12px rgba(6, 182, 212, 0.5);
   animation: rail-news 2.4s ease-in-out infinite;
 }
-@keyframes rail-news { 50% { box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.16), 0 0 12px rgba(6, 182, 212, 0.5); } }
-@media (prefers-reduced-motion: reduce) { .rail-dot.wants, .rail-title-cursor { animation: none; } }
+@keyframes rail-news { 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .rail-dot.wants::after, .rail-title-cursor { animation: none; } }
 .rail-dot.off { background: transparent; border: 1.5px solid #93a0b4; }
 /* News, not an error: a spark in hop's spectral gradient. */
 .rail-spark {

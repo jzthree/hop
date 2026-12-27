@@ -3797,7 +3797,7 @@ class HopMCPServer {
       }
       case 'hop_list_checkbacks': {
         const a = args || {};
-        const r = await this.callApi('GET', '/api/checkbacks');
+        const r = await this.callApi('GET', `/api/checkbacks${a.all ? '' : '?status=pending'}`);
         if (this.isApiFailurePayload(r)) return this.wrapApiResult(r, { endpoint: '/api/checkbacks' });
         const items = (r.items || []).filter((c) => (a.all || c.status === 'pending') && (!a.session || c.session === a.session || c.sessionName === a.session));
         return this.wrapApiResult({ items }, { endpoint: '/api/checkbacks' });
@@ -7095,7 +7095,7 @@ class HopMCPServer {
     let cursor = this.streamManager.getLatestCursor(terminalId);
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2000));
-      const all = await this.callApi('GET', '/api/checkbacks');
+      const all = await this.callApi('GET', `/api/checkbacks?id=${encodeURIComponent(res.id)}`);
       const cb = Array.isArray(all?.items) ? all.items.find((c) => c.id === res.id) : null;
       if (cb && cb.status === 'delivered') return { handled: true, status: 'sent', id: res.id, cursor };
       if (!cb || cb.status === 'cancelled' || cb.status === 'failed') {

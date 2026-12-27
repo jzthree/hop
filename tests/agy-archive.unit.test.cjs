@@ -66,3 +66,39 @@ test('nothing to put back, odd ids, and copies nobody names any more', () => {
   assert.deepEqual(arch.staleCopies(archive, new Set([ID, old])), []);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('a second copy brings only what changed, and catches a database mid-write whole', { skip: !haveSqlite && 'needs sqlite3' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-arch3-'));
+  const data = path.join(root, "it's agy");
+  const archive = path.join(root, 'archive');
+  makeConversation(data, ID, 'one');
+  const brain = path.join(data, 'brain', ID);
+  fs.writeFileSync(path.join(brain, 'old.txt'), 'old');
+  const go = (now) => arch.archiveConversation({ dataDir: data, archiveRoot: archive, id: ID, now });
+  assert.equal(await go(Date.now()), 'copied');
+  const copy = path.join(archive, ID, 'brain');
+  // Marked in the copy: a whole copy would put the original back.
+  fs.writeFileSync(path.join(copy, 'old.txt'), 'untouched');
+  await new Promise((r) => setTimeout(r, 1100));
+  const stampFile = path.join(archive, ID, 'archived.json');
+  fs.writeFileSync(stampFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stampFile, 'utf8')), at: Date.now() + 1500 }));
+  fs.mkdirSync(path.join(brain, 'new dir'));
+  fs.writeFileSync(path.join(brain, 'new dir', 'n.txt'), 'new');
+  fs.symlinkSync('old.txt', path.join(brain, 'link'));
+  // A writer with its log still open (WAL), as agy leaves it.
+  const db = path.join(data, 'conversations', `${ID}.db`);
+  const { spawn } = require('node:child_process');
+  const agy = spawn('/usr/bin/sqlite3', [db]);
+  agy.stdin.write("PRAGMA journal_mode=WAL;\nPRAGMA wal_autocheckpoint=0;\nINSERT INTO steps VALUES('two');\nSELECT 'written';\n");
+  await new Promise((r) => { let o = ''; agy.stdout.on('data', (d) => { o += d; if (o.includes('written')) r(); }); });
+  assert.ok(fs.statSync(`${db}-wal`).size > 0);
+  assert.equal(await go(Date.now()), 'copied');
+  agy.stdin.end();
+  assert.equal(fs.readFileSync(path.join(copy, 'old.txt'), 'utf8'), 'untouched');
+  assert.equal(fs.readFileSync(path.join(copy, 'new dir', 'n.txt'), 'utf8'), 'new');
+  assert.equal(fs.readlinkSync(path.join(copy, 'link')), 'old.txt');
+  assert.deepEqual(fs.readdirSync(archive), [ID], 'nothing left aside');
+  assert.deepEqual(fs.readdirSync(path.join(archive, ID)).sort(), [`${ID}.db`, 'archived.json', 'brain'].sort());
+  assert.deepEqual(steps(path.join(archive, ID, `${ID}.db`)), ['one', 'two']);
+  fs.rmSync(root, { recursive: true, force: true });
+});

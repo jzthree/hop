@@ -40,6 +40,8 @@ export const normalizeQueued = (raw: unknown): QueuedMessage[] | undefined => {
 
 type Props = {
   items: QueuedMessage[];
+  /** How many wait in all, when `items` is only the first of them. */
+  total?: number;
   agentLabel: string;
   onSendNow: (id: string) => Promise<void> | void;
   onEdit: (id: string, text: string) => Promise<void> | void;
@@ -57,7 +59,7 @@ const stateLine = (q: QueuedMessage, agentLabel: string): string => {
   return q.note || `sends when ${agentLabel}'s turn ends`;
 };
 
-export const QueueCard = ({ items, agentLabel, onSendNow, onEdit, onCancel, onRetry, onCollapse }: Props) => {
+export const QueueCard = ({ items, total, agentLabel, onSendNow, onEdit, onCancel, onRetry, onCollapse }: Props) => {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -73,7 +75,7 @@ export const QueueCard = ({ items, agentLabel, onSendNow, onEdit, onCancel, onRe
     <div className="queue-card" role="region" aria-label="Queued messages" onClick={(e) => e.stopPropagation()}>
       <div className="queue-head">
         <span className="queue-glyph" aria-hidden="true">⧗</span>
-        <span className="queue-title">{items.length === 1 ? "1 message queued" : `${items.length} messages queued`}</span>
+        <span className="queue-title">{(total ?? items.length) === 1 ? "1 message queued" : `${total ?? items.length} messages queued`}</span>
         <span className="queue-spacer" />
         <button type="button" className="queue-collapse" aria-label="Hide queued messages" title="Hide (the ⧗ in the bar below shows it again)" onClick={onCollapse}>–</button>
       </div>
@@ -122,6 +124,7 @@ export const QueueCard = ({ items, agentLabel, onSendNow, onEdit, onCancel, onRe
           )}
         </div>
       ))}
+      {!!total && total > items.length && <div className="queue-more">and {total - items.length} more, shown as these go</div>}
     </div>
   );
 };

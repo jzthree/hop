@@ -102,3 +102,25 @@ test('a second copy brings only what changed, and catches a database mid-write w
   assert.deepEqual(steps(path.join(archive, ID, `${ID}.db`)), ['one', 'two']);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('folders an agent made read-only are brought up to date, and removed', { skip: !haveSqlite && 'needs sqlite3' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-arch4-'));
+  const data = path.join(root, 'd'), archive = path.join(root, 'a');
+  makeConversation(data, ID, 'one');
+  const dir = path.join(data, 'brain', ID, 'locked');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'f.txt'), '1');
+  fs.chmodSync(dir, 0o555);
+  const go = () => arch.archiveConversation({ dataDir: data, archiveRoot: archive, id: ID });
+  assert.equal(await go(), 'copied');
+  await new Promise((r) => setTimeout(r, 20));
+  fs.writeFileSync(path.join(dir, 'f.txt'), '2');
+  makeConversation(data, ID, 'two');
+  assert.equal(await go(), 'copied');
+  assert.equal(fs.readFileSync(path.join(archive, ID, 'brain', 'locked', 'f.txt'), 'utf8'), '2');
+  fs.chmodSync(path.join(archive, ID, 'brain', 'locked'), 0o555);
+  await arch.removeTree(path.join(archive, ID));
+  assert.deepEqual(fs.readdirSync(archive), []);
+  await arch.removeTree(root);
+  assert.equal(fs.existsSync(root), false);
+});

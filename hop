@@ -6684,7 +6684,7 @@ async function runAgyArchiveSweep() {
                 log(`[agy] put conversation ${rec.sessionId.slice(0, 8)}… of ${e.displayName || e.internalName} back from hop's copy (agy had deleted it while the session was open)`, CYAN);
             }
         }
-        for (const id of agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) await fs.promises.rm(path.join(AGY_ARCHIVE_DIR, id), { recursive: true, force: true });
+        for (const id of agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) await agyArchive.removeTree(path.join(AGY_ARCHIVE_DIR, id));
     } catch (e) {
         log(`[agy] conversation copy sweep failed: ${e?.message || e}`, YELLOW);
     } finally {

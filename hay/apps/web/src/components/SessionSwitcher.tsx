@@ -2132,9 +2132,12 @@ export const SessionSwitcher = ({
   // A non-empty query, whichever render branch the model picks for it.
   const searching = filter.trim().length > 0;
   const model = useMemo(() => {
-    // A filter query searches EVERYTHING (parked included); the browsing
-    // wall shows only unparked sessions.
-    const pool = filter.trim() ? visibleSessions : wallSessions;
+    // A filter query searches EVERYTHING — parked sessions, and every
+    // origin whatever the You / Agents tab says (an agent's session was not
+    // found from the user tab: Jian, 2026-12-26, "often a empty result while
+    // it should return something"). The browsing wall shows only unparked
+    // sessions of the chosen origin.
+    const pool = filter.trim() ? sessions : wallSessions;
     const live = buildSwitcherModel(pool, currentRoom, filter, sortMode, manualOrder, folders);
     if (!open) return live;
     const query = filter.trim();
@@ -2227,7 +2230,7 @@ export const SessionSwitcher = ({
       else groups.push({ label, rows: [s] });
     }
     return { mode: "project" as const, groups: groups.filter((g) => g.rows.length > 0) };
-  }, [open, visibleSessions, wallSessions, currentRoom, filter, sortMode, manualOrder, originScope]);
+  }, [open, sessions, wallSessions, currentRoom, filter, sortMode, manualOrder, originScope]);
 
   // ── Keyboard-first palette: ⌘K → type to filter → ↑↓ → Enter, no mouse. ──
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -2260,14 +2263,15 @@ export const SessionSwitcher = ({
   const [contentHits, setContentHits] = useState<Array<{ key: string; snippet: string }>>([]);
   const contentOrderRef = useRef<{ q: string; keys: string[] }>({ q: "", keys: [] });
   const [contentRefreshTick, setContentRefreshTick] = useState(0);
-  const visibleSessionsRef = useRef(visibleSessions);
-  visibleSessionsRef.current = visibleSessions;
+  // Output matches come from every session too, as name matches do.
+  const allSessionsRef = useRef(sessions);
+  allSessionsRef.current = sessions;
   const contentMatches = useMemo(() => {
-    const byKey = new Map(visibleSessions.map((s) => [sessionKey(s), s]));
+    const byKey = new Map(sessions.map((s) => [sessionKey(s), s]));
     return contentHits
       .map((h) => { const session = byKey.get(h.key); return session ? { session, snippet: h.snippet } : null; })
       .filter((m): m is { session: SwitcherSession; snippet: string } => !!m);
-  }, [contentHits, visibleSessions]);
+  }, [contentHits, sessions]);
   // The server caps how many sessions it greps per keystroke; when the fleet
   // exceeds the cap, say so — silence would read as "searched everything".
   const [contentTruncated, setContentTruncated] = useState(false);
@@ -2291,7 +2295,7 @@ export const SessionSwitcher = ({
         const res = await fetch(`/api/sessions/search?q=${encodeURIComponent(q)}`);
         const data = await res.json();
         if (cancelled) return;
-        const byKey = new Map(visibleSessionsRef.current.map((s) => [sessionKey(s), s]));
+        const byKey = new Map(allSessionsRef.current.map((s) => [sessionKey(s), s]));
         const hits = new Map<string, string>();
         for (const m of (Array.isArray(data?.matches) ? data.matches : []) as Array<{ internalName?: string; name?: string; snippet?: string }>) {
           const session = byKey.get(m.internalName || "") || byKey.get(m.name || "");
@@ -2333,7 +2337,7 @@ export const SessionSwitcher = ({
     try {
       const res = await fetch(`/api/sessions/search?q=${encodeURIComponent(q)}&deep=1`);
       const data = await res.json();
-      const byKey = new Map(visibleSessions.map((s) => [s.internalName || s.name, s]));
+      const byKey = new Map(sessions.map((s) => [s.internalName || s.name, s]));
       const rows = (Array.isArray(data?.matches) ? data.matches : [])
         .map((m: { internalName?: string; name?: string; snippet?: string }) => {
           const session = byKey.get(m.internalName || "") || byKey.get(m.name || "");

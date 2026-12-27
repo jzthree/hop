@@ -105,6 +105,49 @@ describe("ViewsPanel", () => {
     expect(screen.getByLabelText("Sent by").textContent).toBe("From orion-worker · Antigravity");
   });
 
+  it("replies from the reader: sent to the session, answered under the view, keys kept to the box, the draft kept", async () => {
+    const thread: Array<Record<string, unknown>> = [];
+    const posts: Array<[string, unknown]> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push([url, JSON.parse(String(init.body))]);
+      if (url === "/api/views/reply") {
+        if (posts.filter(([u]) => u === url).length === 1) return { ok: false, json: async () => ({ error: "The session that made this view is closed. Open it to reply." }) };
+        thread.push({ id: "v1", role: "user", text: "why the dip?", at: Date.now(), status: "queued" });
+        return { ok: true, json: async () => ({ ok: true, item: thread[0] }) };
+      }
+      if (url.startsWith("/api/views/threads?")) return { ok: true, json: async () => ({ items: url.includes("agent-result.md") ? [...thread] : [] }) };
+      return { ok: true, json: async () => ({ items, threads: { "Orion/views-test.html": { n: 2, unread: 1, waiting: 0 } } }) };
+    }));
+    const onClose = vi.fn();
+    render(<ViewsPanel onClose={onClose} />);
+    await waitFor(() => expect(title("views-test.html").closest("a")!.querySelector(".vg-thread.new")?.textContent).toBe("New answer"));
+    await openCard("Views end-to-end");
+    const box = () => screen.getByRole("textbox", { name: "Reply to Orion" }) as HTMLTextAreaElement;
+    box().focus();
+    fireEvent.change(box(), { target: { value: "why the dip?" } });
+    // The arrows and Esc are the box's while it is written in.
+    fireEvent.keyDown(box(), { key: "ArrowRight" });
+    expect(screen.getByText("1 / 3")).toBeTruthy();
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(document.activeElement).not.toBe(box());
+    fireEvent.click(screen.getByRole("button", { name: "Next view" }));
+    expect(box().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Previous view" }));
+    expect(box().value).toBe("why the dip?");
+    // Refused: said why, and nothing lost.
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/closed/));
+    expect(box().value).toBe("why the dip?");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(document.querySelector(".views-reply-msg.user")?.textContent).toMatch(/why the dip\?/));
+    expect(posts.filter(([u]) => u === "/api/views/reply")[1]).toEqual(["/api/views/reply", { session: "Orion", name: "agent-result.md", text: "why the dip?" }]);
+    expect(box().value).toBe("");
+    thread[0].status = "answered";
+    thread.push({ id: "v2", role: "agent", text: "Batch 3 was small.", at: Date.now(), agent: "claude", unread: true });
+    await waitFor(() => expect(document.querySelector(".views-reply-msg.agent")?.textContent).toMatch(/Batch 3 was small/), { timeout: 5000 });
+    await waitFor(() => expect(posts.some(([u]) => u === "/api/views/threads/seen")).toBe(true));
+  });
+
   it("filters by kind and searches by title, file or session", async () => {
     render(<ViewsPanel onClose={() => {}} />);
     await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));

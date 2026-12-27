@@ -5,6 +5,7 @@ import { SideHandle, SideToggle, keyStartsInside } from "./SideColumn";
 import { PdfReader } from "./PdfReader";
 import { ZoomFrame } from "./ZoomFrame";
 import { ZoomImage } from "./ZoomImage";
+import { ViewReply, type ThreadCount } from "./ViewReply";
 import { typingIn, zoomKey, type ZoomCommand } from "../utils/zoom";
 import { inMacApp, newPlace } from "../utils/nativeApp";
 
@@ -364,6 +365,9 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       || sessions.find((s) => (s.internalName || s.name).toLowerCase() === internalName.toLowerCase());
     return hit ? (hit.displayName || hit.name) : senders[internalName]?.name || internalName;
   };
+  // The conversations on views (see ViewReply), for their cards.
+  const [threads, setThreads] = useState<Record<string, ThreadCount>>({});
+  const threadOf = (i: ViewItem) => (i.kind === "found" ? undefined : threads[`${i.session}/${i.name}`]);
   const agentOf = (i: ViewItem): string | null => {
     const a = senders[i.session]?.agent;
     return a ? AGENT_NAME[a] || a : null;
@@ -371,7 +375,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
 
   const loadViews = () => fetch("/api/views", { cache: "no-store", credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }> }) => {
+    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }>; threads?: Record<string, ThreadCount> }) => {
+      if (d?.threads && typeof d.threads === "object") setThreads(d.threads);
       if (d?.senders && typeof d.senders === "object") setSenders(d.senders);
       if (typeof d?.shareBase === "string") setShareBase(d.shareBase);
       return Array.isArray(d?.items) ? d.items : [];
@@ -384,6 +389,15 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A reply out there: its card says so when the answer lands.
+  const awaiting = !open && Object.values(threads).some((t) => t.waiting > 0);
+  useEffect(() => {
+    if (!awaiting) return;
+    const t = window.setInterval(() => { if (document.visibilityState !== "hidden") void loadViews().then(setItems).catch(() => { /* next time */ }); }, 15000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [awaiting]);
 
   // One session's Views also shelve the files its agent wrote or named but
   // never published — read in place, no badge, one click to pin.
@@ -522,6 +536,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       const typing = document.activeElement as HTMLElement | null;
       if (typing && !panelRef.current?.contains(typing)
           && (typing.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(typing.tagName))) return;
+      // The reply box keeps its keys (its Esc leaves the box, not the reader).
+      if (typing?.closest(".views-reply-row")) return;
       const inSearch = document.activeElement === searchRef.current;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -771,6 +787,11 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             </>)}
         {i.kind !== "found" && isFresh(i) && <span className="views-dot" aria-label="New" />}
         {i.share && <span className="vg-shared" title="Shared with a public link">Shared</span>}
+        {threadOf(i) && (
+          <span className={"vg-thread" + (threadOf(i)!.unread ? " new" : "")}>
+            {threadOf(i)!.unread ? "New answer" : threadOf(i)!.waiting ? "Replied" : `${threadOf(i)!.n} messages`}
+          </span>
+        )}
       </span>
       <span className="vg-caption">
         <span className="views-title">{i.title || i.name}</span>
@@ -1008,6 +1029,10 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             </button>
           ))}
         </div>
+      )}
+      {open.kind !== "found" && (
+        <ViewReply key={open.path} session={open.session} name={open.name} to={label(open.session)}
+                   onCount={(c) => setThreads((cur) => ({ ...cur, [`${open.session}/${open.name}`]: c }))} />
       )}
     </div>
   );

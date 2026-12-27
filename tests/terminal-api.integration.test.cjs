@@ -2942,6 +2942,67 @@ test('a view naming hop by another address stays signed in; a framed sign-in pag
 // A shared view: a public link the person makes, opened with no sign-in,
 // sandboxed, following the view's newest copy, and gone when they stop or
 // the view is deleted. An agent publishes; it cannot make the link.
+test('a reply on a view reaches the session that made it, and the turn it starts answers under the view', async () => {
+  const S = (method, p, body, h = userHeaders) => requestJson(state.port, state.sessionSecret, method, p, body, h);
+  const until = async (fn, what, ms = 15000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { const v = await fn(); if (v) return v; await delay(250); }
+    throw new Error(`timed out: ${what}`);
+  };
+  const work = path.join(tempDir, 'viewreply');
+  await fs.mkdir(work, { recursive: true });
+  await fs.writeFile(path.join(work, 'fake.js'), FAKE_CLAUDE);
+  const term = await S('POST', '/api/terminals', { name: 'viewreply', cwd: work, startup: `node ${path.join(work, 'fake.js')} ${work}`, autoStart: true });
+  assert.equal(term.status, 200, JSON.stringify(term.data));
+  await S('POST', `/api/terminals/${term.data.id}/resize`, { cols: 400, rows: 30 });
+  await until(async () => { try { return (await fs.readFile(path.join(work, 'box.txt'), 'utf8')) === ''; } catch { return false; } }, 'the fake agent to draw');
+  const internal = (await S('GET', '/api/sessions')).data.sessions.find((s) => s.displayName === 'viewreply').internalName;
+  const turns = path.join(hopHome, 'claude-sessions');
+  await fs.mkdir(turns, { recursive: true });
+  await fs.writeFile(path.join(turns, `${internal}.turn`), JSON.stringify({ sessionId: 'conv-vr', agent: 'claude', at: new Date(Date.now() - 60_000).toISOString() }));
+  const dir = path.join(hopHome, 'views', internal);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'roc.html'), 'curve');
+  await fs.writeFile(path.join(dir, '.meta.json'), JSON.stringify({ 'roc.html': { title: 'ROC curve' } }));
+  await fs.rm(path.join(hopHome, 'views', 'manifest.json'), { force: true }); // filed by hand: indexed when next asked for
+  const view = { session: internal, name: 'roc.html' };
+  const thread = async () => (await S('GET', `/api/views/threads?session=${internal}&name=roc.html`)).data.items;
+  try {
+    // The person's alone, on a view that is there, with words in it.
+    assert.equal((await S('POST', '/api/views/reply', { ...view, text: 'x' }, agentHeaders)).status, 403);
+    assert.equal((await S('GET', `/api/views/threads?session=${internal}&name=roc.html`, null, agentHeaders)).status, 403);
+    assert.equal((await S('POST', '/api/views/reply', { ...view, name: 'no.html', text: 'x' })).status, 404);
+    assert.equal((await S('POST', '/api/views/reply', { ...view, text: '  ' })).status, 400);
+
+    const sent = await S('POST', '/api/views/reply', { ...view, text: 'why the dip at 3?' });
+    assert.equal(sent.status, 200, JSON.stringify(sent.data));
+    const typed = '[Reply on view "ROC curve" (roc.html)]: why the dip at 3?';
+    await until(async () => { try { return (await fs.readFile(path.join(work, 'got.log'), 'utf8')).split('\n').includes(typed); } catch { return false; } }, 'the reply to be typed');
+    await until(async () => (await thread())[0]?.status === 'sent', 'the reply to be marked sent');
+    const of = async (h) => (await S('GET', '/api/views', null, h)).data;
+    assert.deepEqual((await of()).threads[`${internal}/roc.html`], { n: 1, unread: 0, waiting: 1 });
+    assert.equal((await of(agentHeaders)).threads, undefined, 'not an agent\'s to see');
+    assert.deepEqual((await of()).senders[internal], { name: 'viewreply', agent: 'claude' });
+
+    // The turn it started ends: under the view, and among the person's Answers.
+    const at = Date.now();
+    await fs.writeFile(path.join(turns, `${internal}.prompt`), JSON.stringify({ sessionId: 'conv-vr', at: new Date(at).toISOString(), text: typed }));
+    await fs.writeFile(path.join(turns, `${internal}.answer`), JSON.stringify({ sessionId: 'conv-vr', count: 1, at: new Date(at + 1000).toISOString(), text: 'Batch 3 was small.' }));
+    const done = await until(async () => { const l = await thread(); return l.length === 2 ? l : null; }, 'the answer under the view');
+    assert.deepEqual(done.map((x) => [x.role, x.text, x.status]), [['user', 'why the dip at 3?', 'answered'], ['agent', 'Batch 3 was small.', undefined]]);
+    assert.equal((await of()).threads[`${internal}/roc.html`].unread, 1);
+    await S('POST', '/api/views/threads/seen', view);
+    assert.deepEqual((await of()).threads[`${internal}/roc.html`], { n: 2, unread: 0, waiting: 0 });
+    assert.equal((await S('GET', '/api/answers')).data.answers.find((a) => a.session === internal)?.from, 'you');
+  } finally {
+    await S('POST', '/api/sessions/delete', { name: internal, internalName: internal });
+    for (const ext of ['prompt', 'answer', 'turn']) await fs.rm(path.join(turns, `${internal}.${ext}`), { force: true });
+  }
+  // Its session closed: said plainly, nothing queued.
+  const late = await S('POST', '/api/views/reply', { ...view, text: 'still there?' });
+  assert.ok(late.status === 409 || late.status === 404, JSON.stringify(late));
+});
+
 test('a view shared by its person opens for anyone with the link, sandboxed, until they stop', async () => {
   const sess = 'shareprobe';
   const dir = path.join(hopHome, 'views', sess);

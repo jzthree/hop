@@ -66,6 +66,7 @@ const agyHook = require('./scripts/antigravity-hook.js');
 const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
 const viewShares = require('./lib/view-shares');
+const viewThreads = require('./lib/view-threads');
 const composerLib = require('./lib/composer');
 const fileLocate = require('./lib/file-locate');
 const digestReads = require('./lib/digest-reads');
@@ -10154,6 +10155,17 @@ function saveAnswers() {
     answersFile.save(loadAnswers());
 }
 const answerWatch = new Map();
+// Replies on a view, and what they were answered (lib/view-threads.js).
+const VIEW_THREADS_FILE = path.join(HOME_DIR, 'view-threads.json');
+const viewThreadsFile = storeFile(VIEW_THREADS_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
+let viewThreadsCache = null;
+function loadViewThreads() {
+    if (viewThreadsCache) return viewThreadsCache;
+    try { viewThreadsCache = viewThreads.normalizeStore(loadStoreFile(VIEW_THREADS_FILE, 'items')); }
+    catch (e) { viewThreadsCache = viewThreads.emptyStore(); }
+    return viewThreadsCache;
+}
+const syncViewThreads = () => { if (viewThreads.syncStatus(loadViewThreads(), loadCheckbacks().items)) viewThreadsFile.save(loadViewThreads()); };
 const answersSince = Date.now();
 /**
  * What hop typed into a session for check-backs and messages lately, from
@@ -10240,6 +10252,18 @@ function sweepAnswers() {
                 w.asked = [...w.asked.filter((x) => at - x.at <= answers.REPEAT_WINDOW_MS), { at, text: a.question }].slice(-50);
             }
             w.pending = null;
+            // Its person's replies on a view, answered by this turn. Without
+            // the question held (hop restarted mid-turn), the hook's own file.
+            const pj = q?.text ? null : readJson(pf);
+            const replied = viewThreads.answer(loadViewThreads(), {
+                session: s, agent: a.agent || readTurnInfo(s)?.agent || 'claude', text: a.text, at: answeredAt,
+                prompts: q?.text ? [q.text] : pj ? [...(Array.isArray(pj.earlier) ? pj.earlier.map((e) => e?.text) : []), pj.text] : [],
+                newId: () => `v_${crypto.randomBytes(6).toString('hex')}`
+            });
+            if (replied.length) {
+                viewThreadsFile.save(loadViewThreads());
+                log(`[views] ${getSessionDisplayName(s) || s}: answered a reply on ${replied.map((x) => x.name).join(', ')}`, DIM);
+            }
             if (!q || !q.from || answeredAt < q.at) continue;
             // The agent app says none of this turn's prompts was a person's
             // (a scheduled run, a peer's message, a task notice).
@@ -18701,7 +18725,7 @@ happens until someone clicks it.
             // the token): this hop's outside address, not the one this
             // client happens to use (the Mac app reads hop over loopback).
             if (body && parsedUrl.pathname === '/api/views') {
-                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items) }); } catch (e) { /* as it was */ }
+                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(body || '{"items":[]}');
@@ -18801,6 +18825,47 @@ happens until someone clicks it.
             respond(200, on
                 ? { ok: true, shared: true, token: saved.share.token, url: viewShares.shareUrl(shareBaseUrl(req), saved.share.token) }
                 : { ok: true, shared: false, url: null });
+            return;
+        }
+        // Reply to a view: into the session that made it, as its person's own
+        // queued message, and its answer back under the view. The person's
+        // alone. GET ?session&name: the conversation; POST reply; POST seen.
+        const viewThread = parsedUrl.pathname.match(/^\/api\/views\/(threads|reply|threads\/seen)$/);
+        if (viewThread && req.method === (viewThread[1] === 'threads' ? 'GET' : 'POST')) {
+            const respond = (status, payload) => {
+                res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify(payload));
+            };
+            if (resolveActor(req) === 'agent') return respond(403, { error: 'Replies on a view are its person\'s. They reach the session as messages.' });
+            const input = viewThread[1] === 'threads' ? parsedUrl.query : await readRequestJson(req, 262144);
+            const sess = path.basename(String(input?.session || '')), name = path.basename(String(input?.name || ''));
+            if (!sess || !name || name.startsWith('.') || !fs.existsSync(path.join(VIEWS_DIR, sess, name))) return respond(404, { error: 'No such view' });
+            const store = loadViewThreads();
+            if (viewThread[1] === 'threads') {
+                syncViewThreads();
+                return respond(200, { items: viewThreads.thread(store, sess, name) });
+            }
+            if (viewThread[1] === 'threads/seen') {
+                if (viewThreads.markRead(store, sess, name)) viewThreadsFile.save(store);
+                return respond(200, { ok: true });
+            }
+            const text = String(input.text || '').trim();
+            if (!text) return respond(400, { error: 'Nothing to send' });
+            const target = resolveSessionInternalName(sess, sess);
+            const { entry } = target ? await sessionEntryAndPhase(target) : { entry: null };
+            if (!entry || entry.live !== true) return respond(409, { error: 'The session that made this view is closed. Open it to reply.' });
+            if (!(readTurnInfo(target)?.agent || entry.agent)) return respond(409, { error: 'No agent is running in the session that made this view.' });
+            const message = viewThreads.messageFor({ title: readViewMeta(sess)[name]?.title, name, text });
+            let cb;
+            try { cb = checkbacks.normalizeCheckback({ session: target, message, idle: true, queued: true, from: 'you', createdBy: 'user' }); }
+            catch (e) { return respond(400, { error: e.message }); }
+            loadCheckbacks().items.push(cb);
+            saveCheckbacks();
+            const item = viewThreads.addReply(store, { id: `v_${crypto.randomBytes(6).toString('hex')}`, session: sess, name, text, to: target, message: cb.id, sent: message });
+            viewThreadsFile.save(store);
+            log(`[views] reply on ${sess}/${name}: ${cb.id}`, DIM);
+            respond(200, { ok: true, item: { id: item.id, role: 'user', text: item.text, at: item.at, status: item.status } });
+            void attemptQueuedNow(cb);
             return;
         }
         // ---- Files from a session: the Views shelf (lib/session-files.js) ----
@@ -29319,7 +29384,7 @@ async function main() {
             shuttingDown = true;
             log(`Cleaning up...`, YELLOW);
             writeIdentitySnapshot('stop');
-            for (const f of [checkbackFile, messageLogFile, answersFile]) f.flush();
+            for (const f of [checkbackFile, messageLogFile, answersFile, viewThreadsFile]) f.flush();
 
             stopTunnelHealthMonitor();
 

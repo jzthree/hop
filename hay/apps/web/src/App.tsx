@@ -4735,6 +4735,13 @@ const App = () => {
     return () => { delete w.__hopOpenSettings; };
   }, []);
 
+  // Its view pop-up's "Open in hop" opens that view in the reader.
+  useEffect(() => {
+    const w = window as { __hopOpenView?: (session: string, name: string) => void };
+    w.__hopOpenView = openView;
+    return () => { delete w.__hopOpenView; };
+  }, [openView]);
+
   // Hub mode (landing page with nothing live): keep the session grid fresh
   // while the switcher is the whole page.
   useEffect(() => {

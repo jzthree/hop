@@ -24,6 +24,11 @@ terminals, as an app of its own instead of a browser tab.
   window: limits, and what the sessions spent) in a popover; right-click to
   open hop, refresh, or hide it (also hop ▸ Show Usage in Menu Bar). With
   Open at Login it is there from the start, as pellet was.
+- **New views come to you.** When an agent hands over a view, it opens at
+  once in one small window over your work, without taking the keyboard.
+  More of them wait behind ‹ ›, and the one you are reading stays put.
+  "Open in hop" goes to it in Views; Esc closes. Not over a full-screen app.
+  hop ▸ Pop Up New Views turns it off.
 - **Hold Space to dictate.** In a Claude session, holding Space listens
   (WebKit's speech recogniser) and types what you said. macOS asks once for
   the microphone and for speech recognition; hop's own pages then listen
@@ -47,5 +52,6 @@ notarytool profile once (`xcrun notarytool store-credentials hop`) and run
 
     ./tests/new-window.sh # a hop page opening another in a new window
     ./tests/usage-mark.sh # the menu bar's usage pies, worked out and drawn
+    ./tests/view-popups.sh # which views pop up, and in what order
 
 run the app's code off screen.

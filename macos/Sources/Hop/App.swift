@@ -19,10 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         connect()
         // Every account's usage in the menu bar (pellet's job, now hop's).
         UsageMenuBar.shared.start()
+        // A new view, in front as it is published.
+        ViewPopups.shared.start()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows { connect() }
+        // (The view pop-up alone is not hop's window.)
+        if !hasVisibleWindows || windows.isEmpty { connect() }
         return true
     }
 
@@ -310,6 +313,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// A view in hop's own reader, beside its session's others (the view
+    /// pop-up's "Open in hop"). The page may still be loading: asked for a
+    /// few seconds, then the view in a window of its own.
+    func openView(session: String, name: String, path: String) {
+        showMain(path: nil)
+        guard let data = try? JSONSerialization.data(withJSONObject: [session, name]), let args = String(data: data, encoding: .utf8) else { return }
+        func ask(_ left: Int) {
+            guard let w = keyWindowController() else { return }
+            w.webView.evaluateJavaScript("window.__hopOpenView ? (window.__hopOpenView(...\(args)), true) : false") { [weak self] done, _ in
+                if done as? Bool == true { return }
+                if left > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { ask(left - 1) }; return }
+                if let self, let base = self.base, let url = URL(string: path, relativeTo: base)?.absoluteURL { self.openWindow(url: url, configuration: nil) }
+            }
+        }
+        ask(12)
+    }
+
     /// A hop window in front with Settings open (the usage popover's "Accounts…").
     func showSettingsWindow() {
         showMain(path: nil)
@@ -318,6 +338,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleUsageMenuBar(_ sender: Any?) {
         UsageMenuBar.shared.setEnabled(!UsageMenuBar.enabled)
+    }
+
+    @objc func toggleViewPopups(_ sender: Any?) {
+        ViewPopups.shared.setEnabled(!ViewPopups.enabled)
     }
 
     /// hop › Settings… (⌘,): the web page's own Settings (the same as its ⌘,).
@@ -354,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let openAtLogin = item("Open at Login", #selector(toggleOpenAtLogin(_:)), target: self)
         let usageInMenuBar = item("Show Usage in Menu Bar", #selector(toggleUsageMenuBar(_:)), target: self)
+        let popUpViews = item("Pop Up New Views", #selector(toggleViewPopups(_:)), target: self)
         main.addItem(submenu("hop", [
             item("About hop", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
@@ -366,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Sign This Mac In Again", #selector(signOutLocal(_:)), target: self),
             openAtLogin,
             usageInMenuBar,
+            popUpViews,
             .separator(),
             item("Hide hop", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
@@ -406,6 +432,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.delegate = MenuState.shared
         MenuState.shared.openAtLogin = openAtLogin
         MenuState.shared.usageInMenuBar = usageInMenuBar
+        MenuState.shared.popUpViews = popUpViews
+        popUpViews.menu?.delegate = MenuState.shared
         return main
     }
 }
@@ -415,10 +443,12 @@ final class MenuState: NSObject, NSMenuDelegate {
     static let shared = MenuState()
     weak var openAtLogin: NSMenuItem?
     weak var usageInMenuBar: NSMenuItem?
+    weak var popUpViews: NSMenuItem?
     func menuNeedsUpdate(_ menu: NSMenu) {}
     func menuWillOpen(_ menu: NSMenu) {
         openAtLogin?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         usageInMenuBar?.state = UsageMenuBar.enabled ? .on : .off
+        popUpViews?.state = ViewPopups.enabled ? .on : .off
     }
 }
 

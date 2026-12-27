@@ -52,7 +52,7 @@ test('a conversation is copied when it changes, and put back when agy has delete
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('nothing to put back, odd ids, and copies nobody names any more', () => {
+test('nothing to put back, odd ids, and copies nobody names any more', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-arch2-'));
   assert.equal(arch.restoreConversation({ dataDir: path.join(root, 'd'), archiveRoot: path.join(root, 'a'), id: ID }), false);
   assert.equal(arch.hasCopy(path.join(root, 'a'), '../etc'), false);
@@ -62,8 +62,8 @@ test('nothing to put back, odd ids, and copies nobody names any more', () => {
     fs.mkdirSync(path.join(archive, id), { recursive: true });
     fs.writeFileSync(path.join(archive, id, 'archived.json'), JSON.stringify({ id, at, changedAt: at }));
   }
-  assert.deepEqual(arch.staleCopies(archive, new Set([ID])), [old]);
-  assert.deepEqual(arch.staleCopies(archive, new Set([ID, old])), []);
+  assert.deepEqual(await arch.staleCopies(archive, new Set([ID])), [old]);
+  assert.deepEqual(await arch.staleCopies(archive, new Set([ID, old])), []);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

@@ -6661,6 +6661,7 @@ function agyConversationExists(rec) {
 }
 const AGY_ARCHIVE_SWEEP_MS = 5 * 60_000;
 let agyArchiveBusy = false;
+let agyStaleCheckedAt = 0;
 /**
  * Copy the conversation of every live agy session that changed since its
  * last copy, one at a time (a large one takes a second or two), and let go
@@ -6694,7 +6695,11 @@ async function runAgyArchiveSweep() {
                 log(`[agy] put conversation ${rec.sessionId.slice(0, 8)}… of ${e.displayName || e.internalName} back from hop's copy (agy had deleted it while the session was open)`, CYAN);
             }
         }
-        for (const id of agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) await agyArchive.removeTree(path.join(AGY_ARCHIVE_DIR, id));
+        // A month-old copy is no hurry: hundreds of stamps to read, a few times a day.
+        if (Date.now() - agyStaleCheckedAt > 6 * 3600_000) {
+            agyStaleCheckedAt = Date.now();
+            for (const id of await agyArchive.staleCopies(AGY_ARCHIVE_DIR, wanted)) await agyArchive.removeTree(path.join(AGY_ARCHIVE_DIR, id));
+        }
     } catch (e) {
         log(`[agy] conversation copy sweep failed: ${e?.message || e}`, YELLOW);
     } finally {
@@ -21156,10 +21161,14 @@ happens until someone clicks it.
             const q = parsedUrl.query;
             const forSession = typeof q.session === 'string' && q.session
                 ? resolveSessionInternalName(q.session, q.session) : null;
+            // The phone asks for all of it, for its check-backs: without the
+            // finished messages, as the web's page leaves them out (10 MB on
+            // 2026-12-27, over a phone's connection).
+            const phone = !Object.keys(q).length && /CFNetwork/.test(String(req.headers['user-agent'] || ''));
             const names = new Map();
             const nameOf = (id) => { if (!names.has(id)) names.set(id, getSessionDisplayName(id) || id); return names.get(id); };
             const items = loadCheckbacks().items
-                .filter((c) => (!forSession || c.session === forSession) && (!q.id || c.id === q.id) && (!q.status || c.status === q.status) && (q.queued !== '0' || !c.queued))
+                .filter((c) => (!forSession || c.session === forSession) && (!q.id || c.id === q.id) && (!q.status || c.status === q.status) && (q.queued !== '0' || !c.queued) && !(phone && c.queued && c.status !== 'pending'))
                 .map((c) => ({ ...c, sessionName: nameOf(c.session), line: checkbacks.describe(c, now) }));
             const automations = forSession ? codexAutomationsForSession(forSession) : undefined;
             sendBody(req, res, 200, { 'Content-Type': 'application/json' }, JSON.stringify({ items, now, ...(automations ? { automations } : {}) }));

@@ -4,6 +4,7 @@ import { readlink } from "node:fs";
 import type { IPty } from "node-pty-prebuilt-multiarch";
 import { clientMessageSchema, pickPresenceColor, safeParseClientMessage } from "hay-shared";
 import type { ClientMessage, PresenceClient, ServerMessage } from "hay-shared";
+import { ChunkRing } from "./chunkRing";
 import type { PtyFactory } from "./pty";
 import { createScreenGrid, loadScreenGridDeps, screenGridsAvailable } from "./screenGrid";
 import type { ScreenGrid } from "./screenGrid";
@@ -425,17 +426,15 @@ export class Room extends EventEmitter {
   private sizeOwnerTypedAt = 0;
   private activeCols: number;
   private activeRows: number;
-  // Retained raw output as a chunk ring: append is O(1) and trimming drops
-  // whole chunks from the head. NEVER joined in full on the hot path — a flat
+  // Retained raw output as a chunk ring (chunkRing.ts): append is O(1) and
+  // trimming drops whole chunks from the head. NEVER joined in full on the hot path — a flat
   // string here meant every chunk past the 20MB cap re-copied the entire
   // buffer (≈3ms of blocked event loop per 2KB chunk, measured), which froze
   // the host for minutes under a busy fleet and got it killed as unresponsive.
-  private outputChunks: string[] = [];
-  private outputBytes = 0;
-  // Absolute stream offset (UTF-16 units) of the FIRST retained char — i.e.
-  // how much has been trimmed off the head over the room's lifetime. Lets
-  // getOutputSince hand out stable cursors into an ever-trimming ring.
-  private outputStart = 0;
+  private readonly output = new ChunkRing(MAX_BUFFER_SIZE);
+  // `output.dropped` is the absolute stream offset (UTF-16 units) of the FIRST
+  // retained char — how much has been trimmed off the head over the room's
+  // lifetime. Lets getOutputSince hand out stable cursors into the ring.
   // Last viewer's terminal colors (6-hex, no '#'), used to answer OSC 10/11
   // while headless. Starts as the host-wide last viewer's (see viewerColors).
   private clientBg = viewerColors.bg;
@@ -480,8 +479,7 @@ export class Room extends EventEmitter {
   private gridHydrated = false;
   private gridStartPending = false;
   private gridUnavailable = false;
-  private gridPendingSeed: string[] | null = null;
-  private gridPendingSeedBytes = 0;
+  private gridPendingSeed: ChunkRing | null = null;
 
   constructor(id: string, ptyFactory: PtyFactory, initialSize: { cols: number; rows: number }, options: RoomCreateOptions) {
     super();
@@ -749,7 +747,7 @@ export class Room extends EventEmitter {
     const sendRawSnapshot = () => {
       socket.send(JSON.stringify({
         type: "snapshot",
-        data: boundSnapshotReplay(this.tailOutput(
+        data: boundSnapshotReplay(this.output.tail(
           replayRequest !== null && replayRequest > 0
             ? Math.min(SNAPSHOT_REPLAY_BYTES, replayRequest)
             : SNAPSHOT_REPLAY_BYTES
@@ -786,7 +784,7 @@ export class Room extends EventEmitter {
     // replay=0 is an explicit "live stream only" (size-claim and kick-start
     // sockets): honor it — these connections used to fall through to the
     // DEFAULT cap and silently pull the full 1.5MB tail they never read.
-    const wantsSnapshot = this.outputBytes > 0 && replayRequest !== 0;
+    const wantsSnapshot = this.output.size > 0 && replayRequest !== 0;
     const gridForAttach = wantsSnapshot && replayRequest !== null && replayRequest > 0
       && replayRequest <= SERIALIZED_MAX_REQUEST
       ? this.ensureGrid()
@@ -839,7 +837,7 @@ export class Room extends EventEmitter {
           data: "\x1bc" + serialized + modeSeq + catchUp,
           // (Or more scrollback in the grid than this carried: the web's
           // scroll-to-top reload offers itself.)
-          capped: this.outputBytes > SERIALIZED_CAPPED_HINT_BYTES || (gridForAttach.scrollbackLines?.() ?? 0) > serializedScrollback,
+          capped: this.output.size > SERIALIZED_CAPPED_HINT_BYTES || (gridForAttach.scrollbackLines?.() ?? 0) > serializedScrollback,
           ...snapshotFlags()
         } satisfies ServerMessage));
         client.awaitingSnapshot = false;
@@ -1660,14 +1658,12 @@ export class Room extends EventEmitter {
       return;
     }
     this.gridStartPending = true;
-    this.gridPendingSeed = [this.tailOutput(MAX_BUFFER_SIZE)];
-    this.gridPendingSeedBytes = this.gridPendingSeed[0].length;
+    this.gridPendingSeed = new ChunkRing(MAX_BUFFER_SIZE, this.output.tail(MAX_BUFFER_SIZE));
     void loadScreenGridDeps().then((available) => {
       this.gridStartPending = false;
       this.gridUnavailable = !available;
-      const seed = this.gridPendingSeed?.join("") ?? "";
+      const seed = this.gridPendingSeed?.tail(MAX_BUFFER_SIZE) ?? "";
       this.gridPendingSeed = null;
-      this.gridPendingSeedBytes = 0;
       if (available && !this.ended) {
         this.gridUnavailable = this.ensureGrid(seed) === null;
       }
@@ -1684,11 +1680,11 @@ export class Room extends EventEmitter {
       this.grid = createScreenGrid(this.activeCols, this.activeRows);
       if (this.grid && !this.gridHydrated) {
         this.gridHydrated = true;
-        if (this.outputBytes > 0) {
+        if (this.output.size > 0) {
           // Cut at a line boundary (same trick as boundSnapshotReplay) so a
           // slice landing mid-escape-sequence can't garble the parse head.
-          let tail = seed ?? this.tailOutput(Room.GRID_HYDRATE_BYTES);
-          if (seed === undefined && this.outputBytes > tail.length) {
+          let tail = seed ?? this.output.tail(Room.GRID_HYDRATE_BYTES);
+          if (seed === undefined && this.output.size > tail.length) {
             const nl = tail.indexOf("\n");
             if (nl !== -1 && nl < 8192) tail = tail.slice(nl + 1);
           }
@@ -1706,56 +1702,11 @@ export class Room extends EventEmitter {
   /** O(1) append; trims whole chunks from the head past MAX_BUFFER_SIZE. */
   private appendOutput(data: string) {
     if (!data) return;
-    if (this.gridPendingSeed) {
-      this.gridPendingSeed.push(data);
-      this.gridPendingSeedBytes += data.length;
-      while (this.gridPendingSeed.length > 1
-          && this.gridPendingSeedBytes - this.gridPendingSeed[0].length >= MAX_BUFFER_SIZE) {
-        this.gridPendingSeedBytes -= this.gridPendingSeed[0].length;
-        this.gridPendingSeed.shift();
-      }
-      if (this.gridPendingSeed.length === 1 && this.gridPendingSeedBytes > MAX_BUFFER_SIZE) {
-        const tail = this.gridPendingSeed[0].slice(-MAX_BUFFER_SIZE);
-        this.gridPendingSeed[0] = tail;
-        this.gridPendingSeedBytes = tail.length;
-      }
-    }
-    this.outputChunks.push(data);
-    this.outputBytes += data.length;
-    while (this.outputChunks.length > 1 && this.outputBytes - this.outputChunks[0].length >= MAX_BUFFER_SIZE) {
-      this.outputBytes -= this.outputChunks[0].length;
-      this.outputStart += this.outputChunks[0].length;
-      this.outputChunks.shift();
-    }
-    // A single chunk larger than the whole cap (giant seed/paste): slice once.
-    if (this.outputChunks.length === 1 && this.outputBytes > MAX_BUFFER_SIZE) {
-      const only = this.outputChunks[0].slice(this.outputChunks[0].length - MAX_BUFFER_SIZE);
-      this.outputStart += this.outputChunks[0].length - only.length;
-      this.outputChunks[0] = only;
-      this.outputBytes = only.length;
-    }
+    this.gridPendingSeed?.push(data);
+    this.output.push(data);
     // Lazily-created grids hydrate from the ring at creation; here the grid
     // (when it exists) just follows along with the delta.
     this.grid?.write(data);
-  }
-
-  /**
-   * Join at most the last maxBytes of retained output. Every consumer
-   * (snapshot replay, preview, persistence) needs only a bounded tail, so the
-   * full ring is never flattened.
-   */
-  private tailOutput(maxBytes: number): string {
-    if (this.outputBytes === 0 || maxBytes <= 0) return "";
-    const cap = Math.min(maxBytes, this.outputBytes);
-    const parts: string[] = [];
-    let collected = 0;
-    for (let i = this.outputChunks.length - 1; i >= 0 && collected < cap; i--) {
-      parts.push(this.outputChunks[i]);
-      collected += this.outputChunks[i].length;
-    }
-    parts.reverse();
-    const joined = parts.join("");
-    return joined.length > cap ? joined.slice(joined.length - cap) : joined;
   }
 
   private endSession(payload: { exitCode: number | null; signal: string | null; message: string; by?: string }) {
@@ -1791,7 +1742,7 @@ export class Room extends EventEmitter {
    * daemon, on demand, only when someone is looking — so idle rooms cost nothing.
    */
   getPreviewSource(maxBytes = 65536): { cols: number; rows: number; output: string } {
-    return { cols: this.activeCols, rows: this.activeRows, output: this.tailOutput(maxBytes) };
+    return { cols: this.activeCols, rows: this.activeRows, output: this.output.tail(maxBytes) };
   }
 
   /**
@@ -1806,7 +1757,7 @@ export class Room extends EventEmitter {
     callback: (result: { data: string; cols: number; rows: number; offset: number } | null) => void,
     scrollback = 200
   ) {
-    if (this.outputBytes === 0) { callback(null); return; }
+    if (this.output.size === 0) { callback(null); return; }
     const grid = this.ensureGrid();
     if (!grid) { callback(null); return; }
     // The output cursor this screen reflects: everything in the ring NOW is
@@ -1817,7 +1768,7 @@ export class Room extends EventEmitter {
     // whole screen instead of a raw tail cut mid-frame (a differential TUI
     // never re-sends the cells such a tail lost: Codex previews stayed
     // partially wrong until the app repainted, 2026-09-09).
-    const offset = this.outputStart + this.outputBytes;
+    const offset = this.output.dropped + this.output.size;
     grid.serialize((serialized) => {
       if (serialized === null) { callback(null); return; }
       const modeSeq = (this.mouseReporting ? "\x1b[?1002h" + (this.mouseSgr ? "\x1b[?1006h" : "") : "")
@@ -1864,21 +1815,21 @@ export class Room extends EventEmitter {
     since?: number,
     maxBytes = 1_048_576
   ): { offset: number; data: string; reset: boolean; cols: number; rows: number } {
-    const end = this.outputStart + this.outputBytes;
+    const end = this.output.dropped + this.output.size;
     const dims = { cols: this.activeCols, rows: this.activeRows };
     if (
       typeof since !== "number" ||
       !Number.isFinite(since) ||
-      since < this.outputStart ||
+      since < this.output.dropped ||
       since > end ||
       end - since > maxBytes
     ) {
-      return { offset: end, data: this.tailOutput(maxBytes), reset: true, ...dims };
+      return { offset: end, data: this.output.tail(maxBytes), reset: true, ...dims };
     }
     // The delta from `since` to the end IS the tail of that length, and
-    // since >= outputStart guarantees every char of it is still retained.
+    // since >= dropped guarantees every char of it is still retained.
     const deltaLen = end - since;
-    return { offset: end, data: deltaLen === 0 ? "" : this.tailOutput(deltaLen), reset: false, ...dims };
+    return { offset: end, data: deltaLen === 0 ? "" : this.output.tail(deltaLen), reset: false, ...dims };
   }
 
   /**
@@ -1887,7 +1838,7 @@ export class Room extends EventEmitter {
    * an empty string for an empty buffer so callers can skip writing a file.
    */
   getPersistableBuffer(maxBytes = 65536): string {
-    return this.tailOutput(maxBytes);
+    return this.output.tail(maxBytes);
   }
 
   hasEnded() {

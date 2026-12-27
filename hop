@@ -44,7 +44,7 @@ const codexHelpers = require('./lib/codex-helpers');
 const agyAccounts = require('./lib/agy-accounts');
 const agyDelivery = require('./lib/agy-delivery');
 const agyArchive = require('./lib/agy-archive');
-const { storeJson } = require('./lib/store-json');
+const { storeFile, load: loadStoreFile } = require('./lib/store-file');
 const { createListDelta } = require('./lib/list-delta');
 const { sendBody, assetCacheControl, TEXT: TEXT_TYPE } = require('./lib/send-body');
 const { createRelay } = require('./lib/terminal-relay');
@@ -9976,19 +9976,20 @@ function saveDigestReadsSoon() {
 // Durable in ~/.hop2/checkbacks.json; swept every 15s by the daemon.
 const CHECKBACKS_FILE = path.join(HOME_DIR, 'checkbacks.json');
 let checkbackStore = null;
-// The queue outlives the daemon: every change is written at once (atomic,
-// fsynced), and what fell due while hop was down goes on its next sweep.
+// The queue outlives the daemon: every change is on disk at once (its journal,
+// lib/store-file.js; the file itself follows within seconds), and what fell
+// due while hop was down goes on its next sweep.
 // A file that cannot be read is never taken for an empty queue: the next
 // save would write over every message in it. It is kept aside, and the
 // last good copy (CHECKBACKS_BACKUP, taken at most hourly) is read instead.
 const CHECKBACKS_BACKUP = `${CHECKBACKS_FILE}.bak`;
 const CHECKBACKS_BACKUP_MS = 60 * 60_000;
 let checkbackBackupAt = 0;
-function readCheckbackFile(file) {
-    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!d || !Array.isArray(d.items)) throw new Error('no items list');
-    return d;
-}
+const readCheckbackFile = (file) => loadStoreFile(CHECKBACKS_FILE, 'items', file);
+const checkbackFile = storeFile(CHECKBACKS_FILE, 'items', {
+    writeWhole: (file, text) => writePrivateFile(file, text, 0o600),
+    onError: (m) => log(`[checkback] could not save: ${m}`, YELLOW)
+});
 function loadCheckbacks() {
     if (checkbackStore) return checkbackStore;
     try { checkbackStore = readCheckbackFile(CHECKBACKS_FILE); }
@@ -10009,13 +10010,9 @@ function loadCheckbacks() {
     return checkbackStore;
 }
 function saveCheckbacks() {
-    const text = storeJson(loadCheckbacks(), 'items');
-    try { writePrivateFile(CHECKBACKS_FILE, text, 0o600); }
-    catch (e) { log(`[checkback] could not save: ${e?.message || e}`, YELLOW); }
-    if (Date.now() - checkbackBackupAt > CHECKBACKS_BACKUP_MS) {
-        checkbackBackupAt = Date.now();
-        try { writePrivateFile(CHECKBACKS_BACKUP, text, 0o600); } catch (e) { /* the next hour's */ }
-    }
+    const backup = Date.now() - checkbackBackupAt > CHECKBACKS_BACKUP_MS;
+    if (backup) checkbackBackupAt = Date.now();
+    checkbackFile.save(loadCheckbacks(), { backup: backup ? CHECKBACKS_BACKUP : null });
     // The messages it carries between sessions: their log follows along.
     try { syncMessageLog(); } catch (e) { /* the log is a record, never a blocker */ }
 }
@@ -10025,14 +10022,15 @@ function saveCheckbacks() {
 // Messages page) after the queue has forgotten the deliveries.
 const MESSAGE_LOG_FILE = path.join(HOME_DIR, 'messages.json');
 let messageLogCache = null;
+const messageLogFile = storeFile(MESSAGE_LOG_FILE, 'messages', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
 function loadMessageLog() {
     if (messageLogCache) return messageLogCache;
-    try { messageLogCache = messageLog.normalizeLog(JSON.parse(fs.readFileSync(MESSAGE_LOG_FILE, 'utf8'))); }
+    try { messageLogCache = messageLog.normalizeLog(loadStoreFile(MESSAGE_LOG_FILE, 'messages')); }
     catch (e) { messageLogCache = messageLog.emptyLog(); }
     return messageLogCache;
 }
 function saveMessageLog() {
-    try { writePrivateFile(MESSAGE_LOG_FILE, storeJson(loadMessageLog(), 'messages'), 0o600); } catch (e) { /* best effort */ }
+    messageLogFile.save(loadMessageLog());
 }
 /** One message from a session (or an agent outside hop) to another, as sent. */
 function logAgentMessage(m) {
@@ -10058,12 +10056,13 @@ function readTurnLast(internalName) {
 function syncMessageLog() {
     const mlog = loadMessageLog();
     if (!mlog.messages.length) return;
-    const ids = new Set(mlog.messages.map((m) => m.id));
+    const byId = new Map(mlog.messages.map((m) => [m.id, m]));
     let dirty = false;
     for (const cb of loadCheckbacks().items) {
-        if (!ids.has(cb.id)) continue;
+        const m = byId.get(cb.id);
+        if (!m) continue;
         const turnCount = cb.replyHere && cb.status === 'delivered' ? readTurnCount(cb.session) : null;
-        if (messageLog.mirror(mlog, cb, { turnCount })) dirty = true;
+        if (messageLog.mirrorOnto(m, cb, { turnCount })) dirty = true;
     }
     for (const m of messageLog.awaitingReply(mlog)) {
         if (messageLog.noteReply(m, readTurnLast(m.to))) dirty = true;
@@ -10124,9 +10123,10 @@ function runSessionUsageIndex(why) {
 // words in full (.answer); a sweep pairs them.
 const ANSWERS_FILE = path.join(HOME_DIR, 'answers.json');
 let answersCache = null;
+const answersFile = storeFile(ANSWERS_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
 function loadAnswers() {
     if (answersCache) return answersCache;
-    try { answersCache = answers.normalizeStore(JSON.parse(fs.readFileSync(ANSWERS_FILE, 'utf8'))); }
+    try { answersCache = answers.normalizeStore(loadStoreFile(ANSWERS_FILE, 'items')); }
     catch (e) { answersCache = answers.emptyStore(); }
     return answersCache;
 }
@@ -10137,7 +10137,7 @@ let answersChanges = 0;
 const answersRev = () => `${answersEpoch}.${answersChanges}`;
 function saveAnswers() {
     answersChanges++;
-    try { writePrivateFile(ANSWERS_FILE, storeJson(loadAnswers(), 'items'), 0o600); } catch (e) { /* best effort */ }
+    answersFile.save(loadAnswers());
 }
 const answerWatch = new Map();
 const answersSince = Date.now();
@@ -12081,9 +12081,11 @@ function resolveClaudeTranscriptPath(rec, { recentMiss = false } = {}) {
     const walkKey = `${rec.configDir || ''}\n${rec.sessionId}`;
     const walked = transcriptWalks.get(walkKey);
     if (walked && walked.file && fs.existsSync(walked.file)) return walked.file;
-    if (walked && !walked.file && recentMiss && Date.now() - walked.at < 60_000) return null;
+    // (A sweep's question. A walk looks into some 2,400 folders, 100 ms with the
+    // event loop held; a file that turns up where it belongs is found above.)
+    if (walked && !walked.file && recentMiss && Date.now() - walked.at < walked.again) return null;
     if (transcriptWalks.size > 1000) transcriptWalks.clear();
-    const found = (file) => { transcriptWalks.set(walkKey, { file, at: Date.now() }); return file; };
+    const found = (file) => { transcriptWalks.set(walkKey, { file, at: Date.now(), again: (10 + 10 * Math.random()) * 60_000 }); return file; };
     for (const root of claudeConfigRootsForRestore(rec.configDir)) {
         const projects = path.join(root, 'projects');
         let slugs = [];
@@ -29217,6 +29219,7 @@ async function main() {
             shuttingDown = true;
             log(`Cleaning up...`, YELLOW);
             writeIdentitySnapshot('stop');
+            for (const f of [checkbackFile, messageLogFile, answersFile]) f.flush();
 
             stopTunnelHealthMonitor();
 

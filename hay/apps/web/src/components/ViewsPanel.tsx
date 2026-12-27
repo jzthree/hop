@@ -202,6 +202,8 @@ export const filterOf = (item: { name: string; kind?: string }): Exclude<ViewFil
 };
 const FILTERS: Array<[ViewFilter, string]> = [["all", "All"], ["figures", "Figures"], ["docs", "Docs"], ["pages", "Pages"], ["live", "Live"]];
 
+const AGENT_NAME: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+
 /** The day a result belongs to, as a notebook would head it. */
 export const dayLabel = (mtimeSec: number, now = Date.now()): string => {
   const d = new Date(mtimeSec * 1000);
@@ -287,6 +289,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const [found, setFound] = useState<ViewItem[] | null>(null);
   const [pinning, setPinning] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  // Who sent them, as hop knows it: a closed session is in here too.
+  const [senders, setSenders] = useState<Record<string, { name?: string; agent?: string | null }>>({});
   // The result being read; null is the gallery.
   const [open, setOpen] = useState<ViewItem | null>(null);
   // The notebook being run live (its path), rather than read.
@@ -358,12 +362,17 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const label = (internalName: string) => {
     const hit = sessions.find((s) => (s.internalName || s.name) === internalName)
       || sessions.find((s) => (s.internalName || s.name).toLowerCase() === internalName.toLowerCase());
-    return hit ? (hit.displayName || hit.name) : internalName;
+    return hit ? (hit.displayName || hit.name) : senders[internalName]?.name || internalName;
+  };
+  const agentOf = (i: ViewItem): string | null => {
+    const a = senders[i.session]?.agent;
+    return a ? AGENT_NAME[a] || a : null;
   };
 
   const loadViews = () => fetch("/api/views", { cache: "no-store", credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-    .then((d: { items?: ViewItem[]; shareBase?: string }) => {
+    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }> }) => {
+      if (d?.senders && typeof d.senders === "object") setSenders(d.senders);
       if (typeof d?.shareBase === "string") setShareBase(d.shareBase);
       return Array.isArray(d?.items) ? d.items : [];
     });
@@ -701,10 +710,10 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const sideToggle = onToggleSide && <SideToggle side={asSide} onToggle={onToggleSide} />;
 
   const metaOf = (i: ViewItem) => i.kind === "server"
-    ? "live server"
+    ? [label(i.session), agentOf(i), "live server"].filter(Boolean).join(" · ")
     : i.kind === "found"
       ? [i.how === "wrote" ? "wrote" : "named", relativeTime(i.at || (i.mtime || 0) * 1000, now)].filter(Boolean).join(" · ")
-      : [label(i.session), relativeTime((i.mtime || 0) * 1000, now)].filter(Boolean).join(" · ");
+      : [label(i.session), agentOf(i), relativeTime((i.mtime || 0) * 1000, now)].filter(Boolean).join(" · ");
 
   // Every view leads back to the session that made it, if that session is
   // still around: in the all-sessions gallery its name is the only sign of
@@ -765,11 +774,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       </span>
       <span className="vg-caption">
         <span className="views-title">{i.title || i.name}</span>
-        {sessionOf(i) && i.kind !== "server" ? (
+        {sessionOf(i) ? (
           <span className="views-meta">
             <span className="vg-session" role="link" title={`Open ${label(i.session)}`}
                   onClick={(e) => openSessionOf(e, i)}>{label(i.session)}</span>
-            {` · ${relativeTime((i.mtime || 0) * 1000, now)}`}
+            {agentOf(i) && <span className="vg-agent">{` · ${agentOf(i)}`}</span>}
+            {i.kind === "server" ? " · live server" : ` · ${relativeTime((i.mtime || 0) * 1000, now)}`}
           </span>
         ) : <span className="views-meta">{metaOf(i)}</span>}
       </span>
@@ -899,7 +909,13 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         </button>
         <span className="views-nav-title" title={open.file || open.title || open.name}>
           {open.title || open.name}
-          <span className="views-nav-meta">{[metaOf(open), open.where, formatBytes(open.bytes)].filter(Boolean).join(" · ")}</span>
+          {open.kind !== "found" && (
+            <span className="views-nav-from" aria-label="Sent by">
+              From <b>{label(open.session)}</b>{agentOf(open) && ` · ${agentOf(open)}`}
+            </span>
+          )}
+          <span className="views-nav-meta">{(open.kind === "found" ? [metaOf(open), open.where, formatBytes(open.bytes)]
+            : [open.kind === "server" ? "live server" : relativeTime((open.mtime || 0) * 1000, now), formatBytes(open.bytes)]).filter(Boolean).join(" · ")}</span>
         </span>
         <span className="views-head-spacer" />
         <button type="button" className="views-act" aria-label="Previous view" title="Previous (←)"

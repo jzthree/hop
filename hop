@@ -301,6 +301,16 @@ const VIEWS_DIR = path.join(HOME_DIR, 'views');
 // One-time move of anything published before that was understood. Best
 // effort: a failure here just means the old copies stay unreachable, which
 // is where they were headed anyway.
+/** Who sent the views: { [session]: { name, agent } }, as each is called now, closed sessions too. */
+function viewSenders(items) {
+    const out = {};
+    for (const i of Array.isArray(items) ? items : []) {
+        const s = i && i.session;
+        if (typeof s !== 'string' || !s || Object.hasOwn(out, s)) continue;
+        out[s] = { name: getSessionDisplayName(s) || s, agent: SESSION_NAME_RE.test(s) ? sessionAgentKind(s) || null : null };
+    }
+    return out;
+}
 function migrateLegacyViews() {
     try {
         const legacy = path.join(HAY_WEB_DIR, 'assets', 'view');
@@ -18691,7 +18701,7 @@ happens until someone clicks it.
             // the token): this hop's outside address, not the one this
             // client happens to use (the Mac app reads hop over loopback).
             if (body && parsedUrl.pathname === '/api/views') {
-                try { body = JSON.stringify({ ...JSON.parse(body), shareBase: shareBaseUrl(req) }); } catch (e) { /* as it was */ }
+                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items) }); } catch (e) { /* as it was */ }
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(body || '{"items":[]}');

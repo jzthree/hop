@@ -95,6 +95,16 @@ describe("ViewsPanel", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("says who sent a view, on its card and in the reader: session and agent, a closed session by its last name", async () => {
+    const senders = { Orion: { name: "stale name", agent: "antigravity" }, Nebula: { name: "old-plots", agent: null } };
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items, senders }) })));
+    render(<ViewsPanel sessions={[{ name: "Orion", displayName: "orion-worker", internalName: "Orion" }]} onOpenSession={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(title("Views end-to-end").closest(".vg-caption")!.textContent).toMatch(/orion-worker · Antigravity · /));
+    expect(title("shot.png").closest(".vg-caption")!.textContent).toMatch(/old-plots · /);
+    await openCard("Views end-to-end");
+    expect(screen.getByLabelText("Sent by").textContent).toBe("From orion-worker · Antigravity");
+  });
+
   it("filters by kind and searches by title, file or session", async () => {
     render(<ViewsPanel onClose={() => {}} />);
     await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));

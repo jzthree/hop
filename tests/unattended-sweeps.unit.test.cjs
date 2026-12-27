@@ -40,7 +40,7 @@ function questionSweep({ sessions, screens, kinds, standing, firstRun = {}, flag
     const RESUME_PROMPT_RE = /Resume from summary/;
     ${constSource('STANDING_SCREEN_RE')} ${constSource('CLAUDE_LIMIT_SCREEN_RE')} ${constSource('CLAUDE_ACCOUNT_COPY_RE')} ${constSource('AGY_WELCOME_RE')}
     ${constSource('CLAUDE_SAFEGUARD_SCREEN_RE')} ${constSource('CLAUDE_FIRST_RUN_SCREEN_RE')}
-    const standingSeen = new Map();
+    const standingSeen = new Map(), settling = new Map();
     ${fnSource('sweepStuckResumePrompts')}; sweepStuckResumePrompts`, {
     Promise, Map, String,
     Date: { now: () => clock.now },

@@ -63,7 +63,7 @@ test('a shared screen read that never settles is not handed to later callers', a
 });
 
 test('a check-back probe past its time limit leaves nothing running', { skip: process.platform === 'win32' }, async () => {
-  const runShellProbe = run(`const SHELL_PROBE_TIMEOUT_MS = 400; const HOME_DIR = ${JSON.stringify(process.cwd())};
+  const runShellProbe = run(`const SHELL_PROBE_TIMEOUT_MS = 1500; const HOME_DIR = ${JSON.stringify(process.cwd())};
     ${fnSource('runShellProbe')}; runShellProbe`, { spawn, process });
   assert.equal(await within(5000, runShellProbe('exit 0')), 0);
   assert.equal(await within(5000, runShellProbe('exit 3')), 3);

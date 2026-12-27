@@ -111,3 +111,22 @@ test('"Trust this folder?" names the folder on the row under it: yes for the ses
     assert.equal(trustDialogAnswer(named('/Users/me/very/long/pa…'), '/Users/me/very/long/path').ours, false, 'a path cut short names no folder for sure');
     assert.equal(trustDialogUp(named('/Users/me')), true);
 });
+
+test('a folder with a space in its name is read whole (2026-12-27: its session sat at the question after every move)', () => {
+    const { trustDialogWorkspace } = require('../lib/trust-dialog');
+    const own = `${require('os').homedir()}/Code/note book 2`;
+    const asks = (row) => ` Trust this folder?\n ${row}\n\n ❯ 1. Yes, I trust this folder\n   2. No, exit`;
+    assert.equal(trustDialogAnswer(asks('~/Code/note book 2'), own).ours, true);
+    assert.equal(trustDialogAnswer(asks(own), own).ours, true);
+    assert.equal(trustDialogAnswer(` │ Accessing workspace: /srv/a b/c   │\n ❯ 1. Yes, proceed\n   2. No, exit`, '/srv/a b/c').ours, true);
+    assert.equal(trustDialogWorkspace(' Accessing workspace:\n\n /srv/x y'), '/srv/x y');
+    assert.equal(trustDialogWorkspace(' Accessing workspace:\n\n Is this yours? /srv/x'), null);
+    // Its first word alone is another folder, and so is a longer name.
+    assert.equal(trustDialogAnswer(asks('~/Code/note'), own).ours, false);
+    assert.equal(trustDialogAnswer(asks('~/Code/note book 21'), own).ours, false);
+    assert.equal(trustDialogAnswer(asks('~/Code/note book…'), own).ours, false);
+    // Too long for a narrow screen: the rows together, only when they spell the session's own.
+    assert.equal(trustDialogAnswer(asks('~/Code/note bo\n ok 2'), own).ours, true);
+    assert.equal(trustDialogAnswer(asks('~/Code/note\n book 2'), own).ours, true);
+    assert.equal(trustDialogAnswer(asks('~/Code/note bo\n ok 3'), own).ours, false);
+});

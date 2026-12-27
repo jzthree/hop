@@ -8495,7 +8495,11 @@ async function runAccountSweep() {
                 const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: paid ? 'its account was spending paid credits' : 'its account is used last, and another has room again' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true;
                 recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', paid, session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? why : (r.body?.error || 'the move did not happen') });
-                if (ok) log(`[account] ${name}: ${why} — moved to ${plan.target.label} (${plan.reason})`, CYAN);
+                if (ok) {
+                    log(`[account] ${name}: ${why} — moved to ${plan.target.label} (${plan.reason})`, CYAN);
+                    // Nothing was waiting to go in, so nothing else answers what its app asks first.
+                    settleAfterSwitch(entry.internalName, agent).catch(() => { /* the sweeps */ });
+                }
                 else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
             }
             acted = true;
@@ -12462,6 +12466,91 @@ async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
     return { status: 200, body: { ok: true, home, moved, restarted, skipped: result?.skipped || [] } };
 }
 
+// ---- After a switch ---------------------------------------------------------
+// The rotation's "continue" carries a moved session past what its app asks
+// first (first-run screens, trust of its own folder, the copy-to-this-login
+// question, a list with one standard answer). A session its person moved had
+// no such message: each question waited for the sweeps, which leave a minute
+// for somebody to answer it, and one stopped at a limit was not told to go on.
+// Jian, 2026-12-27: "hop switch account should handle common options similar
+// to automatic account switch automatically".
+const SETTLE_MS = 3 * 60_000;
+const settling = new Map(); // internalName → when the switch being seen through began
+/** What the session is stopped on, before it is moved: { at, text, signedOut? } or null. */
+async function stopBeforeSwitch(internalName) {
+    const agent = sessionAgentKind(internalName);
+    if (agent === 'antigravity') {
+        const stop = await agySessionLimitStop(internalName);
+        return stop && !stop.answered ? stop : null;
+    }
+    const limit = sessionLimitStop(internalName, agent);
+    if (limit) return limit;
+    const out = agent === 'claude' ? sessionSignedOutStop(internalName) : agent === 'codex' ? sessionSignInStop(internalName) : null;
+    return out ? { ...out, signedOut: true } : null;
+}
+/**
+ * See a relaunched session to its input box, answering what the sweeps would
+ * and by the same rules; what is its person's stays theirs. → 'ready', or why not.
+ */
+async function settleAfterSwitch(internalName, agent, { every = 1500, within = SETTLE_MS } = {}) {
+    const began = Date.now();
+    const lock = `settle:${began}`;
+    const name = getSessionDisplayName(internalName) || internalName;
+    settling.set(internalName, began);
+    let clear = 0;
+    try {
+        while (Date.now() - began < within) {
+            await sleepMs(every);
+            // Moved again since, or hop is stopping: the later one sees to it.
+            if (shuttingDown || settling.get(internalName) !== began) return 'superseded';
+            // One at a time with a message on its way in, which answers the same questions.
+            if (!takeDeliveryLock(internalName, lock)) { clear = 0; continue; }
+            try {
+                const c = await readRoomComposer(internalName, agent);
+                if (!c) { clear = 0; continue; }
+                const trust = c.claudeTrust || c.agyTrust || null;
+                if (c.agyWelcome || c.agyTerms) await stepPastAgyFirstRun(internalName, name);
+                else if (c.claudeFirstRun) await stepPastClaudeFirstRun(internalName, name);
+                else if (trust) {
+                    if (!trust.ours) return 'asks to trust another folder';
+                    await answerTrustQuestion(internalName, name, trust, agent === 'antigravity' ? 'Antigravity' : 'Claude Code');
+                } else if (c.standing) await answerStanding(internalName, name, agent);
+                else {
+                    // Three reads running: the app draws its box before it asks.
+                    clear = c.state?.found && !c.state.menu ? clear + 1 : 0;
+                    if (clear >= 3) return 'ready';
+                    continue;
+                }
+                clear = 0;
+            } finally { releaseDeliveryLock(internalName, lock); }
+        }
+        return 'still not at its input box';
+    } finally { if (settling.get(internalName) === began) settling.delete(internalName); }
+}
+/** A session its person moves to another account, seen through like one the rotation moves. */
+async function switchAccountByHand(name, homeDir) {
+    const internalName = resolveSessionInternalName(name, name);
+    const agent = internalName ? sessionAgentKind(internalName) : null;
+    let stop = null;
+    try { stop = agent ? await stopBeforeSwitch(internalName) : null; } catch (e) { /* moved all the same */ }
+    const from = agent ? sessionAgentHome(internalName, agent, getSessionConfig(internalName) || getEffectiveSessionConfig(internalName) || {})?.dir || null : null;
+    const result = await switchSessionAgentHome(name, homeDir);
+    if (result.status !== 200 || !result.body?.restarted) return result;
+    const at = Date.now();
+    const shown = getSessionDisplayName(internalName) || internalName;
+    // On record at once, so the account sweep does not act on the same stop.
+    if (stop) recordAccountAction({ at, kind: 'resume', session: internalName, name: shown, agent, from, to: homeDir, why: stop.text });
+    settleAfterSwitch(internalName, agent).then((how) => {
+        if (how === 'superseded') return;
+        if (how !== 'ready') log(`[account] ${shown}: after the switch: ${how} — left for you`, YELLOW);
+        if (!stop || readPromptAt(internalName) > at || continuePending(internalName, stop.at)) return;
+        queueContinue(internalName, stop.signedOut ? 'Continue where you left off. (This session was moved to another account after its login was signed out.)'
+            : 'Continue where you left off. (This session was moved to another account after it stopped at a usage limit.)');
+        log(`[account] ${shown}: moved by hand while stopped — told to continue`, CYAN);
+    }).catch((e) => log(`[account] ${shown}: after the switch: ${e?.message || e}`, YELLOW));
+    return result;
+}
+
 /**
  * Relaunch a session's agent on `model`, in `homeDir` when it changes account
  * as well: the same conversation, in the same CLI. The record's launch
@@ -15560,6 +15649,7 @@ async function sweepStuckResumePrompts() {
         const snapshot = await listAllSessionEntriesRuntimeFirst();
         const candidates = (snapshot.entries || []).filter((s) => s.type !== 'port' && s.live === true && s.internalName);
         for (const s of candidates) {
+            if (settling.has(s.internalName)) continue; // being seen through a switch
             let screen = '';
             try {
                 const grid = await getRoomGridPreviewShared(s.internalName);
@@ -20623,7 +20713,7 @@ happens until someone clicks it.
             req.on('end', async () => {
                 try {
                     const parsed = body ? JSON.parse(body) : {};
-                    const result = await switchSessionAgentHome(String(parsed.name || ''), String(parsed.home || ''));
+                    const result = await switchAccountByHand(String(parsed.name || ''), String(parsed.home || ''));
                     res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(result.body));
                 } catch (e) {

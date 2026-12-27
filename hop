@@ -845,34 +845,32 @@ function partnerSelf() {
     const name = String(getHopConfig().partnerName || os.userInfo().username || 'hop').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 31) || 'hop';
     return { url, name };
 }
-async function callPartner(name, method, apiPath, body) {
-    const p = partners.get(name);
-    if (!p || !p.url || !p.outToken) { const e = new Error(`${name} is not paired yet (they run: hop partner accept <code>)`); e.status = 409; throw e; }
-    const r = await fetch(p.url + apiPath, {
-        method, headers: { 'content-type': 'application/json', 'x-hop-partner-token': p.outToken },
-        body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15_000)
-    });
-    let data = null;
-    try { data = await r.json(); } catch (e) { data = { error: `answered ${r.status}` }; }
-    return { status: r.status, body: data };
-}
-/** This hop's address changed (a new domain, a quick tunnel's restart): tell each partner, until it has heard. */
-let tellingPartners = false;
-async function tellPartnersAddress() {
-    const { url } = partnerSelf();
-    if (tellingPartners || !url) return;
-    tellingPartners = true;
-    try {
-        for (const name of partners.toTell(url)) {
-            try {
-                const r = await callPartner(name, 'POST', '/api/partner/hello', { url });
-                if (r.status !== 200) continue;
-                partners.told(name, url);
-                log(`[partner] told ${name} this hop is now at ${url}`, CYAN);
-            } catch (e) { /* not reachable now: the next round tries again */ }
-        }
-    } finally { tellingPartners = false; }
-}
+// What the two hops say to each other, sealed (lib/partner-link.js).
+const partnerLink = require('./lib/partner-link').createPartnerLink({
+    partners, home: HOME_DIR, self: partnerSelf, log: (m) => log(m, CYAN),
+    // The sessions shared with a partner, as it may see them.
+    listShared: async (partner) => (await Promise.all(partners.sharedFor(partner).map(async (x) => {
+        const cfg = getEffectiveSessionConfig(x.internalName);
+        if (!cfg) return null;
+        const { entry, phase } = await sessionEntryAndPhase(x.internalName).catch(() => ({}));
+        const running = !!(entry && entry.live === true);
+        return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
+    }))).filter(Boolean),
+    // Its message: into a session shared with it, and a new sender's first one
+    // only once this hop's person has seen it.
+    deliver: async (partner, input) => {
+        const text = messages.plainText(String(input.text || '')).trim();
+        if (!text) return { status: 400, body: { error: 'Nothing to send' } };
+        if (text.length > partners.MAX_TEXT) return { status: 413, body: { error: `At most ${partners.MAX_TEXT} characters` } };
+        const target = partners.sharedFor(partner).map((x) => x.internalName).find((n) => n === input.to || getSessionDisplayName(n) === input.to);
+        if (!target) return { status: 404, body: { error: `No session "${String(input.to || '').slice(0, 80)}" is shared with you` } };
+        const from = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
+        if (partners.knows(target, partner, from)) return queuePartnerMessage(partner, target, from, text);
+        if (!partners.hold({ partner, target, from, text })) return { status: 429, body: { error: 'Too many messages are waiting for approval there' } };
+        log(`[partner] ${partner}${from ? `/${from}` : ''} → ${getSessionDisplayName(target) || target}: its first message, waiting for approval`, CYAN);
+        return { status: 200, body: { ok: true, status: 'held' } };
+    }
+});
 /** A partner's message into a session shared with it: queued like any other. */
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
@@ -17490,46 +17488,19 @@ function startAuthProxy(authEmitter) {
         // (SelectProbe et al). Explicit headers still win outright.
         req.hopAuthVia = auth.via === 'cookie' ? 'cookie' : 'token';
 
-        // A partner's hop (lib/partners.js): its own token, and only these.
+        // A partner's hop (lib/partner-link.js): its requests prove themselves,
+        // sealed and signed, and can do only what a partner can.
         if (parsedUrl.pathname.startsWith('/api/partner/')) {
-            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
-            const partner = partners.authenticate(req.headers['x-hop-partner-token']);
-            if (!partner) return reply(401, { error: 'Unknown partner token' });
-            const p = partners.get(partner);
-            if (p.paused && parsedUrl.pathname !== '/api/partner/hello') return reply(403, { error: `${partnerSelf().name}'s hop has paused messages from you` });
-            let body = '';
-            req.on('data', (c) => { body += c; if (body.length > 64 * 1024) req.destroy(); });
+            const reply = (code, obj) => { if (res.headersSent) return; res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+            if (parsedUrl.pathname === '/api/partner/key' && req.method === 'GET') {
+                try { return reply(200, partnerLink.key()); } catch (e) { return reply(e.status || 500, { error: e.message }); }
+            }
+            // How hops spoke before: a token alone. It opens nothing now.
+            if (parsedUrl.pathname !== '/api/partner/sealed' || req.method !== 'POST') return reply(426, { error: 'This hop only takes sealed partner messages: update hop' });
+            const chunks = []; let size = 0;
+            req.on('data', (c) => { size += c.length; if (size > 128 * 1024) req.destroy(); else chunks.push(c); });
             req.on('end', async () => {
-                try {
-                    const input = body ? JSON.parse(body) : {};
-                    if (parsedUrl.pathname === '/api/partner/hello' && req.method === 'POST') {
-                        const h = partners.hello(partner, input);
-                        log(`[partner] ${partner} ${h.moved ? 'moved to' : 'paired'} (${String(input.url || '')})`, GREEN);
-                        return reply(200, { ok: true, name: partnerSelf().name });
-                    }
-                    if (parsedUrl.pathname === '/api/partner/sessions' && req.method === 'GET') {
-                        const list = (await Promise.all(partners.sharedFor(partner).map(async (x) => {
-                            const cfg = getEffectiveSessionConfig(x.internalName);
-                            if (!cfg) return null;
-                            const { entry, phase } = await sessionEntryAndPhase(x.internalName).catch(() => ({}));
-                            const running = !!(entry && entry.live === true);
-                            return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
-                        }))).filter(Boolean);
-                        return reply(200, { ok: true, sessions: list });
-                    }
-                    if (parsedUrl.pathname === '/api/partner/send' && req.method === 'POST') {
-                        const text = messages.plainText(String(input.text || '')).trim();
-                        if (!text) return reply(400, { error: 'Nothing to send' });
-                        if (text.length > partners.MAX_TEXT) return reply(413, { error: `At most ${partners.MAX_TEXT} characters` });
-                        const shared = partners.sharedFor(partner).map((x) => x.internalName);
-                        const target = shared.find((n) => n === input.to || getSessionDisplayName(n) === input.to);
-                        if (!target) return reply(404, { error: `No session "${input.to}" is shared with you` });
-                        const fromName = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
-                        const r = await queuePartnerMessage(partner, target, fromName, text);
-                        return reply(r.status, r.body);
-                    }
-                    reply(404, { error: 'Not a partner endpoint' });
-                } catch (e) { reply(400, { error: e?.message || 'Bad request' }); }
+                try { const r = await partnerLink.receive(JSON.parse(Buffer.concat(chunks).toString('utf8'))); reply(r.status, r.body); } catch (e) { reply(e.status || 400, { error: e instanceof SyntaxError ? 'Bad request' : e.message }); }
             });
             return;
         }
@@ -21171,55 +21142,98 @@ happens until someone clicks it.
             return;
         }
         if (parsedUrl.pathname === '/api/partners' && req.method === 'GET') {
-            const list = partners.list().map((p) => ({ ...p, shared: p.shared.map((x) => ({ ...x, name: getSessionDisplayName(x.internalName) || x.internalName })) }));
+            const list = partners.list().map(({ fp, ...p }) => ({ ...p, safety: partnerLink.safetyNumber(fp), shared: p.shared.map((x) => ({ ...x, name: getSessionDisplayName(x.internalName) || x.internalName })) }));
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: true, self: partnerSelf(), partners: list }));
             return;
         }
         if (parsedUrl.pathname === '/api/partners/sessions' && req.method === 'GET') {
             try {
-                const r = await callPartner(String(parsedUrl.query.partner || ''), 'GET', '/api/partner/sessions');
+                const r = await partnerLink.call(String(parsedUrl.query.partner || ''), '/sessions', {});
                 res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
             } catch (e) { res.writeHead(e.status || 502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
             return;
         }
-        if (/^\/api\/partners\/(invite|accept|remove|pause|share)$/.test(parsedUrl.pathname) && req.method === 'POST') {
+        // Asked from the command line, waiting for its person (below).
+        if (parsedUrl.pathname === '/api/partners/asked' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(partnerLink.askState(String(parsedUrl.query.id || ''))));
+            return;
+        }
+        if (parsedUrl.pathname === '/api/partners/approvals' && req.method === 'GET') {
+            const held = partners.held().map((m) => ({ id: m.id, kind: 'message', partner: m.partner, session: getSessionDisplayName(m.target) || m.target, from: m.from, text: m.text, at: m.at }));
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, approvals: [...partnerLink.waiting(), ...held] }));
+            return;
+        }
+        if (/^\/api\/partners\/(invite|accept|remove|pause|share|answer)$/.test(parsedUrl.pathname) && req.method === 'POST') {
             let body = '';
             req.on('data', (c) => { body += c; if (body.length > 16 * 1024) req.destroy(); });
             req.on('end', async () => {
                 const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
-                // Pairing and sharing are its person's to decide, never an agent's.
+                // Pairing and sharing are its person's to decide, never an
+                // agent's. A person is someone signed in to hop in a browser or
+                // the app; the command line is any program on this machine, so
+                // what it asks for waits for them.
                 if (resolveActor(req) === 'agent') return reply(403, { error: 'Partners are set up by the person, not an agent' });
+                const signedIn = auth.via === 'cookie';
+                const decide = async (kind, about, run) => {
+                    if (signedIn) return reply(200, { ok: true, ...(await run()) });
+                    const id = partnerLink.ask(kind, about, run);
+                    log(`[partner] ${kind}${about.partner ? ` ${about.partner}` : ''}: waiting for approval in hop`, CYAN);
+                    reply(202, { ok: true, waiting: id });
+                };
                 try {
                     const input = body ? JSON.parse(body) : {};
                     const op = parsedUrl.pathname.split('/').pop();
+                    const name = String(input.name || '');
+                    if (op === 'answer') {
+                        if (!signedIn) return reply(403, { error: 'Only someone signed in to hop in a browser or the app can approve this' });
+                        const id = String(input.id || ''), yes = input.yes === true;
+                        if (id.startsWith('pm_')) {
+                            // Nobody there to hear it: it goes on waiting.
+                            const m = partners.held().find((x) => x.id === id);
+                            if (yes && m && (await sessionEntryAndPhase(m.target)).entry?.live !== true) return reply(409, { error: `${getSessionDisplayName(m.target) || m.target} is not running. Start it, then deliver this` });
+                            const out = partners.decide(id, yes);
+                            if (!out) return reply(404, { error: 'That message is no longer waiting' });
+                            const failed = [];
+                            for (const m of out) { const r = await queuePartnerMessage(m.partner, m.target, m.from, m.text); if (r.status !== 200) failed.push(r.body.error); }
+                            return failed.length ? reply(409, { error: `Not delivered: ${failed[0]}` }) : reply(200, { ok: true });
+                        }
+                        const r = await partnerLink.answer(id, yes);
+                        if (!r) return reply(404, { error: 'That request is no longer waiting' });
+                        return reply(r.error ? 409 : 200, r.error ? { error: r.error } : { ok: true, name: r.name, safety: r.safety });
+                    }
                     if (op === 'invite') {
-                        const self = partnerSelf();
-                        const code = partners.invite(String(input.name || ''), self.url, self.name);
-                        log(`[partner] invited ${input.name}`, CYAN);
-                        return reply(200, { ok: true, code, self });
+                        if (!partnersLib.NAME_RE.test(name)) return reply(400, { error: 'A partner name is lowercase letters, digits and dashes' });
+                        return await decide('invite', { partner: name }, async () => { const code = partnerLink.invite(name); log(`[partner] invited ${name}`, CYAN); return { code, self: partnerSelf() }; });
                     }
                     if (op === 'accept') {
-                        const a = partners.prepareAccept(input.code, input.name);
-                        const self = partnerSelf();
-                        if (!/^https:\/\//.test(String(self.url || ''))) return reply(409, { error: 'This hop has no public https address for the partner to call back' });
-                        const r = await fetch(a.url + '/api/partner/hello', { method: 'POST', headers: { 'content-type': 'application/json', 'x-hop-partner-token': a.outToken }, body: JSON.stringify({ url: self.url, token: a.inToken }), signal: AbortSignal.timeout(15_000) });
-                        const d = await r.json().catch(() => ({}));
-                        if (!r.ok) return reply(502, { error: `The other hop said no: ${d.error || r.status}` });
-                        partners.commitAccept({ ...a, toldUrl: self.url });
-                        log(`[partner] paired with ${a.name} (${a.url})`, GREEN);
-                        return reply(200, { ok: true, name: a.name, theirNameForYou: d.name || null });
+                        const inv = partners.readInvite(input.code, input.name);
+                        return await decide('pair', { partner: inv.name, url: inv.url }, () => partnerLink.accept(input.code, input.name));
                     }
-                    if (op === 'remove') return reply(partners.remove(String(input.name || '')) ? 200 : 404, { ok: true });
-                    if (op === 'pause') return reply(partners.setPaused(String(input.name || ''), input.paused !== false) ? 200 : 404, { ok: true });
+                    if (op === 'remove') return reply(partners.remove(name) ? 200 : 404, { ok: true });
+                    if (op === 'pause') {
+                        if (!partners.get(name)) return reply(404, { error: `No partner named ${name}` });
+                        if (input.paused !== false) { partners.setPaused(name, true); return reply(200, { ok: true }); }
+                        return await decide('resume', { partner: name }, async () => { partners.setPaused(name, false); return {}; });
+                    }
                     if (op === 'share') {
                         const target = resolveSessionInternalName(input.session, input.session);
                         if (!target || !getEffectiveSessionConfig(target)) return reply(404, { error: `No session ${input.session}` });
-                        partners.share(target, String(input.partner || ''), input.on !== false, input.about);
-                        log(`[partner] ${getSessionDisplayName(target) || target}: ${input.on !== false ? 'shared with' : 'no longer shared with'} ${input.partner}`, CYAN);
-                        return reply(200, { ok: true });
+                        const partner = String(input.partner || ''), on = input.on !== false, shown = getSessionDisplayName(target) || target;
+                        const p = partners.get(partner);
+                        if (!p) return reply(404, { error: `No partner named ${partner}` });
+                        const run = async () => {
+                            partners.share(target, partner, on, input.about);
+                            log(`[partner] ${shown}: ${on ? 'shared with' : 'no longer shared with'} ${partner}`, CYAN);
+                            return {};
+                        };
+                        if (!on) { await run(); return reply(200, { ok: true }); }
+                        if (!p.keys) await partnerLink.secure(partner);
+                        return await decide('share', { partner, session: shown, about: String(input.about || '').slice(0, 200) }, run);
                     }
-                } catch (e) { reply(400, { error: e?.message || 'Bad request' }); }
+                } catch (e) { reply(e.status || 400, { error: e?.message || 'Bad request' }); }
             });
             return;
         }
@@ -21240,7 +21254,7 @@ happens until someone clicks it.
                         }
                         const text = String(input.text || '').replace(/[\r\n]+$/, '');
                         try {
-                            const r = await callPartner(pm[1], 'POST', '/api/partner/send', { to: pm[2], from: fromS ? (getSessionDisplayName(fromS) || fromS) : null, text });
+                            const r = await partnerLink.call(pm[1], '/send', { to: pm[2], from: fromS ? (getSessionDisplayName(fromS) || fromS) : null, text });
                             if (r.status === 200) {
                                 logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromS, to: null, text: `[to ${pm[2]} on ${pm[1]}'s hop] ${text}`, at: Date.now(), status: 'delivered', deliveredAt: Date.now() });
                                 log(`[partner] ${fromS ? (getSessionDisplayName(fromS) || fromS) : 'you'} → ${pm[1]}/${pm[2]}: sent`, CYAN);
@@ -24784,20 +24798,31 @@ async function partnerCommand(args) {
         const r = await fetch(`http://127.0.0.1:${st.port}${p}`, { method, headers: { authorization: `Bearer ${st.sessionSecret}`, 'content-type': 'application/json', 'x-hop-via': 'cli', 'x-hop-actor': 'user' }, body: body ? JSON.stringify(body) : undefined });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) { log(d.error || `failed (${r.status})`, RED); process.exit(1); }
-        return d;
+        if (!d.waiting) return d;
+        // Its person's to approve, signed in to hop: wait for them.
+        log('Waiting for your approval: open hop in a browser or the app and answer the request there.', YELLOW);
+        for (;;) {
+            await sleepMs(1500);
+            const a = await call('GET', `/api/partners/asked?id=${encodeURIComponent(d.waiting)}`);
+            if (a.state === 'waiting' || a.state === 'running') continue;
+            if (a.state === 'done') return a.result;
+            log(a.state === 'declined' ? 'Declined in hop. Nothing changed.' : a.state === 'failed' ? a.result?.error || 'It did not work' : 'Nobody answered in time. Nothing changed.', RED);
+            process.exit(1);
+        }
     };
     if (sub === 'invite' && a1) {
         const d = await call('POST', '/api/partners/invite', { name: a1 });
-        log(`Give ${a1} this code. On their hop they run (it works once; their agents can message only sessions you share):`, GREEN);
+        log(`Give ${a1} this code. On their hop they run (it works once, within a week; their agents can message only sessions you share):`, GREEN);
         log(`\n  hop partner accept ${d.code} ${d.self?.name || ''}\n`, RESET);
         return;
     }
     if (sub === 'accept' && a1) {
         const d = await call('POST', '/api/partners/accept', { code: a1, name: a2 });
+        log(`Safety number: ${d.safety} (theirs should read the same: hop partner ls)`, RESET);
         log(`Paired with ${d.name}. Share a session with them: hop share <session> ${d.name} "what it does"`, GREEN);
         return;
     }
-    if ((sub === 'rm' || sub === 'remove') && a1) { await call('POST', '/api/partners/remove', { name: a1 }); log(`Removed ${a1}: its token no longer works here.`, GREEN); return; }
+    if ((sub === 'rm' || sub === 'remove') && a1) { await call('POST', '/api/partners/remove', { name: a1 }); log(`Removed ${a1}: its messages are refused here.`, GREEN); return; }
     if ((sub === 'pause' || sub === 'resume') && a1) { await call('POST', '/api/partners/pause', { name: a1, paused: sub === 'pause' }); log(`${a1}: messages ${sub === 'pause' ? 'paused' : 'on again'}.`, GREEN); return; }
     if (sub === 'sessions' && a1) {
         const d = await call('GET', `/api/partners/sessions?partner=${encodeURIComponent(a1)}`);
@@ -24813,7 +24838,7 @@ async function partnerCommand(args) {
     if (sub === 'ls' || !sub) {
         const d = await call('GET', '/api/partners');
         if (!d.partners.length) log('No partners. Invite one with: hop partner invite <name>', RESET);
-        for (const p of d.partners) log(`  ${p.name.padEnd(16)} ${p.paired ? (p.paused ? YELLOW + 'paused' : GREEN + 'paired') : DIM + 'invited, not yet accepted'}${RESET}${p.shared.length ? ` · shared: ${p.shared.map((x) => x.name).join(', ')}` : ''}`, RESET);
+        for (const p of d.partners) log(`  ${p.name.padEnd(16)} ${p.paired ? (p.paused ? YELLOW + 'paused' : p.sealed ? GREEN + 'paired' : YELLOW + 'paired, but not secured: their hop needs an update') : DIM + 'invited, not yet accepted'}${RESET}${p.safety ? ` · safety number ${p.safety}` : ''}${p.shared.length ? ` · shared: ${p.shared.map((x) => x.name).join(', ')}` : ''}`, RESET);
         return;
     }
     log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions …   hop share|unshare <session> <partner>', RED);
@@ -26391,6 +26416,7 @@ async function main() {
         const r = await callLocalApi(state, '/api/sessions/send', 'POST', { name: to, text, agentOnly: true, fromSession: me.ok ? me.session : undefined });
         const d = r?.data || {};
         if (d.status === 'sent') { log(`Sent to ${to}.`, GREEN); process.exit(0); }
+        if (d.status === 'held') { log(`Sent to ${to}. It is the first message from here, so their person approves it before the agent there sees it.`, GREEN); process.exit(0); }
         if (d.status === 'queued') {
             log(`Queued for ${to}: hop types it when ${/input box/.test(d.reason || '') ? 'its input box is clear' : 'its turn ends'} (${d.id}).`, GREEN);
             process.exit(0);
@@ -29145,7 +29171,7 @@ async function main() {
         // and the session is idle. 15s is finer than any trigger needs.
         setTimeout(runCheckbackSweep, 20000).unref?.();
         setInterval(runCheckbackSweep, 15000).unref?.();
-        setInterval(() => { tellPartnersAddress().catch(() => { /* next round */ }); }, 60_000).unref?.();
+        setInterval(() => { partnerLink.round().catch(() => { /* next round */ }); }, 60_000).unref?.();
         // The account rotation (a no-op until it is turned on in Settings).
         setTimeout(runAccountSweep, 45000).unref?.();
         setInterval(runAccountSweep, ACCOUNT_SWEEP_MS).unref?.();

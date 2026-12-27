@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { DesktopView } from "./components/DesktopView";
+import { PartnerApprovals } from "./components/PartnerApprovals";
 import { UsagePage } from "./components/UsagePage";
 import "./styles.css";
 
@@ -27,7 +28,7 @@ if (container) {
     <React.StrictMode>
       {desktopOnly
         ? <DesktopView wsBase={`${protocol === "https:" ? "wss" : "ws"}://${host}/ws`} onClose={closeDesktopOnly} />
-        : usageOnly ? <UsagePage /> : <App />}
+        : usageOnly ? <UsagePage /> : <><App /><PartnerApprovals /></>}
     </React.StrictMode>
   );
 }

@@ -23,3 +23,9 @@ jobs:
         run: npm test
       - name: hay unit tests (shared, server, web)
         run: npm --prefix hay run test:unit
+      # Partner links use post-quantum algorithms Node has from 24.7.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Partner link tests
+        run: node --test tests/partners.unit.test.cjs

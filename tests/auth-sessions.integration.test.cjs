@@ -24,6 +24,7 @@ const HOP_BIN = path.join(__dirname, '..', 'hop');
 async function writeFakeCloudflared(binPath, logPath) {
   const script = [
     '#!/usr/bin/env bash',
+    '[ "$1" = --version ] && { echo "cloudflared version 2026.1.0"; exit 0; }',
     `LOG_FILE="${logPath}"`,
     'TS=$(date +%s)',
     'echo "2024-01-01T00:00:00Z INF tunnel URL https://test-${TS}.trycloudflare.com" >&2',
@@ -148,6 +149,8 @@ class Daemon {
         if (pid > 0) { try { process.kill(pid, 'SIGTERM'); } catch (e) { } }
       } catch (e) { }
     }
+    // The fake tunnel, which outlives its daemon as the real one may: by this test's own folder.
+    if (this.fakeTunnel) spawn('pkill', ['-f', path.join(this.binDir, 'cloudflared')], { stdio: 'ignore' });
     if (!this.pid) return;
     try { process.kill(this.pid, 'SIGTERM'); } catch (e) { }
     const start = Date.now();
@@ -315,4 +318,88 @@ test('remote-access gate: the tunnel stays off without a password and opens with
     try { url = (await readState(opted.home)).url; } catch (e) { }
   }
   assert.match(String(url), /^https:\/\/test-\d+\.trycloudflare\.com$/, `tunnel opens with the opt-out, got ${url}`);
+});
+
+// Another person's hop (lib/partner-link.js), played here by the module itself:
+// the command line can only ask, someone signed in answers, and a sender's
+// first message waits for them.
+const partnerCrypto = require('../lib/partner-crypto');
+test('partners: sealed messages only; pairing, sharing and first messages need someone signed in', { skip: !partnerCrypto.supported() }, async (t) => {
+  const d = new Daemon({ HOP_ALLOW_TOTP_ONLY: '1' }, { fakeTunnel: true });
+  await d.start();
+  t.after(() => d.stop());
+  for (let i = 0; i < 75 && !d.state.url; i++) { await delay(200); d.state = await readState(d.home); }
+  const port = d.state.port;
+  const cli = { Authorization: `Bearer ${d.state.sessionSecret}`, 'x-hop-via': 'cli', 'x-hop-actor': 'user' };
+  const login = await request(port, { method: 'POST', path: '/api/login', body: { totp: await d.totp() } });
+  const person = { Cookie: `${COOKIE}=${cookieValue(login.headers['set-cookie']).value}` };
+  const post = (p, body, headers) => request(port, { method: 'POST', path: p, body, headers });
+  const waiting = async () => (await request(port, { path: '/api/partners/approvals', headers: person })).data.approvals;
+
+  // The other hop.
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'hop-partner-'));
+  const partners = require('../lib/partners').createPartners({ home });
+  const link = require('../lib/partner-link').createPartnerLink({
+    partners, home, self: () => ({ url: 'https://bea.example', name: 'bea' }), listShared: async () => [], deliver: async () => ({ status: 200, body: {} }),
+    fetch: async (u, o = {}) => {
+      const r = await request(port, { method: o.method || 'GET', path: new URL(u).pathname, body: o.body ? JSON.parse(o.body) : null });
+      return { ok: r.status === 200, status: r.status, json: async () => r.data };
+    }
+  });
+
+  // From the command line: a question, not a code. The command line cannot answer it.
+  const asked = await post('/api/partners/invite', { name: 'bea' }, cli);
+  assert.equal(asked.status, 202, JSON.stringify(asked.data));
+  assert.equal(asked.data.code, undefined);
+  assert.equal((await post('/api/partners/answer', { id: asked.data.waiting, yes: true }, cli)).status, 403);
+  assert.equal((await post('/api/partners/invite', { name: 'bea' }, { ...person, 'x-hop-actor': 'agent' })).status, 403);
+  assert.equal((await request(port, { path: '/api/partners', headers: cli })).data.partners.length, 0);
+  assert.deepEqual((await waiting()).map((a) => [a.kind, a.partner]), [['invite', 'bea']]);
+  const yes = await post('/api/partners/answer', { id: asked.data.waiting, yes: true }, person);
+  assert.equal(yes.status, 200, JSON.stringify(yes.data));
+  const done = (await request(port, { path: `/api/partners/asked?id=${asked.data.waiting}`, headers: cli })).data;
+  assert.equal(done.state, 'done');
+
+  const { name, safety } = await link.accept(done.result.code, 'ann');
+  assert.equal(name, 'ann');
+  const [p] = (await request(port, { path: '/api/partners', headers: cli })).data.partners;
+  assert.deepEqual([p.paired, p.sealed, p.safety], [true, true, safety]);
+
+  // A session to share. Its person shares it directly; the command line asks.
+  const made = await post('/api/sessions', { name: 'zz-poster', type: 'terminal', workspace: 'zz-work', cwd: d.tempDir, startRuntime: false }, person);
+  const id = made.data.internalName;
+  assert.ok(id, JSON.stringify(made.data));
+  assert.equal((await post('/api/partners/share', { session: id, partner: 'bea' }, cli)).status, 202);
+  assert.deepEqual((await link.call('ann', '/sessions', {})).body.sessions, []);
+  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'hello' })).status, 404, 'not shared');
+  assert.equal((await post('/api/partners/share', { session: id, partner: 'bea', about: 'the poster' }, person)).status, 200);
+  assert.deepEqual((await link.call('ann', '/sessions', {})).body.sessions.map((s) => [s.name, s.about]), [['zz-poster', 'the poster']]);
+
+  // The first message waits; later ones from the same sender do not.
+  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'hello' })).body.status, 'held');
+  const m = (await waiting()).find((a) => a.kind === 'message');
+  assert.deepEqual([m.partner, m.session, m.from, m.text], ['bea', 'zz-poster', 'sim', 'hello']);
+  // Not running: a yes delivers nothing and loses nothing.
+  assert.equal((await post('/api/partners/answer', { id: m.id, yes: true }, person)).status, 409);
+  assert.equal((await waiting()).some((a) => a.id === m.id), true);
+  const term = await post('/api/terminals/attach', { name: id }, person);
+  assert.equal(term.status, 200, JSON.stringify(term.data));
+  let ok;
+  for (let i = 0; i < 40; i++) { // (just started: the list of what runs is a moment behind)
+    ok = await post('/api/partners/answer', { id: m.id, yes: true }, person);
+    if (ok.status === 200) break;
+    await delay(250);
+  }
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'again' })).body.status, 'queued');
+  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'other', text: 'hi' })).body.status, 'held');
+
+  // A token, or nothing at all, opens nothing.
+  assert.equal((await post('/api/partner/send', { to: 'zz-poster', text: 'x' }, { 'x-hop-partner-token': 'hopp_' + 'x'.repeat(32) })).status, 426);
+  assert.equal((await post('/api/partner/sealed', { h: '{}', c: '' }, {})).status, 400);
+  assert.equal((await request(port, { path: '/api/partner/key' })).data.keys.v, 2);
+  for (const p of ['/api/partners', '/api/partners/approvals', '/api/partners/asked?id=x']) {
+    assert.match(String((await request(port, { path: p })).data), /<title>Verify Identity<\/title>/, `${p}: signed out, the sign-in page`);
+  }
+  await post('/api/sessions/delete', { internalName: id, name: 'zz-poster' }, person);
 });

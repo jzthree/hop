@@ -451,4 +451,10 @@ test("Claude's box scrolled by a tall message (top rule '↑ N more', no ❯ on 
   // No gap after the arrow, as another session drew it.
   const tight = screen.replace('─── ↑ 21 more ', '───↑ 8 more');
   assert.equal((await composer.readComposerFromSerialized(tight, 80, 20)).state.strategy, 'scrolled');
+  // A notice of Claude's written into that rule, cut off at the edge (2026-12-26).
+  const notice = screen.replace('─── ↑ 21 more ' + '─'.repeat(64), '─── ↑ 22 more  model some-model is not recognized as a known model or cust… ');
+  assert.notEqual(notice, screen);
+  const n = await composer.readComposerFromSerialized(notice, 80, 20);
+  assert.equal(n.state.strategy, 'scrolled');
+  assert.match(n.full.text, /^the third paragraph[\s\S]*Signed: lane B\.$/);
 });

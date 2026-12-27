@@ -147,3 +147,14 @@ test("terminal codes and control characters in a message never reach an agent's 
   assert.doesNotMatch(t, /[\x00-\x08\x0b-\x1f\x7f]/);
   assert.equal(cb.message.includes('\x07'), true, 'stored as written');
 });
+
+test('a prompt its person sent by hand is known as the message hop typed', () => {
+  const { isPromptOf } = require('../lib/messages');
+  const typed = '[hop message from session "a" (a Codex agent, not your user).] The long report,\nwith its second line and more words after it.';
+  assert.equal(isPromptOf(typed.replace(/\n/g, ' '), typed), true, 'whitespace aside');
+  assert.equal(isPromptOf(typed.slice(0, 90), typed), true, 'a record that keeps only its start');
+  assert.equal(isPromptOf(typed + ' and please be quick', typed), true, 'words added after it');
+  assert.equal(isPromptOf('[hop message', typed), false, 'too little to tell');
+  assert.equal(isPromptOf('something else entirely, long enough to compare with the message above it', typed), false);
+  assert.equal(isPromptOf('', typed), false);
+});

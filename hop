@@ -10188,6 +10188,7 @@ function sweepAnswers() {
         const askedOf = () => [...w.asked, ...loadAnswers().items.filter((x) => x.session === s).map((x) => ({ at: x.askedAt, text: x.question }))];
         const typedFor = () => [...(typedInputLog.get(s) || []), ...checkbackDeliveriesFor(s)];
         const notePromptSeen = (text, at) => {
+            settleSentByHand(s, text, at);
             const d = answers.describe(text, { at, typed: typedFor(), asked: askedOf() });
             w.asked = [...w.asked.filter((x) => at - x.at <= answers.REPEAT_WINDOW_MS), { at, text }].slice(-50);
             w.lastPromptAt = at;
@@ -11814,6 +11815,15 @@ function applyDelivery(cb, r, now, displayName) {
         if (cb.failures >= 3) { cb.status = 'failed'; cb.failedAt = now; }
     }
     return true;
+}
+// A message hop typed but could not see to send sat in the box, and its person
+// pressed Enter on it: it went. Still pending, it was typed in a second time.
+function settleSentByHand(session, prompt, at) {
+    const cb = loadCheckbacks().items.find((c) => c.session === session && c.status === 'pending' && c.failures > 0
+        && at >= (Number(c.firedAt) || Number(c.createdAt) || 0) && !deliveriesInFlight.has(c.id) && messages.isPromptOf(prompt, messages.typedText(c)));
+    if (!cb) return;
+    log(`[checkback] ${cb.id}: sent by hand from the input box`, DIM);
+    if (applyDelivery(cb, { ok: true }, at, getSessionDisplayName(session) || session)) saveCheckbacks();
 }
 // One session's runtime entry and agent phase, for a delivery outside the sweep.
 async function sessionEntryAndPhase(internalName) {

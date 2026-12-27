@@ -3003,6 +3003,49 @@ test('a reply on a view reaches the session that made it, and the turn it starts
   assert.ok(late.status === 409 || late.status === 404, JSON.stringify(late));
 });
 
+test('what is unread: kept per view, reset when published again; an agent is told the word and not the numbers', async () => {
+  const { execFile } = require('node:child_process');
+  const S = (method, p, body, h = userHeaders) => requestJson(state.port, state.sessionSecret, method, p, body, h);
+  const dir = path.join(hopHome, 'views', 'readprobe');
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'brief.html');
+  await fs.writeFile(file, 'v1');
+  await fs.writeFile(path.join(dir, '.meta.json'), JSON.stringify({ 'brief.html': { title: 'Morning brief' } }));
+  const index = () => fs.rm(path.join(hopHome, 'views', 'manifest.json'), { force: true });
+  await S('GET', '/api/views'); // the record starts, if it had not
+  const ahead = Math.floor(Date.now() / 1000) + 5;
+  await fs.utimes(file, ahead, ahead);
+  await index();
+  const state1 = async () => (await S('GET', '/api/views')).data.reads['readprobe/brief.html'];
+  const list = async (h, q = '') => (await S('GET', `/api/views/unread${q}`, null, h)).data.items.filter((i) => i.session === 'readprobe');
+  assert.equal(await state1(), 'unread');
+  assert.deepEqual((await list(userHeaders)).map((i) => [i.title, i.readState, i.visibleMs]), [['Morning brief', 'unread', 0]]);
+
+  const view = { session: 'readprobe', name: 'brief.html', mtime: ahead };
+  assert.equal((await S('POST', '/api/views/read', { ...view, state: 'read' }, agentHeaders)).status, 403);
+  assert.equal((await S('POST', '/api/views/read', { ...view, name: 'none.html' })).status, 404);
+  assert.equal((await S('POST', '/api/views/read', { ...view, opened: true, visibleMs: 3000, scrollPct: 20 })).data.state, 'skimmed');
+  assert.deepEqual(await list(userHeaders), []);
+  const asAgent = (await list(agentHeaders, '?includeSkimmed=1&since=24h'))[0];
+  assert.equal(asAgent.readState, 'skimmed');
+  assert.ok(!('visibleMs' in asAgent) && !('maxScrollPct' in asAgent));
+  assert.equal((await S('GET', '/api/views/unread?since=soon')).status, 400);
+  assert.equal((await S('POST', '/api/views/read', { ...view, visibleMs: 12000, scrollPct: 80 })).data.state, 'likely_read');
+
+  // Published again: unread, and a late word about the old copy is refused.
+  await fs.utimes(file, ahead + 9, ahead + 9);
+  await index();
+  assert.equal((await S('POST', '/api/views/read', { ...view, visibleMs: 9000 })).status, 409);
+  assert.equal(await state1(), 'unread');
+  const out = await new Promise((resolve) => execFile(process.execPath, [path.join(__dirname, '..', 'hop'), 'view', '--unread', '--since', '24h', '--json'],
+    { env: { ...daemonEnv }, timeout: 30000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr })));
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).find((i) => i.session === 'readprobe').title, 'Morning brief');
+  assert.equal((await fs.stat(path.join(hopHome, 'views-read.json'))).mode & 0o777, 0o600);
+  await fs.rm(dir, { recursive: true, force: true });
+  await index();
+});
+
 test('a view shared by its person opens for anyone with the link, sandboxed, until they stop', async () => {
   const sess = 'shareprobe';
   const dir = path.join(hopHome, 'views', sess);

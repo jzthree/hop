@@ -67,6 +67,7 @@ const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
 const viewShares = require('./lib/view-shares');
 const viewThreads = require('./lib/view-threads');
+const viewsRead = require('./lib/views-read');
 const composerLib = require('./lib/composer');
 const fileLocate = require('./lib/file-locate');
 const digestReads = require('./lib/digest-reads');
@@ -10165,6 +10166,25 @@ function loadViewThreads() {
     catch (e) { viewThreadsCache = viewThreads.emptyStore(); }
     return viewThreadsCache;
 }
+// Which views their person has likely read (lib/views-read.js).
+const VIEWS_READ_FILE = path.join(HOME_DIR, 'views-read.json');
+const viewsReadFile = storeFile(VIEWS_READ_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
+let viewsReadCache = null;
+function loadViewsRead() {
+    if (viewsReadCache) return viewsReadCache;
+    let raw = null;
+    try { raw = loadStoreFile(VIEWS_READ_FILE, 'items'); } catch (e) { /* the first run */ }
+    viewsReadCache = viewsRead.normalizeStore(raw);
+    // The start, kept: what is published from now on can be unread.
+    if (!raw?.items?.length) viewsReadFile.save(viewsReadCache);
+    return viewsReadCache;
+}
+/** The published views as listed, from the index file. */
+function listedViews() {
+    let body = null;
+    try { body = fs.readFileSync(path.join(VIEWS_DIR, 'manifest.json'), 'utf8'); } catch (e) { body = rebuildViewManifest(); }
+    try { return JSON.parse(body || '{}').items || []; } catch (e) { return []; }
+}
 const syncViewThreads = () => { if (viewThreads.syncStatus(loadViewThreads(), loadCheckbacks().items)) viewThreadsFile.save(loadViewThreads()); };
 const answersSince = Date.now();
 /**
@@ -18725,7 +18745,7 @@ happens until someone clicks it.
             // the token): this hop's outside address, not the one this
             // client happens to use (the Mac app reads hop over loopback).
             if (body && parsedUrl.pathname === '/api/views') {
-                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
+                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), reads: viewsRead.states(loadViewsRead(), d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(body || '{"items":[]}');
@@ -18863,9 +18883,44 @@ happens until someone clicks it.
             saveCheckbacks();
             const item = viewThreads.addReply(store, { id: `v_${crypto.randomBytes(6).toString('hex')}`, session: sess, name, text, to: target, message: cb.id, sent: message });
             viewThreadsFile.save(store);
+            viewsRead.note(loadViewsRead(), { session: sess, name, mtime: Math.floor(fs.statSync(path.join(VIEWS_DIR, sess, name)).mtimeMs / 1000) }, { replied: true });
+            viewsReadFile.save(loadViewsRead());
             log(`[views] reply on ${sess}/${name}: ${cb.id}`, DIM);
             respond(200, { ok: true, item: { id: item.id, role: 'user', text: item.text, at: item.at, status: item.status } });
             void attemptQueuedNow(cb);
+            return;
+        }
+        // What its person saw of a view, from the reader; or their own word
+        // for it. POST {session, name, mtime, opened?, visibleMs?, scrollPct?, state?}
+        if (parsedUrl.pathname === '/api/views/read' && req.method === 'POST') {
+            const respond = (status, payload) => {
+                res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify(payload));
+            };
+            if (resolveActor(req) === 'agent') return respond(403, { error: 'What has been read is its person\'s to say.' });
+            const input = await readRequestJson(req) || {};
+            const sess = path.basename(String(input.session || '')), name = path.basename(String(input.name || ''));
+            let mtime = null;
+            try { if (sess && name && !name.startsWith('.')) mtime = Math.floor(fs.statSync(path.join(VIEWS_DIR, sess, name)).mtimeMs / 1000); } catch (e) { /* gone */ }
+            if (mtime === null) return respond(404, { error: 'No such view' });
+            // About a copy published over since: not what is there now.
+            if (Number.isFinite(input.mtime) && input.mtime !== mtime) return respond(409, { error: 'Published again since' });
+            const store = loadViewsRead();
+            viewsRead.note(store, { session: sess, name, mtime }, input);
+            viewsReadFile.save(store);
+            return respond(200, { ok: true, state: viewsRead.stateOf(store, { session: sess, name, mtime }) });
+        }
+        // What is not read yet, newest first: ?since=24h &includeSkimmed=1.
+        // An agent (asked to sum them up) gets the word, not the numbers.
+        if (parsedUrl.pathname === '/api/views/unread' && req.method === 'GET') {
+            const since = parsedUrl.query.since ? checkbacks.parseDuration(String(parsedUrl.query.since)) : 0;
+            const bad = parsedUrl.query.since && !since;
+            const items = bad ? [] : viewsRead.unread(loadViewsRead(), listedViews(), {
+                since: since ? Date.now() - since : 0, skimmed: parsedUrl.query.includeSkimmed === '1', numbers: resolveActor(req) !== 'agent'
+            });
+            const who = viewSenders(items);
+            res.writeHead(bad ? 400 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(bad ? { error: 'since is a duration: 90m, 24h, 3d' } : { items: items.map((i) => ({ ...i, sessionName: who[i.session]?.name || i.session, agent: who[i.session]?.agent || null })) }));
             return;
         }
         // ---- Files from a session: the Views shelf (lib/session-files.js) ----
@@ -26740,7 +26795,8 @@ async function main() {
         };
         const title = flagValue('--title') || '';
         const stdinName = flagValue('--name');
-        const wantList = argv.includes('--list');
+        const wantList = argv.includes('--list') || argv.includes('--unread');
+        const sinceArg = flagValue('--since');
         const removals = argv.reduce((acc, a, i) => (a === '--rm' && argv[i + 1] ? acc.concat(argv[i + 1]) : acc), []);
         const wantSessionArg = flagValue('--session');
         // A human types the display name; publications are keyed by the
@@ -26760,7 +26816,7 @@ async function main() {
         }
         const nebulaUrlArg = flagValue('--nebula-url');
         const consumed = new Set(['--title', title, '--name', stdinName, '--session', wantSessionArg,
-                                  '--nebula-url', nebulaUrlArg, '--list', '--rm', ...removals]);
+                                  '--nebula-url', nebulaUrlArg, '--since', sinceArg, '--list', '--rm', ...removals]);
         const files = argv.filter((a) => !consumed.has(a) && (a === '-' || !a.startsWith('-')));
         // WHICH session a result belongs to is the whole filing system: the
         // chip that lights, the panel it appears in, the conversation it
@@ -26780,9 +26836,25 @@ async function main() {
         // — never a quiet write into another session's views.
         const session = wantSession || (callerSession().ok ? callerSession().session : '') || '';
         if (!wantSession && !session && !wantList) { callerSessionOrExplain('hop view'); process.exit(1); }
-        if (!wantSession && callerSession().note && callerSession().ok) log(callerSession().note, DIM);
+        if (!wantSession && callerSession().note && callerSession().ok && !argv.includes('--unread')) log(callerSession().note, DIM);
         const destDir = path.join(VIEWS_DIR, session);
 
+        if (argv.includes('--unread')) {
+            const st = isServerRunning();
+            if (!st) { printNotRunningError(); process.exit(1); }
+            const q = new URLSearchParams();
+            if (sinceArg) q.set('since', sinceArg);
+            if (argv.includes('--skimmed')) q.set('includeSkimmed', '1');
+            const got = await callLocalApi(st, `/api/views/unread?${q}`, 'GET');
+            if (got?.status !== 200 || !Array.isArray(got.data?.items)) { log(`hop view --unread: ${got?.data?.error || 'hop did not answer'}`, RED); process.exit(1); }
+            const items = got.data.items.filter((i) => !wantSession || i.session === wantSession);
+            if (argv.includes('--json')) { console.log(JSON.stringify(items, null, 2)); process.exit(0); }
+            if (!items.length) { log(`Nothing unread${sinceArg ? ` from the last ${sinceArg}` : ''}.`, DIM); process.exit(0); }
+            for (const i of items) {
+                console.log(`${i.sessionName}${i.agent ? ` (${i.agent})` : ''}: ${i.title || i.name}${i.readState === 'skimmed' ? '  [skimmed]' : ''}  ${i.session}/${i.name}`);
+            }
+            process.exit(0);
+        }
         if (wantList) {
             const items = (JSON.parse(rebuildViewManifest() || '{"items":[]}').items || [])
                 .filter((i) => argv.includes('--all') || i.session === session);
@@ -26967,6 +27039,7 @@ async function main() {
             log('Usage: hop view [--title "what this is"] <file...>', YELLOW);
             log('       hop view --name report.md --title "..." -     (read the file from stdin)', DIM);
             log('       hop view --list [--all]                        hop view --rm <name>', DIM);
+            log('       hop view --unread [--since 24h] [--skimmed] [--json]   what its person has not read', DIM);
             log('       hop view --share <file or name>   a public link (yours to make)   --unshare <name>', DIM);
             log('       hop view --clear [--all]     free the published copies (sources are never touched)', DIM);
             log('HTML, PDF, images, video, markdown — anything a browser renders.', DIM);
@@ -29384,7 +29457,7 @@ async function main() {
             shuttingDown = true;
             log(`Cleaning up...`, YELLOW);
             writeIdentitySnapshot('stop');
-            for (const f of [checkbackFile, messageLogFile, answersFile, viewThreadsFile]) f.flush();
+            for (const f of [checkbackFile, messageLogFile, answersFile, viewThreadsFile, viewsReadFile]) f.flush();
 
             stopTunnelHealthMonitor();
 

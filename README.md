@@ -494,6 +494,7 @@ hop view --title "Q3 analysis" report.html analysis.pdf
 generate_summary | hop view --name findings.md --title "What the profiler found" -
 hop view --list          # what this session published
 hop view --rm x.png      # unpublish
+hop view --unread --since 24h  # what you have not read yet, from every session
 hop view --share report.html   # publish, and make a public link
 hop view --unshare report.html # stop: the link no longer opens
 ```

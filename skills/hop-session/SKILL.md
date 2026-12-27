@@ -104,6 +104,13 @@ Re-running after updating the file re-publishes under the same link.
 `hop view --list` shows what this session has published; `hop view --rm
 <name>` unpublishes.
 
+Your person can reply to a view from the view itself. It reaches you as
+`[Reply on view "<title>" (<file>)]: …`: answer it as you would any message,
+and the last words of that turn are shown under the view, so make them the
+answer. Asked what they have not read yet, `hop view --unread --since 24h`
+lists it from every session (`--skimmed` adds what they only glanced at).
+Do not remind them of unread views unasked.
+
 A view can also be shared outside hop with a public link that opens without
 signing in. That is your person's decision, not yours: they press **Share**
 on it in Views, or run `hop view --share <file>` in their own terminal, and

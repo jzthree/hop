@@ -148,6 +148,34 @@ describe("ViewsPanel", () => {
     await waitFor(() => expect(posts.some(([u]) => u === "/api/views/threads/seen")).toBe(true));
   });
 
+  it("keeps what is unread per view: a dot, a filter, reported from the reader, marked by hand", async () => {
+    const posts: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/views/read") {
+        const b = JSON.parse(String(init!.body)) as Record<string, unknown>;
+        posts.push(b);
+        return { ok: true, json: async () => ({ ok: true, state: b.state === "unread" ? "unread" : b.state === "read" ? "likely_read" : "skimmed" }) };
+      }
+      return { ok: true, json: async () => ({ items, reads: { "Orion/agent-result.md": "unread", "Orion/views-test.html": "skimmed" } }) };
+    }));
+    // Looked at the list before: the other session's view is not news, and has no word of its own.
+    store.hop_views_seen = JSON.stringify({ Orion: 1786303213, Nebula: 1786299000 });
+    render(<ViewsPanel onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));
+    const dot = (text: string) => title(text).closest("a")!.querySelector(".views-dot")?.getAttribute("aria-label");
+    expect([dot("Views end-to-end"), dot("views-test.html"), dot("shot.png")]).toEqual(["Unread", "Skimmed", undefined]);
+    fireEvent.click(screen.getByRole("tab", { name: /^Unread/ }));
+    expect(document.querySelectorAll(".vg-card").length).toBe(1);
+    await openCard("Views end-to-end");
+    await waitFor(() => expect(posts[0]).toMatchObject({ session: "Orion", name: "agent-result.md", mtime: 1786303213, opened: true }));
+    // Read now, and still in the list it was opened from.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Mark read" })).toBeTruthy());
+    expect(screen.getByText("1 / 1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark unread" }));
+    await waitFor(() => expect(posts.filter((x) => x.state).map((x) => x.state)).toEqual(["read", "unread"]));
+  });
+
   it("filters by kind and searches by title, file or session", async () => {
     render(<ViewsPanel onClose={() => {}} />);
     await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));

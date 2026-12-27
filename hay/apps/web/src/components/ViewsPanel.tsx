@@ -6,6 +6,7 @@ import { PdfReader } from "./PdfReader";
 import { ZoomFrame } from "./ZoomFrame";
 import { ZoomImage } from "./ZoomImage";
 import { ViewReply, type ThreadCount } from "./ViewReply";
+import { postRead, useViewReading, type ReadState } from "../utils/viewReading";
 import { typingIn, zoomKey, type ZoomCommand } from "../utils/zoom";
 import { inMacApp, newPlace } from "../utils/nativeApp";
 
@@ -193,15 +194,15 @@ const kindTag = (item: ViewItem) => {
   return "FILE";
 };
 
-export type ViewFilter = "all" | "figures" | "docs" | "pages" | "live";
-export const filterOf = (item: { name: string; kind?: string }): Exclude<ViewFilter, "all"> => {
+export type ViewFilter = "all" | "unread" | "figures" | "docs" | "pages" | "live";
+export const filterOf = (item: { name: string; kind?: string }): Exclude<ViewFilter, "all" | "unread"> => {
   if (item.kind === "server") return "live";
   const ext = extOf(item.name);
   if (isImage(item.name) || isVideo(item.name) || isAudio(item.name)) return "figures";
   if (ext === "html" || ext === "htm") return "pages";
   return "docs";
 };
-const FILTERS: Array<[ViewFilter, string]> = [["all", "All"], ["figures", "Figures"], ["docs", "Docs"], ["pages", "Pages"], ["live", "Live"]];
+const FILTERS: Array<[ViewFilter, string]> = [["all", "All"], ["unread", "Unread"], ["figures", "Figures"], ["docs", "Docs"], ["pages", "Pages"], ["live", "Live"]];
 
 const AGENT_NAME: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
@@ -365,6 +366,14 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       || sessions.find((s) => (s.internalName || s.name).toLowerCase() === internalName.toLowerCase());
     return hit ? (hit.displayName || hit.name) : senders[internalName]?.name || internalName;
   };
+  // What has been read (see utils/viewReading): none for one published
+  // before hop kept track; those go by "new since last looked", as before.
+  const [reads, setReads] = useState<Record<string, ReadState>>({});
+  const readOf = (i: ViewItem): ReadState | undefined => (i.kind === "found" ? undefined : reads[`${i.session}/${i.name}`]);
+  const setReadOf = (i: { session: string; name: string }, s: ReadState) => setReads((cur) => (cur[`${i.session}/${i.name}`] === s ? cur : { ...cur, [`${i.session}/${i.name}`]: s }));
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  useViewReading(open && open.kind !== "found" ? open : null, previewRef, setReadOf);
+  const markRead = (i: ViewItem, state: "read" | "unread") => void postRead(i, { state }).then((s) => { if (s) setReadOf(i, s); });
   // The conversations on views (see ViewReply), for their cards.
   const [threads, setThreads] = useState<Record<string, ThreadCount>>({});
   const threadOf = (i: ViewItem) => (i.kind === "found" ? undefined : threads[`${i.session}/${i.name}`]);
@@ -375,7 +384,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
 
   const loadViews = () => fetch("/api/views", { cache: "no-store", credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }>; threads?: Record<string, ThreadCount> }) => {
+    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }>; threads?: Record<string, ThreadCount>; reads?: Record<string, ReadState> }) => {
+      if (d?.reads && typeof d.reads === "object") setReads(d.reads);
       if (d?.threads && typeof d.threads === "object") setThreads(d.threads);
       if (d?.senders && typeof d.senders === "object") setSenders(d.senders);
       if (typeof d?.shareBase === "string") setShareBase(d.shareBase);
@@ -431,20 +441,25 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
 
   const counts = useMemo(() => {
     const all = [...scoped, ...(found || [])];
-    const c: Record<ViewFilter, number> = { all: all.length, figures: 0, docs: 0, pages: 0, live: 0 };
+    const c: Record<ViewFilter, number> = { all: all.length, unread: all.filter((i) => readOf(i) === "unread").length, figures: 0, docs: 0, pages: 0, live: 0 };
     for (const i of all) c[filterOf(i)] += 1;
     return c;
-  }, [scoped, found]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, found, reads]);
 
+  // Read while the Unread list is up: stays in it, so ‹ › don't lose their place.
+  const keepUnread = useRef(new Set<string>());
+  if (filter !== "unread") keepUnread.current.clear();
+  else if (open) keepUnread.current.add(open.path);
   const matches = (i: ViewItem) => {
     const q = query.trim().toLowerCase();
-    return (filter === "all" || filterOf(i) === filter)
+    return (filter === "all" || (filter === "unread" ? readOf(i) === "unread" || i.path === open?.path || keepUnread.current.has(i.path) : filterOf(i) === filter))
       && (!q || (i.title || "").toLowerCase().includes(q) || i.name.toLowerCase().includes(q)
         || (i.file || "").toLowerCase().includes(q) || label(i.session).toLowerCase().includes(q));
   };
   const shown = useMemo(() => scoped.filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scoped, filter, query, sessions]);
+    [scoped, filter, query, sessions, reads, open]);
   const foundShown = useMemo(() => (found || []).filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [found, filter, query, sessions]);
@@ -622,7 +637,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     if (dirty) saveViewsSeen(seen);
   }, [items, scoped, effectiveScope]);
 
-  const isFresh = (i: ViewItem) => (i.mtime || 0) > (seenAtOpen[i.session] || 0);
+  const isFresh = (i: ViewItem) => (readOf(i) ? readOf(i) === "unread" : (i.mtime || 0) > (seenAtOpen[i.session] || 0));
 
   // Cards are real anchors: ⌘-click, middle-click and "copy link address"
   // keep their browser meaning; a plain click reads the result here.
@@ -785,7 +800,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
               <span className="vg-doc-title" aria-hidden="true">{i.title || i.name}</span>
               <span className="vg-doc-rule" aria-hidden="true" />
             </>)}
-        {i.kind !== "found" && isFresh(i) && <span className="views-dot" aria-label="New" />}
+        {i.kind !== "found" && isFresh(i) && <span className="views-dot" aria-label={readOf(i) ? "Unread" : "New"} />}
+        {readOf(i) === "skimmed" && <span className="views-dot skimmed" aria-label="Skimmed" title="Opened, not read through" />}
         {i.share && <span className="vg-shared" title="Shared with a public link">Shared</span>}
         {threadOf(i) && (
           <span className={"vg-thread" + (threadOf(i)!.unread ? " new" : "")}>
@@ -974,6 +990,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
                     title="Pin as a view: keep it in this session's Views" aria-label="Pin as a view"
                     onClick={() => pinFound(open)}>{pinning === open.id ? "…" : "Pin"}</button>
           )}
+          {open.kind !== "found" && (
+            <button type="button" className="views-act views-mark" onClick={() => markRead(open, readOf(open) === "likely_read" ? "unread" : "read")}
+                    title={readOf(open) === "likely_read" ? "Keep it among the unread, to come back to" : "Done with this one"}>
+              {readOf(open) === "likely_read" ? "Mark unread" : "Mark read"}
+            </button>
+          )}
           {open.kind !== "server" && open.kind !== "found" && open.kind !== "link" && (
             <button type="button" className={"views-act views-share" + (open.share ? " on" : "")}
                     aria-expanded={sharePanel === open.path}
@@ -1014,7 +1036,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
           {shareError && <span className="views-share-error" role="alert">{shareError}</span>}
         </div>
       )}
-      <div className="views-preview">{page}</div>
+      <div className="views-preview" ref={previewRef}>{page}</div>
       {navList.length > 1 && (
         // The neighbours, in the order ← → walks: where you are in the set.
         <div className="vg-strip" role="list" aria-label="Other views">
@@ -1089,7 +1111,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
           {(scoped.length > 0 || shelfHas) && (
             <div className="vg-bar">
               <div className="vg-filters" role="tablist" aria-label="Kind">
-                {FILTERS.filter(([f]) => f === "all" || counts[f] > 0).map(([f, name]) => (
+                {FILTERS.filter(([f]) => f === "all" || f === filter || counts[f] > 0).map(([f, name]) => (
                   <button key={f} type="button" role="tab" aria-selected={filter === f}
                           className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
                     {name}<span className="vg-filter-n">{counts[f]}</span>

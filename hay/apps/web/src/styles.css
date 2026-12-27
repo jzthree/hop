@@ -6521,6 +6521,8 @@ body.rail-resizing iframe, body.rail-resizing .xterm { pointer-events: none; }
 }
 .vg-doc-rule { margin-top: auto; width: 38%; height: 2px; border-radius: 1px; background: var(--card-line); }
 .vg-thumb .views-dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 4px; box-shadow: 0 0 0 2px var(--card-bg); }
+/* Opened, not read through: the dot's outline. */
+.vg-thumb .views-dot.skimmed { background: var(--card-bg); box-shadow: inset 0 0 0 2px var(--ink-muted), 0 0 0 2px var(--card-bg); }
 .vg-caption { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 2px; }
 .vg-caption .views-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vg-card.fresh .views-title { font-weight: 700; }
@@ -6559,6 +6561,7 @@ body.rail-resizing iframe, body.rail-resizing .xterm { pointer-events: none; }
 /* Who sent the result: read before anything else about it. */
 .views-nav-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 400; color: var(--ink); }
 .views-nav-from b { font-weight: 600; }
+.views-nav .views-act.views-mark { font: 600 12px/1.3 var(--font-sans); padding: 4px 8px; white-space: nowrap; }
 .views-nav .views-act.vg-reader-session {
   max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: 600 12px/1.3 var(--font-sans); padding: 4px 9px;

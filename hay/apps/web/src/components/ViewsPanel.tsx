@@ -377,7 +377,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // What the page on show asks of hop: its controls, a link, a message.
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [sentFromPage, setSentFromPage] = useState(0);
-  useViewBridge(open && !open.kind ? open : null, previewRef, {
+  useViewBridge(open && (!open.kind || open.kind === "file") ? open : null, previewRef, {
     open: (s, n) => {
       const hit = items?.find((i) => i.session === s && i.name === n);
       if (hit) setOpen(hit); else (window as { __hopOpenView?: OpenLinkedView }).__hopOpenView?.(s, n);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { clearMatches, findRanges, firstFrom, MAX_MATCHES, showMatches } from "../utils/frameFind";
 
 /**
@@ -32,6 +33,8 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
     if (!q.trim()) setFound(null);
     frameRef.current?.contentWindow?.postMessage({ hopView: 1, cmd: "find", q, dir, open: openRef.current }, "*");
   }, [frameRef]);
+  const speaksRef = useRef(false);
+  const onHello = useCallback(() => { speaksRef.current = true; }, []);
   const onFound = useCallback((hit: boolean) => {
     if (openRef.current && queryRef.current.trim()) setFound({ index: -1, total: hit ? 1 : 0 });
   }, []);
@@ -60,7 +63,8 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
 
   const show = useCallback(() => {
     openRef.current = true;
-    setOpen(true);
+    // Drawn before it is focused, also when the key came by message (a walled-off page).
+    flushSync(() => setOpen(true));
     window.setTimeout(() => { inputRef.current?.focus(); inputRef.current?.select(); if (queryRef.current) search(queryRef.current); }, 0);
   }, [search]);
 
@@ -101,7 +105,7 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       const frame = frameRef.current;
-      if (!frame || frame.offsetParent === null || !frameWindow()) return;
+      if (!frame || frame.offsetParent === null || !(frameWindow() || speaksRef.current)) return;
       const active = document.activeElement;
       const host = frame.closest(".views-panel, .app-page") || frame.parentElement;
       if (!(active === frame || (active && host?.contains(active)))) return;
@@ -139,5 +143,5 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
     </div>
   ) : null;
 
-  return { onLoad, bar, show, onKey, onFound };
+  return { onLoad, bar, show, onKey, onFound, onHello };
 }

@@ -1,6 +1,7 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef } from "react";
+import { ViewsPanel } from "../src/components/ViewsPanel";
 import { useViewBridge, type Proposal } from "../src/utils/viewBridge";
 
 const say = (source: Window | null, data: unknown) => act(async () => {
@@ -49,5 +50,29 @@ describe("what a page in the reader may ask of hop", () => {
     expect(open).not.toHaveBeenCalled();
     await say(w, { hopView: 1, op: "open", href: "/view/s_2/b.html/inline" });
     expect(open).toHaveBeenCalledWith("s_2", "b.html");
+  });
+
+  it("in Views: a published file's button shows its words, and Send sends them once", async () => {
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/views/reply") { sent.push(JSON.parse(String(init?.body))); return { ok: true, json: async () => ({ ok: true, item: { id: "v1", role: "user", text: "Run it", at: 1, status: "queued" } }) }; }
+      return { ok: true, json: async () => ({ items: url === "/api/views" ? [{ session: "s_1", name: "a.html", title: "A", kind: "file", path: "/view/s_1/a.html/inline", bytes: 1, mtime: 1 }] : [] }) };
+    }));
+    const { container } = render(<ViewsPanel session="s_1" item="a.html" onClose={() => {}} />);
+    await waitFor(() => expect(container.ownerDocument.querySelector("iframe.views-frame")).toBeTruthy());
+    const w = container.ownerDocument.querySelector<HTMLIFrameElement>("iframe.views-frame")!.contentWindow!;
+    // (Listening starts just after the frame is drawn; a real page is still loading then.)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    vi.spyOn(w, "postMessage").mockImplementation(() => {});
+    await say(w, { hopView: 1, id: 1, op: "send", text: "Run it" });
+    const asked = screen.getByRole("alertdialog", { name: "Send this?" });
+    expect(asked.textContent).toContain("Run it");
+    expect(sent).toHaveLength(0);
+    fireEvent.click(asked.querySelector("button.primary")!);
+    await waitFor(() => expect(sent).toEqual([{ session: "s_1", name: "a.html", text: "Run it", button: true }]));
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Send this?" })).toBeNull());
+    // ⌘F pressed inside the page: the bar opens with the cursor in it.
+    await say(w, { hopView: 1, op: "key", key: "f", mod: true });
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".frame-find input")));
   });
 });

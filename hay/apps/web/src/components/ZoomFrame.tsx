@@ -151,7 +151,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
       const m = e.data as { hopView?: number; op?: string; factor?: unknown; key?: unknown; mod?: unknown; shift?: unknown; hit?: unknown } | null;
       const w = frameRef.current?.contentWindow;
       if (!w || e.source !== w || !m || typeof m !== "object" || m.hopView !== 1) return;
-      if (m.op === "hello") w.postMessage({ hopView: 1, cmd: "reader" }, "*");
+      if (m.op === "hello") { find.onHello(); w.postMessage({ hopView: 1, cmd: "reader" }, "*"); }
       else if (m.op === "found") find.onFound(m.hit === true);
       else if (m.op === "zoom") {
         const f = Number(m.factor);
@@ -165,7 +165,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [bareKeys, command, find.onFound, find.onKey, zoomTo]);
+  }, [bareKeys, command, find.onFound, find.onHello, find.onKey, zoomTo]);
 
   // Over the frame's edge and the tools: a pinch zooms the page, not the window.
   const wrapRef = useRef<HTMLDivElement | null>(null);

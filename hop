@@ -21531,7 +21531,7 @@ happens until someone clicks it.
                     const ids = Array.isArray(input.ids) ? input.ids.map(String).slice(0, 5000) : null;
                     const session = typeof input.session === 'string' ? resolveSessionInternalName(input.session, input.session) || input.session : null;
                     let n;
-                    if (answersAct[1] === 'read') n = answers.markRead(loadAnswers(), { ids, session, all: input.all === true });
+                    if (answersAct[1] === 'read') n = answers.markRead(loadAnswers(), { ids, session, all: input.all === true, unread: input.unread === true });
                     else if (answersAct[1] === 'archive') n = answers.archive(loadAnswers(), { ids: ids || [], archived: input.archived !== false });
                     else {
                         if (input.from !== 'you' && input.from !== 'agents') throw new Error('from: you or agents');

@@ -174,6 +174,13 @@ describe("ViewsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
     fireEvent.click(await screen.findByRole("button", { name: "Mark unread" }));
     await waitFor(() => expect(posts.filter((x) => x.state).map((x) => x.state)).toEqual(["read", "unread"]));
+    // Read, and back in the list: still there until Unread is asked for again.
+    fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+    await screen.findByRole("button", { name: "Mark unread" });
+    fireEvent.click(screen.getByRole("button", { name: /Back/ }));
+    await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(1));
+    fireEvent.click(screen.getByRole("tab", { name: /^Unread/ }));
+    expect(document.querySelectorAll(".vg-card").length).toBe(0);
   });
 
   it("filters by kind and searches by title, file or session", async () => {

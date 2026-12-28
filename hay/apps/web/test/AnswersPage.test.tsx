@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnswersPage, type Answer } from "../src/components/AnswersPage";
 
@@ -43,6 +43,44 @@ describe("AnswersPage", () => {
     // hop's sender line is not part of the preview; the sender is the row's tag.
     expect(within(rows()[1]).getByText("plotter")).toBeTruthy();
     expect(within(rows()[1]).getByText("the plot moved")).toBeTruthy();
+  });
+
+  it("keeps the Unread list still while you read down it, and what you read in place when one arrives", async () => {
+    const list = [...answers];
+    let rev = 1;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const b = JSON.parse(String(init.body)) as { ids: string[]; unread?: boolean };
+        for (const id of b.ids) { const i = list.findIndex((x) => x.id === id); list[i] = { ...list[i], readAt: b.unread ? null : NOW }; }
+        rev++;
+      }
+      return { ok: true, json: async () => ({ rev: String(rev), answers: list.slice() }) };
+    }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      page({ initial: undefined });
+      await screen.findByRole("tab", { name: "From you 2" });
+      const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      // On show without a click: a newer answer goes above it, not over it.
+      expect(within(reader()).getByText("what was the final AUC?")).toBeTruthy();
+      list.push({ ...answers[1], id: "a4", question: "is it done?", answeredAt: NOW - M });
+      await poll();
+      expect(rows()).toHaveLength(4);
+      expect(within(reader()).getByText("what was the final AUC?")).toBeTruthy();
+      fireEvent.click(screen.getByRole("radio", { name: "Unread" }));
+      expect(rows()).toHaveLength(3);
+      for (const i of [0, 1, 2]) { fireEvent.click(rows()[i]); await poll(); expect(rows()).toHaveLength(3); }
+      expect(document.querySelectorAll(".ans-row.unread")).toHaveLength(0);
+      // To come back to.
+      fireEvent.click(within(reader()).getByRole("button", { name: "Mark unread" }));
+      expect(within(reader()).getByText("why is the validation loss flat?")).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "From you 1" })).toBeTruthy();
+      await poll();
+      // Asked for again: what is unread now.
+      fireEvent.click(screen.getByRole("radio", { name: "Unread" }));
+      expect(rows()).toHaveLength(1);
+      expect(within(rows()[0]).getByText("why is the validation loss flat?")).toBeTruthy();
+    } finally { vi.useRealTimers(); }
   });
 
   it("reads like mail: the list on the left, the one you pick on the right, read once opened, there until archived", () => {

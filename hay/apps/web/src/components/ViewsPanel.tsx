@@ -447,10 +447,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scoped, found, reads]);
 
-  // Read while the Unread list is up: stays in it, so ‹ › don't lose their place.
+  // What the Unread list has shown stays in it, read or not, until the list
+  // is left or asked for again: nothing goes while its person is at it.
   const keepUnread = useRef(new Set<string>());
   if (filter !== "unread") keepUnread.current.clear();
   else if (open) keepUnread.current.add(open.path);
+  const refilter = (f: ViewFilter) => { keepUnread.current.clear(); setFilter(f); if (f === filter) setReads((r) => ({ ...r })); };
   const matches = (i: ViewItem) => {
     const q = query.trim().toLowerCase();
     return (filter === "all" || (filter === "unread" ? readOf(i) === "unread" || i.path === open?.path || keepUnread.current.has(i.path) : filterOf(i) === filter))
@@ -460,6 +462,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const shown = useMemo(() => scoped.filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scoped, filter, query, sessions, reads, open]);
+  if (filter === "unread") for (const i of shown) keepUnread.current.add(i.path);
   const foundShown = useMemo(() => (found || []).filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [found, filter, query, sessions]);
@@ -1113,7 +1116,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
               <div className="vg-filters" role="tablist" aria-label="Kind">
                 {FILTERS.filter(([f]) => f === "all" || f === filter || counts[f] > 0).map(([f, name]) => (
                   <button key={f} type="button" role="tab" aria-selected={filter === f}
-                          className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
+                          className={filter === f ? "on" : ""} onClick={() => refilter(f)}>
                     {name}<span className="vg-filter-n">{counts[f]}</span>
                   </button>
                 ))}

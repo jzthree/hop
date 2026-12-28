@@ -152,10 +152,17 @@ export const AnswersPage = (p: Props) => {
     tabChosen.current = true;
     setTab(unreadCounts.you || !unreadCounts.agents ? "you" : "agents");
   }, [items === null]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Search looks through every view; otherwise the view says. The one being
-  // read stays in the Unread list once read (it would vanish under you).
-  const shown = searching ? inTab : inTab.filter((a) => inView(a, view) || (view === "unread" && a.id === selected && !a.archivedAt));
+  // Search looks through every view; otherwise the view says. As in a mail
+  // app, what the Unread list has shown stays in it once read, until you
+  // leave the list or ask for it again: nothing goes while you are at it.
+  const keep = useRef(new Set<string>());
+  const shown = searching ? inTab : inTab.filter((a) => inView(a, view) || (view === "unread" && keep.current.has(a.id) && !a.archivedAt));
+  if (!searching && view === "unread") for (const a of shown) keep.current.add(a.id);
   const current = shown.find((a) => a.id === selected) || (!narrow ? shown[0] : undefined) || null;
+  // The one on show without a click is held too: an answer arriving above
+  // it must not take its place while it is being read.
+  const first = !narrow && !shown.some((a) => a.id === selected) ? shown[0]?.id ?? null : null;
+  useEffect(() => { if (first) setSelected(first); }, [first]);
   const inboxUnread = inTab.filter((a) => !a.readAt && !a.archivedAt);
   const inboxRead = inTab.filter((a) => a.readAt && !a.archivedAt);
   const scopeName = p.scope ? nameOfKey(p.scope, inScope[0]?.sessionName) : null;
@@ -173,6 +180,8 @@ export const AnswersPage = (p: Props) => {
     const at = Date.now();
     if (ids.length) act("read", { ids }, (a) => (a.readAt ? a : { ...a, readAt: at }), ids);
   };
+  // To come back to: unread again, and still on show.
+  const markUnread = (a: Answer) => act("read", { ids: [a.id], unread: true }, (x) => ({ ...x, readAt: null }), [a.id]);
   const readOne = (a: Answer) => { if (!a.readAt) markRead([a.id]); };
   // After a turn leaves the list (archived, moved): the next one, as a mail app does.
   const leave = (a: Answer) => {
@@ -203,18 +212,21 @@ export const AnswersPage = (p: Props) => {
   };
   const switchTab = (t: AnswerTab) => {
     if (t === tab) return;
+    keep.current.clear();
     setTab(t);
     setSelected(null);
     setReading(false);
   };
   const switchView = (v: AnswerView) => {
+    keep.current.clear();
     setView(v);
     setSelected(null);
     setReading(false);
   };
 
   // Escape: out of the search, back to the list (narrow), or closed.
-  // ↑/↓ (or k/j) move through the list; e archives (or puts back); / searches.
+  // ↑/↓ (or k/j) move through the list; e archives (or puts back); u marks
+  // it unread (or read); / searches.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -235,6 +247,7 @@ export const AnswersPage = (p: Props) => {
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "/") { e.preventDefault(); searchRef.current?.focus(); return; }
       if (e.key === "e" && current && (!narrow || reading)) { e.preventDefault(); archive([current], !current.archivedAt); return; }
+      if (e.key === "u" && current && !current.archivedAt && (!narrow || reading)) { e.preventDefault(); if (current.readAt) markUnread(current); else readOne(current); return; }
       const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
       if (!step || !shown.length || (narrow && !reading && e.key.startsWith("Arrow"))) return;
       e.preventDefault();
@@ -321,6 +334,12 @@ export const AnswersPage = (p: Props) => {
           ? <button type="button" className="ans-btn primary" onClick={() => archive([current], false)}>Move to inbox</button>
           : <button type="button" className="ans-btn primary" title="Archive (e)" onClick={() => archive([current])}><ArchiveIcon /> Archive</button>}
         <button type="button" className="ans-btn" onClick={() => { readOne(current); p.onOpenSession(current.session); }}>Open session</button>
+        {!current.archivedAt && (
+          <button type="button" className="ans-btn" title={current.readAt ? "Keep it among the unread, to come back to (u)" : "Done with this one (u)"}
+                  onClick={() => (current.readAt ? markUnread(current) : readOne(current))}>
+            {current.readAt ? "Mark unread" : "Mark read"}
+          </button>
+        )}
         <button type="button" className="ans-btn quiet" title={tabOf(current) === "you" ? "Not your question: a loop, a schedule, an agent" : "Your own question"}
                 onClick={() => move(current)}>
           {tabOf(current) === "you" ? "Move to From agents" : "Move to From you"}

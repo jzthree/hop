@@ -218,3 +218,12 @@ test('news: your own questions answered since, unread, in order, cut short', () 
     assert.equal(got[0].answer.length, 300);
     assert.ok(got[0].answer.startsWith('a b'));
 });
+
+test('unread again, by hand: only these, only from the inbox', () => {
+    const s = emptyStore();
+    for (const id of ['a', 'b', 'c']) add(s, { id, session: 'x', question: 'q', askedAt: 1, answer: 'done', answeredAt: Date.now() });
+    markRead(s, { all: true }); archive(s, { ids: ['b'] });
+    assert.equal(markRead(s, { ids: ['a', 'b'], unread: true }), 1);
+    assert.equal(markRead(s, { all: true, unread: true }), 0);
+    assert.deepEqual(unreadBySession(s), { x: 1 });
+});

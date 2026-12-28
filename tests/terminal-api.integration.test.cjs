@@ -3099,7 +3099,7 @@ test('a page its person opens carries hop\'s script and keeps what they set; a p
   const at = (f) => `/view/${sess}/${f}/inline`;
   const opened = await raw(at('pick.html'), { 'sec-fetch-dest': 'document' });
   assert.ok(opened.body.startsWith(page), 'the page itself is untouched');
-  const src = /<script charset="utf-8" src="([^"]+)" data-hop-view-session="savedprobe" data-hop-view-name="pick\.html"/.exec(opened.body);
+  const src = /<script nonce="[^"]+" charset="utf-8" src="([^"]+)" data-hop-view-session="savedprobe" data-hop-view-name="pick\.html"/.exec(opened.body);
   assert.ok(src, opened.body);
   assert.equal(Number(opened.headers['content-length']), Buffer.byteLength(opened.body));
   const js = await raw(src[1]);
@@ -3111,6 +3111,19 @@ test('a page its person opens carries hop\'s script and keeps what they set; a p
   assert.match(shell.body, /fig\.png\/inline\?raw=1/);
   assert.equal((await raw(at('fig.png'), { 'sec-fetch-dest': 'image' })).body, 'png');
   assert.equal((await raw(`${at('fig.png')}?raw=1`, { 'sec-fetch-dest': 'document' })).body, 'png');
+  // A page with code of its own: walled off, however it is asked for.
+  const code = '<!doctype html><script>fetch("/api/sessions")</script>';
+  await fs.writeFile(path.join(dir, 'code.html'), code);
+  await fs.writeFile(path.join(dir, 'x.svg'), '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>');
+  const csp = (r) => String(r.headers['content-security-policy'] || '');
+  const top = await raw(at('code.html'), { 'sec-fetch-dest': 'document' });
+  assert.ok(!top.body.includes('/api/sessions'));
+  assert.match(top.body, /sandbox="allow-scripts/);
+  for (const r of [await raw(at('code.html'), { 'sec-fetch-dest': 'iframe' }), await raw(`${at('code.html')}?raw=1`, { 'sec-fetch-dest': 'document' }), await raw(at('code.html')), await raw(at('x.svg'), { 'sec-fetch-dest': 'document' })]) {
+    assert.match(csp(r), /^sandbox allow-scripts/);
+    assert.doesNotMatch(csp(r), /same-origin/);
+  }
+  assert.match(csp(opened), /^script-src 'nonce-/);
   // Bytes for a program, a download, an agent, and anyone with a public link.
   assert.equal((await raw(at('pick.html'))).body, page);
   assert.equal((await raw(`${at('pick.html')}?download=1`, { 'sec-fetch-dest': 'document' })).body, page);

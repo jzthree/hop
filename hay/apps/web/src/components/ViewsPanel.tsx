@@ -7,6 +7,7 @@ import { ZoomFrame } from "./ZoomFrame";
 import { ZoomImage } from "./ZoomImage";
 import { ViewReply, type ThreadCount } from "./ViewReply";
 import { postRead, useViewReading, type ReadState } from "../utils/viewReading";
+import { useViewBridge, type OpenView as OpenLinkedView, type Proposal } from "../utils/viewBridge";
 import { typingIn, zoomKey, type ZoomCommand } from "../utils/zoom";
 import { inMacApp, newPlace } from "../utils/nativeApp";
 
@@ -373,6 +374,15 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const setReadOf = (i: { session: string; name: string }, s: ReadState) => setReads((cur) => (cur[`${i.session}/${i.name}`] === s ? cur : { ...cur, [`${i.session}/${i.name}`]: s }));
   const previewRef = useRef<HTMLDivElement | null>(null);
   useViewReading(open && open.kind !== "found" ? open : null, previewRef, setReadOf);
+  // What the page on show asks of hop: its controls, a link, a message.
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [sentFromPage, setSentFromPage] = useState(0);
+  useViewBridge(open && !open.kind ? open : null, previewRef, {
+    open: (s, n) => {
+      const hit = items?.find((i) => i.session === s && i.name === n);
+      if (hit) setOpen(hit); else (window as { __hopOpenView?: OpenLinkedView }).__hopOpenView?.(s, n);
+    },
+    propose: setProposal, sent: () => setSentFromPage((n) => n + 1) });
   const markRead = (i: ViewItem, state: "read" | "unread") => void postRead(i, { state }).then((s) => { if (s) setReadOf(i, s); });
   // The conversations on views (see ViewReply), for their cards.
   const [threads, setThreads] = useState<Record<string, ThreadCount>>({});
@@ -1057,6 +1067,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       )}
       {open.kind !== "found" && (
         <ViewReply key={open.path} session={open.session} name={open.name} to={label(open.session)}
+                   proposal={proposal} reloadKey={sentFromPage}
                    onCount={(c) => setThreads((cur) => ({ ...cur, [`${open.session}/${open.name}`]: c }))} />
       )}
     </div>

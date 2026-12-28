@@ -7650,6 +7650,8 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 .views-reply-status { font-weight: 400; }
 .views-reply-status.failed { color: #e5484d; }
 .views-reply-text { white-space: pre-wrap; }
+.views-reply-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid #7c3aed; border-radius: 10px; font: 400 13.5px/1.5 var(--font-sans); color: var(--ink); overflow-wrap: anywhere; }
+.views-reply-ask .views-reply-text { max-height: 30vh; overflow-y: auto; }
 .views-reply-row { display: flex; align-items: flex-end; gap: 8px; }
 .views-reply-row textarea {
   flex: 1; min-width: 0; box-sizing: border-box; resize: none; max-height: 140px; padding: 8px 10px; border-radius: 9px;

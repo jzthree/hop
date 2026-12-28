@@ -525,6 +525,12 @@ so a page can never act as your signed-in hop. Making a link is the
 person's call: an agent can publish a view but not share it (`hop view
 --share` refuses under an agent, and the API answers an agent with 403).
 
+A published page's own code cannot act as you. A page with scripts runs in an
+origin of its own, without your sign-in: it can keep the controls it marks
+(`data-hop-save`), open another view, and ask to message the session that made
+it (`data-hop-send`), which goes only once you confirm the words. On a page
+with no scripts, only hop's own runs, and one press of such a button sends.
+
 **Files from this session.** Agents forget `hop view`. Below what a session
 published, its Views also shelve the files its agent *wrote* (Claude's
 Write/Edit, Codex's patches, Antigravity's file tools) or *named* in its

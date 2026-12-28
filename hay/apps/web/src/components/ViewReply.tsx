@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Prose } from "../utils/prose";
 import { relativeTime } from "../utils/switcherModel";
+import type { Proposal } from "../utils/viewBridge";
 
 // Reply to a view, from the view: a line docked under whatever is being read
 // (a figure, a PDF, a page), sent to the session that made it as its person's
@@ -22,13 +23,17 @@ const STATUS: Record<string, string> = {
   failed: "not delivered: see the session's queue", cancelled: "taken back"
 };
 
-export const ViewReply = ({ session, name, to, onCount }: {
+export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadKey = 0 }: {
   session: string;
   name: string;
   /** Who it goes to, as they are called. */
   to: string;
   /** The conversation changed: what its card should say. */
   onCount?: (c: ThreadCount) => void;
+  /** Words a button on the page wants sent: shown, and sent only from here. */
+  proposal?: Proposal | null;
+  /** Changes when the page sent one itself. */
+  reloadKey?: number;
 }) => {
   const key = `${session}/${name}`;
   const [items, setItems] = useState<ThreadItem[]>([]);
@@ -82,6 +87,13 @@ export const ViewReply = ({ session, name, to, onCount }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, key]);
 
+  useEffect(() => {
+    if (!reloadKey) return;
+    setShut(false);
+    void load().then((l) => { if (l) show(l); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadKey]);
+
   // The newest at the foot of the list; the box as tall as what is in it.
   useLayoutEffect(() => { const l = listRef.current; if (l) l.scrollTop = l.scrollHeight; }, [items.length, shut]);
   useLayoutEffect(() => {
@@ -91,23 +103,28 @@ export const ViewReply = ({ session, name, to, onCount }: {
     if (b.scrollHeight) b.style.height = `${Math.min(b.scrollHeight + 2, 140)}px`;
   }, [text]);
 
+  // Resolves once hop has it; the error is on show either way.
+  const post = (said: string, button: boolean): Promise<void> => {
+    setSending(true);
+    setError(null);
+    return fetch("/api/views/reply", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, name, text: said, ...(button ? { button: true } : {}) })
+    }).then(async (r) => {
+      const d = await r.json().catch(() => null) as { ok?: boolean; item?: ThreadItem; error?: string } | null;
+      if (!r.ok || !d?.item) throw new Error(d?.error || "That didn't send. Try again.");
+      setShut(false);
+      show([...items, d.item]);
+    }).catch((x: Error) => {
+      const why = x instanceof TypeError ? `hop didn't answer. ${button ? "Press it again to try again." : "Your reply is still here; try again."}` : x.message;
+      setError(why);
+      throw new Error(why);
+    }).finally(() => setSending(false));
+  };
   const send = () => {
     const said = text.trim();
     if (!said || sending) return;
-    setSending(true);
-    setError(null);
-    fetch("/api/views/reply", {
-      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session, name, text: said })
-    }).then(async (r) => {
-      const d = await r.json().catch(() => null) as { ok?: boolean; item?: ThreadItem; error?: string } | null;
-      if (!r.ok || !d?.item) { setError(d?.error || "That didn't send. Try again."); return; }
-      drafts.delete(key);
-      setText("");
-      setShut(false);
-      show([...items, d.item]);
-    }).catch(() => setError("hop didn't answer. Your reply is still here; try again."))
-      .finally(() => setSending(false));
+    post(said, false).then(() => { drafts.delete(key); setText(""); }, () => { /* said above */ });
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") { e.preventDefault(); boxRef.current?.blur(); return; }
@@ -141,6 +158,16 @@ export const ViewReply = ({ session, name, to, onCount }: {
         </div>
       )}
       {error && <div className="views-share-error" role="alert">{error}</div>}
+      {proposal && (
+        <div className="views-reply-ask" role="alertdialog" aria-label="Send this?">
+          <div className="views-reply-who">This page wants to send to {to}:</div>
+          <div className="views-reply-text">{proposal.text}</div>
+          <div className="views-reply-row">
+            <button type="button" className="views-share-btn primary" disabled={sending} onClick={() => proposal.answer(post(proposal.text, true))}>Send</button>
+            <button type="button" className="views-share-btn quiet" autoFocus onClick={() => proposal.answer(null)}>Don't send</button>
+          </div>
+        </div>
+      )}
       <div className="views-reply-row">
         <textarea ref={boxRef} rows={1} value={text} aria-label={`Reply to ${to}`} placeholder={`Reply to ${to}`}
                   onChange={(e) => { setText(e.target.value); if (e.target.value) drafts.set(key, e.target.value); else drafts.delete(key); }}

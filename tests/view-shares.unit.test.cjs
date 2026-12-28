@@ -104,4 +104,7 @@ test('an agent above a command is found; the session terminal is where the searc
   // An agent beyond the session's terminal is not this command's.
   const outside = { 100: { ppid: 60, command: 'node hop' }, 60: { ppid: 50, command: 'node /r/scripts/pty-keeper.js' }, 50: { ppid: 1, command: 'claude' } };
   assert.equal(agentInAncestry({ pid: 100, readProc: (pid) => outside[pid] || null }), null);
+  // A chain that cannot be read to its end (ps too slow on a busy machine) is not a "no".
+  assert.equal(agentInAncestry({ pid: 100, readProc: () => null }), undefined);
+  assert.equal(agentInAncestry({ pid: 100, readProc: (pid) => (pid === 70 ? null : typed[pid]) }), undefined);
 });

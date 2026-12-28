@@ -151,6 +151,20 @@ often read inside hop's Views on a phone, so:
   nothing is sent to you when they change, and a reply on the view tells you
   when there are some. They are not kept on a public link. Never use them for
   passwords or keys.
+- **Buttons that reach you.** `<button data-hop-send="Approve the held-out
+  run">Approve</button>` sends those words to this session as a message from
+  your person, marked "Button pressed on view …", and your answer shows on the
+  page. Write the whole request into the attribute: it must make sense on its
+  own later. Good for a decision you are waiting on, the next step, or
+  "Explain this figure". A press is their word for exactly what it says, no
+  more; what needs their explicit approval elsewhere still does. On a public
+  link the buttons do nothing.
+- **Your own scripts run walled off.** A page with any `<script>` or `onclick`
+  cannot call hop's API, read cookies or keep `localStorage`; put the data in
+  the page, and use `data-hop-save` (or `hopView.get(name)` and
+  `hopView.set(name, value)`) for what should be kept. There a button's words
+  are shown to your person to confirm first; on a page with no script of its
+  own one press sends.
 - **Complete when it opens.** Lead with the answer, then the detail.
   Nothing waits for a scroll or a click to appear. Columns of digits get
   `font-variant-numeric: tabular-nums`.

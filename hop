@@ -3137,9 +3137,7 @@ function ownAddresses(req) {
 function serveViewerFile(req, res, target, o = {}) {
     const viewExt = path.extname(target).toLowerCase();
     const wantDownload = o.wantDownload === true;
-    const sandboxed = (type) => (o.sandbox && /^(text\/html|image\/svg\+xml)/.test(String(type || ''))
-        ? { 'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads' }
-        : {});
+    const sandboxed = (type) => (o.sandbox && /^(text\/html|image\/svg\+xml|text\/xml)/.test(String(type || '')) ? viewPage.WALLED : {});
     // /thumb: a small JPEG for the Views list. The list used to load
     // every image whole as its own thumbnail — 39 MB through the
     // tunnel to draw one screen of rows, with the view you picked
@@ -3203,8 +3201,9 @@ function serveViewerFile(req, res, target, o = {}) {
             try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
             html = renderMarkdown(`# ${caption}\n\n\`\`\`json\n${pretty}\n\`\`\``, caption, viewTheme);
         } else html = renderMarkdown(raw, caption, viewTheme);
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...sandboxed('text/html') });
-        res.end(html + (o.pageTail || ''));
+        // (hop drew it, every word escaped: no page of an agent's own making.)
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...(o.published ? {} : sandboxed('text/html')) });
+        res.end(html + (o.view ? viewPage.tail(o.view) : ''));
         return;
     }
     // Streamed, with Range support. iOS media playback (AVPlayer, and
@@ -3216,13 +3215,31 @@ function serveViewerFile(req, res, target, o = {}) {
     // has to fit in the daemon's heap per request.
     const viewType = STATIC_CONTENT_TYPES[viewExt] || 'application/octet-stream';
     const viewSize = fs.statSync(target).size;
+    // Opened by its person: hop's script, and the page's own code walled off
+    // (lib/view-page.js). Whole, never ranged. (Another encoding, or a huge
+    // one: as it is, below, all of it walled off.)
+    let raw8;
+    if (o.view && (viewExt === '.html' || viewExt === '.htm') && !wantDownload && viewSize <= 32 * 1024 * 1024
+        && (raw8 = fs.readFileSync(target), require('buffer').isUtf8(raw8))) {
+        const got = viewPage.page(ownAddressesRelative(raw8.toString('utf8'), o.ownHosts || []), o.view, { top: o.top, bare: o.bare });
+        const body = Buffer.from(got.body, 'utf8');
+        res.writeHead(200, {
+            ...got.headers,
+            'Content-Type': viewType,
+            'Content-Length': body.length,
+            'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`,
+            Vary: 'Sec-Fetch-Dest'
+        });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+    }
     // A page naming hop by another of its addresses: rewritten (see
     // ownAddressesRelative), whole — pages are not ranged.
     if ((viewExt === '.html' || viewExt === '.htm') && !wantDownload && o.ownHosts && viewSize <= 32 * 1024 * 1024) {
         const raw = fs.readFileSync(target);
         const lower = raw.toString('latin1').toLowerCase();
         if (o.ownHosts.some((h) => lower.includes(h))) {
-            const body = Buffer.from(ownAddressesRelative(raw.toString('utf8'), o.ownHosts) + (o.pageTail || ''), 'utf8');
+            const body = Buffer.from(ownAddressesRelative(raw.toString('utf8'), o.ownHosts), 'utf8');
             res.writeHead(200, {
                 ...sandboxed(viewType),
                 'Content-Type': viewType,
@@ -3232,22 +3249,6 @@ function serveViewerFile(req, res, target, o = {}) {
             res.end(req.method === 'HEAD' ? undefined : body);
             return;
         }
-    }
-    // hop's own script after the page (lib/view-page.js): whole, never ranged.
-    if (o.pageTail && (viewExt === '.html' || viewExt === '.htm') && !wantDownload) {
-        const tail = Buffer.from(o.pageTail, 'utf8');
-        res.writeHead(200, {
-            ...sandboxed(viewType),
-            'Content-Type': viewType,
-            'Content-Length': viewSize + tail.length,
-            'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`
-        });
-        if (req.method === 'HEAD') { res.end(); return; }
-        const page = fs.createReadStream(target, { end: Math.max(0, viewSize - 1) });
-        page.on('end', () => res.end(tail));
-        page.on('error', () => res.destroy());
-        page.pipe(res, { end: false });
-        return;
     }
     const rangeHeader = String(req.headers.range || '');
     const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
@@ -14877,6 +14878,20 @@ function readProcForIdentity(pid) {
         return { ppid: Number(m[1]) || 0, command: m[2], session, keeperSock };
     } catch (e) { return null; }
 }
+// Every process at once, for a check that must not guess: one `ps` with time
+// to answer on a busy machine, where one per ancestor would run out of it.
+function readProcSnapshot() {
+    if (process.platform === 'linux') return readProcForIdentity;
+    const procs = new Map();
+    try {
+        const out = execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024 });
+        for (const line of out.split('\n')) {
+            const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+            if (m) procs.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+        }
+    } catch (e) { /* unknown: the caller refuses */ }
+    return (pid) => procs.get(Number(pid)) || null;
+}
 function callerSession() {
     if (callerSessionMemo) return callerSessionMemo;
     const host = readHayHostStateFile();
@@ -18909,19 +18924,26 @@ happens until someone clicks it.
             // image or PDF opened by its link gets a page (lib/view-page.js).
             const viewSess = decodeURIComponent(viewMatch[1]), viewName = decodeURIComponent(viewMatch[2]);
             const viewEntry = readViewMeta(viewSess)[viewName] || {};
-            let pageTail = '';
+            let view = null;
             if ((!viewMatch[3] || viewMatch[3] === '/inline') && parsedUrl.query.download !== '1' && !viewEntry.kind
                 && viewPage.wantsPage(req.headers) && resolveActor(req) !== 'agent') {
-                pageTail = viewPage.tail({ session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess });
+                const url = `/view/${viewMatch[1]}/${viewMatch[2]}/inline`;
+                view = { session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess, title: viewEntry.title || viewName, url };
                 if (parsedUrl.query.raw !== '1' && viewPage.wantsShell(req.headers, viewExt)) {
-                    const html = viewPage.shell({ title: viewEntry.title || viewName, url: `/view/${viewMatch[1]}/${viewMatch[2]}/inline`, ext: viewExt, tail: pageTail });
+                    const html = viewPage.shell({ title: view.title, url, ext: viewExt, tail: viewPage.tail(view) });
                     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Sec-Fetch-Dest' });
                     res.end(req.method === 'HEAD' ? undefined : html);
                     return;
                 }
             }
+            // The phone app hands WebKit the page without its headers; one
+            // that says "2" takes the page around it, and the walls with it.
+            const bare = req.headers['x-hop-page'] === '2';
             serveViewerFile(req, res, target, {
-                pageTail,
+                view, bare,
+                top: bare || (req.headers['sec-fetch-dest'] === 'document' && parsedUrl.query.raw !== '1'),
+                // Published by an agent: never this hop's own code.
+                sandbox: true, published: true,
                 thumb: viewMatch[3] === '/thumb',
                 rawDownload: parsedUrl.query.download === '1',
                 wantDownload,
@@ -19106,7 +19128,7 @@ happens until someone clicks it.
             const { entry } = target ? await sessionEntryAndPhase(target) : { entry: null };
             if (!entry || entry.live !== true) return respond(409, { error: 'The session that made this view is closed. Open it to reply.' });
             if (!(readTurnInfo(target)?.agent || entry.agent)) return respond(409, { error: 'No agent is running in the session that made this view.' });
-            const message = viewThreads.messageFor({ title: readViewMeta(sess)[name]?.title, name, text, set: Object.keys(viewSaved.get(loadViewSaved(), sess, name).values).length });
+            const message = viewThreads.messageFor({ title: readViewMeta(sess)[name]?.title, name, text, button: input.button === true, set: Object.keys(viewSaved.get(loadViewSaved(), sess, name).values).length });
             let cb;
             try { cb = checkbacks.normalizeCheckback({ session: target, message, idle: true, queued: true, from: 'you', createdBy: 'user' }); }
             catch (e) { return respond(400, { error: e.message }); }
@@ -27179,7 +27201,11 @@ async function main() {
             if (argv.includes('--nebula')) { log('hop view --share: a Nebula notebook stays on its own server; share a file.', RED); process.exit(2); }
             if (wantShare) {
                 const agentAbove = process.env.CLAUDECODE === '1' || process.env.CLAUDE_CODE_SESSION_ID
-                    ? 'claude' : agentInAncestry({ pid: process.pid, readProc: readProcForIdentity });
+                    ? 'claude' : agentInAncestry({ pid: process.pid, readProc: readProcSnapshot() });
+                if (agentAbove === undefined) {
+                    log('hop view --share: could not tell whether an agent is running this, so nothing was shared. Try again, or press Share on it in Views.', RED);
+                    process.exit(1);
+                }
                 if (agentAbove) {
                     log('hop view --share: a public link is your person\'s decision, so an agent cannot make one.', RED);
                     log('  Publish without --share; your person can press Share on it in Views.', DIM);

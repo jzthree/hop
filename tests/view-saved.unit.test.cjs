@@ -53,3 +53,32 @@ test('an image or PDF opened by its link gets a page, but not on a phone, nor in
 test('a reply says where to read what was set on the page', () => {
     assert.equal(vt.messageFor({ title: 'Pick', name: 'pick.html', text: 'go', set: 2 }), '[Reply on view "Pick" (pick.html)]: go\n[They also set 2 controls on it: hop view --saved pick.html]');
 });
+
+test('a page with no code of its own runs only hop\'s script; one with code is walled off', () => {
+    const v = { session: 's', name: 'a.html', to: 'plots', title: 'T', url: '/view/s/a.html/inline' };
+    const still = vp.page('<!doctype html><p>on = 3</p>', v, { top: true });
+    const nonce = /script-src 'nonce-([^']+)'/.exec(still.headers['Content-Security-Policy'])[1];
+    assert.ok(still.body.startsWith('<!doctype html><p>on = 3</p>'));
+    assert.ok(still.body.includes(`<script nonce="${nonce}"`));
+    assert.notEqual(nonce, /nonce-([^']+)/.exec(vp.page('<p>', v).headers['Content-Security-Policy'])[1]);
+
+    for (const code of ['<script>x</script>', '<SCRIPT src=x></SCRIPT>', '<img src=x\nonerror=x()>', '<a href="JavaScript:x()">', '<iframe src="/">', '<object data=x>', '<svg onload=x>']) {
+        assert.equal(vp.isActive(code), true, code);
+        const framed = vp.page(`<!doctype html>${code}`, v);
+        assert.match(framed.headers['Content-Security-Policy'], /^sandbox /);
+        assert.doesNotMatch(framed.headers['Content-Security-Policy'], /same-origin|top-navigation/);
+        assert.ok(framed.body.startsWith('<!doctype html><script>'), 'the doctype stays first');
+    }
+    const top = vp.page('<!doctype html><script>steal()</script>', v, { top: true });
+    assert.ok(!top.body.includes('steal()'), 'its code is not in the page around it');
+    assert.match(top.body, /<iframe title="T" sandbox="allow-scripts/);
+    assert.doesNotMatch(top.body, /allow-same-origin|allow-top/);
+    // The phone app loads bytes: the walls are in them.
+    assert.match(vp.page('<!doctype html><p>', v, { top: true, bare: true }).body, /^<!doctype html><meta http-equiv="Content-Security-Policy"/);
+    const bare = vp.page('<!doctype html><script>steal("x")</script>', v, { top: true, bare: true }).body;
+    assert.match(bare, /srcdoc="[^"]*steal\(&quot;x&quot;\)/);
+});
+
+test('a pressed button says so', () => {
+    assert.equal(vt.messageFor({ title: 'Pick', name: 'pick.html', text: 'Run it', button: true }), '[Button pressed on view "Pick" (pick.html)]: Run it');
+});

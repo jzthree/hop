@@ -21,7 +21,8 @@ export const shownPct = (box: HTMLElement | null): number | null => {
   if (!frame) return 100;
   try {
     const doc = frame.contentDocument;
-    if (!doc) return null;
+    // Walled off: it says so itself (utils/viewBridge).
+    if (!doc) return frame.dataset.shownPct ? Number(frame.dataset.shownPct) : null;
     if (doc.readyState !== "complete" || doc.location.href === "about:blank") return 0;
     const el = doc.scrollingElement || doc.documentElement;
     return down(el, frame.contentWindow?.innerHeight || el.clientHeight);

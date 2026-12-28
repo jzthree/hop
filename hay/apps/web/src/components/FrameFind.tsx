@@ -26,26 +26,37 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
     } catch { return null; }
   }, [frameRef]);
 
+  // A page walled off from hop (lib/view-page.js) searches itself, and says
+  // only whether it found one.
+  const askPage = useCallback((q: string, dir: 0 | 1 | -1) => {
+    if (!q.trim()) setFound(null);
+    frameRef.current?.contentWindow?.postMessage({ hopView: 1, cmd: "find", q, dir, open: openRef.current }, "*");
+  }, [frameRef]);
+  const onFound = useCallback((hit: boolean) => {
+    if (openRef.current && queryRef.current.trim()) setFound({ index: -1, total: hit ? 1 : 0 });
+  }, []);
+
   const search = useCallback((q: string) => {
     const w = frameWindow();
-    if (!w) return;
+    if (!w) { askPage(q, 0); return; }
     const ranges = q.trim() ? findRanges(w.document, q) : [];
     rangesRef.current = ranges;
     indexRef.current = firstFrom(w, ranges);
     if (q.trim()) showMatches(w, ranges, indexRef.current); else clearMatches(w);
     setFound(q.trim() ? { index: indexRef.current, total: ranges.length } : null);
-  }, [frameWindow]);
+  }, [frameWindow, askPage]);
 
   const step = useCallback((dir: 1 | -1) => {
     const w = frameWindow();
-    if (!w || !queryRef.current.trim()) return;
+    if (!queryRef.current.trim()) return;
+    if (!w) { askPage(queryRef.current, dir); return; }
     // A page that redrew itself (an app moving between its own pages) is searched again.
     if (!rangesRef.current.length || rangesRef.current.some((r) => !r.startContainer.isConnected)) { search(queryRef.current); return; }
     const n = rangesRef.current.length;
     indexRef.current = (indexRef.current + dir + n) % n;
     showMatches(w, rangesRef.current, indexRef.current);
     setFound({ index: indexRef.current, total: n });
-  }, [frameWindow, search]);
+  }, [frameWindow, search, askPage]);
 
   const show = useCallback(() => {
     openRef.current = true;
@@ -57,10 +68,10 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
     openRef.current = false;
     setOpen(false);
     const w = frameWindow();
-    if (w) clearMatches(w);
+    if (w) clearMatches(w); else askPage("", 0);
     rangesRef.current = [];
     try { frameRef.current?.focus({ preventScroll: true }); } catch { /* gone */ }
-  }, [frameWindow, frameRef]);
+  }, [frameWindow, frameRef, askPage]);
 
   /** The find keys, wherever they are pressed: true when the key was one. */
   const onKey = useCallback((e: KeyboardEvent): boolean => {
@@ -102,7 +113,7 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
 
   useEffect(() => () => { detachRef.current?.(); detachRef.current = null; const w = frameWindow(); if (w) clearMatches(w); }, [frameWindow]);
 
-  const count = !found ? "" : found.total === 0 ? "No matches"
+  const count = !found ? "" : found.total === 0 ? "No matches" : found.index < 0 ? "Found"
     : `${found.index + 1} of ${found.total}${found.total >= MAX_MATCHES ? "+" : ""}`;
   const bar = open ? (
     <div className="frame-find" role="search">
@@ -128,5 +139,5 @@ export function useFrameFind(frameRef: RefObject<HTMLIFrameElement | null>) {
     </div>
   ) : null;
 
-  return { onLoad, bar, show };
+  return { onLoad, bar, show, onKey, onFound };
 }

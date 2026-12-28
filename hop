@@ -55,6 +55,7 @@ const agyFirstRun = require('./lib/agy-firstrun');
 const termInput = require('./lib/term-input');
 const agentSignin = require('./lib/agent-signin');
 const accountRemoval = require('./lib/account-removal');
+const { createShellProbes } = require('./lib/shell-probes');
 const { resolveCallerSession, sessionFromEnvLine, envFromLine, isPtyKeeper, agentInAncestry } = require('./lib/session-identity');
 const checkbacks = require('./lib/checkbacks');
 const claudeFirstRunLib = require('./lib/claude-firstrun');
@@ -12012,6 +12013,17 @@ const CHECKBACK_SWEEP_STUCK_MS = 10 * 60_000;
 // own queue (checkbacks.goalRunDue). (The env: tests, which cannot wait.)
 const GOAL_RUN_WAIT_MS = Number(process.env.HOP_GOAL_RUN_WAIT_MS) > 0 ? Number(process.env.HOP_GOAL_RUN_WAIT_MS) : checkbacks.GOAL_RUN_WAIT_MS;
 const GOAL_RUN_PER_SWEEP = 3;
+// The commands check-backs wait on, run beside the sweep (lib/shell-probes.js).
+const shellProbes = createShellProbes({ run: (cb) => runShellProbe(cb.trigger.command, cb.trigger.cwd), done: noteShellProbe });
+let shellProbeSave = null;
+function noteShellProbe(id, exit) {
+    const cb = loadCheckbacks().items.find((c) => c.id === id); // (as it is now: cancelled or sent meanwhile)
+    if (!cb || cb.status !== 'pending' || cb.trigger?.kind !== 'cmd') return;
+    const now = Date.now();
+    cb.trigger.nextCheck = now + (cb.trigger.everyMs || 60000);
+    if (!cb.firedAt && checkbacks.triggerFired(cb, { cmdExit: exit }, now)) cb.firedAt = now; // the next sweep delivers it
+    if (!shellProbeSave) shellProbeSave = setTimeout(() => { shellProbeSave = null; saveCheckbacks(); }, 1000);
+}
 let checkbackSweepBusy = false;
 let checkbackSweepStartedAt = 0;
 let checkbackSweepGen = 0;
@@ -12080,10 +12092,8 @@ async function runCheckbackSweep() {
             try {
                 if (t.kind === 'file') {
                     try { ctx.fileMtime = fs.statSync(t.path).mtimeMs; } catch (e) { ctx.fileMtime = null; }
-                } else if (t.kind === 'cmd' && checkbacks.cmdDue(cb, now)) {
-                    ctx.cmdExit = await runShellProbe(t.command, t.cwd);
-                    t.nextCheck = now + (t.everyMs || 60000);
-                    dirty = true;
+                } else if (checkbacks.cmdDue(cb, now)) {
+                    shellProbes.add(cb); // its answer comes in noteShellProbe
                 }
                 if (!cb.firedAt && checkbacks.triggerFired(cb, ctx, now)) { cb.firedAt = now; dirty = true; }
                 // A Codex goal run is never free between turns: what has

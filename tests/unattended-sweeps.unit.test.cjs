@@ -230,7 +230,7 @@ function messageSweep({ items, phase, goalRun }) {
     runShellProbe: async () => 1,
     agentScreenReady: async () => ({ ok: true }),
     sessionStillAtLimit: () => true,
-    heldAtLimit: () => null,
+    heldAtLimit: () => null, moveBeforeDelivery: async () => null,
     deliverIntoAgent: async (cb, entry, ph, opts) => { delivered.push(`${cb.id}:${opts && opts.intoGoalRun === true ? 'goal' : 'free'}`); return { ok: true }; },
     applyDelivery: (cb, r) => { if (r.ok) cb.status = 'delivered'; return true; },
     saveCheckbacks: () => {},

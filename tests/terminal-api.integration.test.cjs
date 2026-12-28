@@ -2348,6 +2348,8 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   await fs.rm(path.join(dir, 'BUSY'));
   await stamp('turn', Date.now() + 3000);
   await until(async () => (await got()).includes('later please'), 20000, 'the moved message to go');
+  // (Read by the agent a moment before hop has confirmed it: until then the next one queues behind it.)
+  await until(async () => (await requestJson(state.port, state.sessionSecret, 'GET', `/api/checkbacks?session=${internal}&status=pending`)).data.items.length === 0, 15000, 'hop to have confirmed it');
 
   // 6. The message itself already sits in the box, typed and never sent (an
   //    older delivery, an agent's Enter-less send): hop sends that, once,

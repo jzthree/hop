@@ -11894,6 +11894,64 @@ async function sessionEntryAndPhase(internalName) {
     const phase = (await agentPhaseFieldsForAll([entry])).get(internalName)?.agentPhase ?? null;
     return { entry, phase };
 }
+/**
+ * A message is due in a session whose account has run out for its model:
+ * moved to one with room first, so the message is worked on and not answered
+ * with the limit. Only when something is going in: a quiet session is not
+ * woken by the move (Jian, 2026-12-27). → why the message waits, or null: it
+ * goes now.
+ */
+const movingFirst = new Set();     // sessions being moved for a message
+const noRoomElsewhere = new Map(); // internalName → when a full look last found nowhere to go
+async function moveBeforeDelivery(cb, entry, phase) {
+    const MOVED = 'waiting: hop is moving this session to an account with room, then this goes';
+    const session = cb.session, agent = entry.agent, model = entry.agentModel || null;
+    if (movingFirst.has(session)) return MOVED;
+    // hop's own keys and continues, and "send now", go as they are.
+    if (cb.ifStopped || cb.sendNow || cb.force || cb.createdBy === 'system' || phase === 'working' || !model) return null;
+    if (!['claude', 'codex', 'antigravity'].includes(agent) || !loadAccountsState().autoSwitch) return null;
+    const homeDir = entry.agentHome?.dir || agentHomesLib.defaultHome(agent, os.homedir());
+    // The last reading settles nearly all of them, with nothing asked.
+    const known = cachedAgentUsage(agent, homeDir);
+    if (!known || !agentUsage.blockedFor(known.usage, model, Date.now()).blocked) return null;
+    if (Date.now() - (noRoomElsewhere.get(session) || 0) < 2 * 60_000) return null;
+    // One at a time with the account sweep, which may be moving it already.
+    if (accountSweepBusy && Date.now() - accountSweepStartedAt < 2 * 60_000) return 'waiting: hop is looking for an account with room for this session';
+    movingFirst.add(session);
+    accountSweepBusy = true;
+    accountSweepStartedAt = Date.now();
+    const gen = ++accountSweepGen;
+    try {
+        // Already stopped there: the sweep moves it, and has it finish what it was doing.
+        if (agent === 'antigravity' && await agySessionLimitStop(session)) return null;
+        if (agent === 'codex' && codexInGoalRun(entry)) return null;
+        const accounts = ((await listAccounts({ agents: [agent], maxAgeMs: 2 * 60_000 }))[agent] || []).map((a) => ({
+            dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null,
+            pooled: a.pooled !== false, spendFirst: a.spendFirst === true, keepLast: a.keepLast === true, usage: a.usage, usageAt: a.usageAt
+        }));
+        const plan = agentUsage.planBeforeDelivery({ session: { model, homeDir }, accounts, history: loadAccountsState().actions.filter((a) => a.session === session), now: Date.now() });
+        if (plan.action !== 'move') { noRoomElsewhere.set(session, Date.now()); return null; }
+        // A relaunch would lose what is typed in its box, or a turn just begun.
+        const box = await readRoomComposer(session, agent);
+        if (!box || !box.state?.found || !box.state.isEmpty || box.working) return null;
+        const name = entry.displayName || session, own = accounts.find((a) => a.dir === homeDir)?.label || path.basename(homeDir);
+        const r = await switchSessionAgentHome(session, plan.target.dir, { why: 'its account has run out, and a message is waiting' });
+        const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true && r.body.restarted !== false;
+        recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', session, name, agent, from: homeDir, to: plan.target.dir, why: ok ? `${own} had nothing left for ${model}, and a message was waiting` : (r.body?.error || 'the move did not happen') });
+        if (!ok) { log(`[account] ${name}: could not move to ${plan.target.label} before a message: ${r.body?.error || 'unknown'}`, YELLOW); return null; }
+        log(`[account] ${name}: ${own} has nothing left for ${model}, and a message is waiting — moved to ${plan.target.label} first (${plan.reason})`, CYAN);
+        // The message goes with the next sweep, once the app is at its input box.
+        settleAfterSwitch(session, agent).catch(() => { /* the sweeps */ });
+        return MOVED;
+    } catch (e) {
+        log(`[account] ${entry.displayName || session}: could not look for an account with room: ${e?.message || e}`, YELLOW);
+        noRoomElsewhere.set(session, Date.now());
+        return null;
+    } finally {
+        movingFirst.delete(session);
+        if (gen === accountSweepGen) accountSweepBusy = false;
+    }
+}
 /** Try one queued message now (just queued, or "send now"). */
 async function attemptQueuedNow(cb) {
     try {
@@ -11908,7 +11966,8 @@ async function attemptQueuedNow(cb) {
         const ready = await agentScreenReady(entry);
         traceDelivery(cb, 'screenReady');
         if (!ready.ok) { if (cb.lastError !== ready.reason) { cb.lastError = ready.reason; saveCheckbacks(); } return; }
-        const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null);
+        const held = heldAtLimit(cb, entry, Date.now()) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null)
+            || await moveBeforeDelivery(cb, entry, phase);
         if (held) { if (cb.lastError !== held) { cb.lastError = held; saveCheckbacks(); } return; }
         const r = await deliverIntoAgent(cb, entry, phase);
         if (applyDelivery(cb, r, Date.now(), entry.displayName || cb.session)) saveCheckbacks();
@@ -12036,7 +12095,8 @@ async function runCheckbackSweep() {
                     continue;
                 }
                 // Not into a conversation stopped at a usage limit (heldAtLimit).
-                const held = heldAtLimit(cb, entry, now) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null);
+                const held = heldAtLimit(cb, entry, now) || (entry.agent === 'claude' && promptBlocked(cb.session, cb) ? FLAGGED_HOLD : null) || (entry.agent === 'claude' && recoveringFromFlag(cb.session, cb) ? FLAG_RECOVERY_HOLD : null)
+                    || (viaGoal ? null : await moveBeforeDelivery(cb, entry, phase));
                 if (held) {
                     if (cb.lastError !== held) { cb.lastError = held; dirty = true; }
                     continue;

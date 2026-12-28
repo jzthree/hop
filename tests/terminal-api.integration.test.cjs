@@ -3124,6 +3124,10 @@ test('a page its person opens carries hop\'s script and keeps what they set; a p
     assert.doesNotMatch(csp(r), /same-origin/);
   }
   assert.match(csp(opened), /^script-src 'nonce-/);
+  // "code.html" linked from pick.html, next to it.
+  const beside = await raw(at('pick.html').replace(/inline$/, 'code.html'), { 'sec-fetch-dest': 'iframe' });
+  assert.equal(beside.status, 302);
+  assert.equal(beside.headers.location, at('code.html'));
   // Bytes for a program, a download, an agent, and anyone with a public link.
   assert.equal((await raw(at('pick.html'))).body, page);
   assert.equal((await raw(`${at('pick.html')}?download=1`, { 'sec-fetch-dest': 'document' })).body, page);

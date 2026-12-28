@@ -18874,6 +18874,14 @@ happens until someone clicks it.
                 res.end();
                 return;
             }
+            // A page's relative link ("other.html") resolves under the page's own
+            // address, /view/<session>/<page>/other.html: the view beside it.
+            const beside = /^(\/view\/[^/]+\/)[^/]+\/([^/]+)$/.exec(rawPath);
+            if (beside && !strictView.test(rawPath) && viewFileExists(beside[1] + beside[2])) {
+                res.writeHead(302, { Location: `${beside[1]}${beside[2]}/inline`, 'Cache-Control': 'no-store' });
+                res.end();
+                return;
+            }
             if (!strictView.test(rawPath)) {
                 res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
                 res.end('This view is not published on this hop.');

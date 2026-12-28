@@ -38,6 +38,14 @@ test('Claude: an account with no plan limits reports none', () => {
   assert.equal(u.blockedFor(usage, 'claude-opus-5-5', NOW).unknown, true);
 });
 
+test('Claude: a subscription whose limits did not come back is a failed read', () => {
+  for (const available of [true, false]) {
+    assert.equal(u.parseClaudeUsage({ subscription_type: 'max', rate_limits_available: available, rate_limits: null }), null);
+  }
+  // An organization billed by use really has none.
+  assert.equal(u.parseClaudeUsage({ subscription_type: 'enterprise', rate_limits_available: false, rate_limits: null }).available, false);
+});
+
 test('Claude: an older server without rows is read from its named windows', () => {
   const usage = u.parseClaudeUsage({ subscription_type: 'pro', rate_limits_available: true, rate_limits: {
     five_hour: { utilization: 40, resets_at: LATER }, seven_day: { utilization: 12, resets_at: LATER }, seven_day_opus: { utilization: 90, resets_at: LATER }

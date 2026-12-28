@@ -48,25 +48,30 @@ function setup({ mine = OUT, other = ROOM, box = { state: { found: true, isEmpty
         agySessionLimitStop: async () => stop, codexInGoalRun: () => false,
         readRoomComposer: async () => box,
         switchSessionAgentHome: async (n, dir) => { did.push(`${n} → ${dir}`); return { status, body: { ok: status === 200, restarted: true, error: 'no' } }; },
-        recordAccountAction: (a) => actions.push(a), settleAfterSwitch: async () => { did.push('settled'); }, log: () => {}
+        recordAccountAction: (a) => actions.push(a), settleAfterSwitch: async () => { did.push('settled'); }, attemptQueuedNow: async () => { did.push('sent'); }, log: () => {}
     };
     const fns = vm.runInNewContext(`let accountSweepBusy = ${busy}, accountSweepStartedAt = Date.now(), accountSweepGen = 0;
-      const movingFirst = new Set(), noRoomElsewhere = new Map(); ${fnSource('moveBeforeDelivery')}; ({ moveBeforeDelivery, busy: () => accountSweepBusy })`, env);
-    const go = (cb = {}, entry = {}, phase = 'done') => fns.moveBeforeDelivery({ session: 's', createdBy: 'user', ...cb }, { agent: 'claude', agentModel: 'claude-opus-5-6', agentHome: { dir: '/a' }, ...entry }, phase);
-    return { did, actions, go, asked: () => asked, busy: fns.busy };
+      const movingFirst = new Set(), stayingPut = new Map(); ${fnSource('moveBeforeDelivery')} ${fnSource('moveForMessage')}; ({ moveBeforeDelivery, busy: () => accountSweepBusy })`, env);
+    const ended = () => new Promise((r) => setTimeout(r, 20)); // the move runs on its own
+    const go = (cb = {}, entry = {}, phase = 'done') => fns.moveBeforeDelivery({ session: 's', status: 'pending', createdBy: 'user', ...cb }, { agent: 'claude', agentModel: 'claude-opus-5-6', agentHome: { dir: '/a' }, ...entry }, phase);
+    return { did, actions, go, ended, asked: () => asked, busy: fns.busy };
 }
 
 test('moved first, on record, and the message waits for the app to be back', async () => {
     const s = setup();
-    assert.match(await s.go(), /moving this session/);
-    assert.deepEqual(s.did, ['s → /b', 'settled']);
+    // Said at once: who sent it does not wait for the move.
+    assert.match(s.go(), /moving this session/);
+    assert.deepEqual(s.did, []);
+    await s.ended();
+    assert.deepEqual(s.did, ['s → /b', 'settled', 'sent']);
     assert.deepEqual([s.actions[0].kind, s.actions[0].from, s.actions[0].to], ['move', '/a', '/b']);
     assert.equal(s.busy(), false, 'the account sweep may run again');
 });
 
 test('two messages at once: one move, both wait', async () => {
     const s = setup();
-    const both = await Promise.all([s.go(), s.go()]);
+    const both = [s.go(), s.go()];
+    await s.ended();
     assert.ok(both.every((x) => /^waiting: /.test(x)));
     assert.equal(s.did.filter((x) => x.includes('→')).length, 1);
 });
@@ -77,30 +82,32 @@ test('nothing is asked of any account while this one has room', async () => {
     assert.equal(s.asked(), 0);
 });
 
-test('left alone: mid-turn, a draft in the box, send now, hop\'s own keys, switching off, no known model, stopped already', async () => {
-    assert.equal(await setup().go({}, {}, 'working'), null);
-    for (const cb of [{ sendNow: true }, { force: true }, { createdBy: 'system' }, { ifStopped: true }]) assert.equal(await setup().go(cb), null);
-    assert.equal(await setup({ auto: false }).go(), null);
-    assert.equal(await setup().go({}, { agentModel: null }), null);
-    const typed = setup({ box: { state: { found: true, isEmpty: false } } });
-    assert.equal(await typed.go(), null);
-    const stopped = setup({ stop: { at: T } });
-    assert.equal(await stopped.go({}, { agent: 'antigravity' }), null);
-    assert.deepEqual([...typed.did, ...stopped.did], []);
+test('left alone: mid-turn, send now, hop\'s own keys, switching off, no known model', () => {
+    assert.equal(setup().go({}, {}, 'working'), null);
+    for (const cb of [{ sendNow: true }, { force: true }, { createdBy: 'system' }, { ifStopped: true }]) assert.equal(setup().go(cb), null);
+    assert.equal(setup({ auto: false }).go(), null);
+    assert.equal(setup().go({}, { agentModel: null }), null);
 });
 
-test('nowhere to go: the message goes now, and the accounts are not asked again at once', async () => {
-    const s = setup({ other: OUT });
-    assert.equal(await s.go(), null);
-    assert.equal(await s.go(), null);
-    assert.equal(s.asked(), 1);
+test('not moved, and the message goes at once all the same: nowhere to go, a draft in the box, stopped already', async () => {
+    for (const [s, entry, asked] of [[setup({ other: OUT }), {}, 1], [setup({ box: { state: { found: true, isEmpty: false } } }), {}, 1], [setup({ stop: { at: T } }), { agent: 'antigravity' }, 0]]) {
+        s.go({}, entry);
+        await s.ended();
+        assert.deepEqual(s.did, ['sent']);
+        // And the accounts are not all asked again for the next one.
+        assert.equal(s.go({}, entry), null);
+        assert.equal(s.asked(), asked);
+        assert.equal(s.busy(), false);
+    }
 });
 
 test('the move fails: on record, and the message goes as it would have', async () => {
     const s = setup({ status: 409 });
-    assert.equal(await s.go(), null);
+    s.go();
+    await s.ended();
     assert.equal(s.actions[0].kind, 'failed');
-    assert.deepEqual(s.did, ['s → /b']);
+    assert.deepEqual(s.did, ['s → /b', 'sent']);
+    assert.equal(s.go(), null);
 });
 
 test('while the account sweep is at work, the message waits its turn', async () => {

@@ -206,7 +206,7 @@ function deliveryEnv({ items, stillStopped, held = null }) {
     runShellProbe: async () => 0,
     agentScreenReady: async () => ({ ok: true }),
     sessionStillAtLimit: () => stillStopped,
-    heldAtLimit: (cb) => (cb.ifStopped ? null : held), moveBeforeDelivery: async () => null,
+    heldAtLimit: (cb) => (cb.ifStopped ? null : held), moveBeforeDelivery: () => null,
     deliverIntoAgent: async (cb) => { calls.delivered.push(cb.id); return { ok: true }; },
     applyDelivery: (cb, r) => { if (r.ok) cb.status = 'delivered'; return true; }
   });

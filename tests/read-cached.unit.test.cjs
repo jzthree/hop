@@ -38,6 +38,19 @@ test('a missing file throws ENOENT, before and after it existed', () => {
     assert.throws(() => readCached(f), { code: 'ENOENT' });
 });
 
+test('optional records notice creation, removal and replacement immediately', () => {
+    const f = path.join(dir, 'optional.json');
+    const read = () => readCached(f, { optional: true });
+    assert.equal(read(), null);
+    fs.writeFileSync(f, 'first');
+    assert.equal(read(), 'first');
+    fs.unlinkSync(f);
+    assert.equal(read(), null);
+    assert.throws(() => readCached(f), { code: 'ENOENT' });
+    fs.writeFileSync(f, 'second');
+    assert.equal(read(), 'second');
+});
+
 test('a file set back to an older copy is read again', () => {
     const f = path.join(dir, 'd.json');
     fs.writeFileSync(f, 'new');

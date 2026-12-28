@@ -214,6 +214,26 @@ test("a moved Codex session is read from the copy it writes, not the one it left
   assert.equal(find('ffffffff-0000-7000-8000-00000000ffff'), null);
 });
 
+test('concurrent session lists wait for the first rollout index and use it during refreshes', async () => {
+  let ready;
+  const codexRolloutIndex = { initial: new Promise((resolve) => { ready = resolve; }), building: true };
+  let builds = 0;
+  const list = vm.runInNewContext(`${fnSource('listAllSessionEntriesRuntimeFirst')}; listAllSessionEntriesRuntimeFirst`, {
+    codexRolloutIndex, log() {}, YELLOW: '',
+    listActiveSessionsRuntimeFirst: async () => ({ sessions: [], runtimeAvailable: true }),
+    buildSessionEntries: () => { builds++; return []; }
+  });
+  const polls = Promise.all([list(), list()]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(builds, 0);
+  codexRolloutIndex.initial = null;
+  ready();
+  await polls;
+  assert.equal(builds, 2);
+  await list();
+  assert.equal(builds, 3);
+});
+
 test("the rollout index finds a moved Codex session's live copy, and one begun since the index was built", async () => {
   const home = tmp();
   const day = (root, d) => { const p = path.join(home, root, 'sessions', '2026', '11', d); fs.mkdirSync(p, { recursive: true }); return p; };

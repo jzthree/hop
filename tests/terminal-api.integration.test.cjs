@@ -1029,6 +1029,41 @@ test('fork falls past a poisoned record cwd to the durable one', async () => {
 });
 
 
+test('each session poll sees the current turn for phase and finish notifications', async () => {
+  const create = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions',
+    { name: 'TurnPoll', type: 'terminal', cwd: tempDir, startRuntime: true });
+  assert.equal(create.status, 200);
+  const internalName = create.data.internalName;
+  const file = path.join(hopHome, 'claude-sessions', internalName + '.turn');
+  const poll = async () => {
+    const list = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+    return list.data.sessions.find((s) => s.internalName === internalName);
+  };
+  const writeTurn = (count, at) => fs.writeFile(file, JSON.stringify({
+    sessionId: 'poll-test-thread', agent: 'codex', count, at: new Date(at).toISOString()
+  }));
+  try {
+    const now = Date.now();
+    await writeTurn(7, now - 1000);
+    const armed = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/notify',
+      { internalName, notifyOnFinish: true });
+    assert.equal(armed.status, 200);
+    const first = await poll();
+    assert.equal(first.notifyOnFinish, true);
+    assert.equal(first.turnAt, now - 1000);
+    await writeTurn(8, now);
+    const second = await poll();
+    assert.equal(second.turnAt, now);
+    assert.equal(second.agentPhase, 'done');
+    assert.equal(second.bellSeq, first.bellSeq + 1);
+    assert.equal((await poll()).bellSeq, second.bellSeq);
+    await fs.rm(file);
+    assert.equal((await poll()).turnAt, null);
+  } finally {
+    await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/delete', { internalName });
+  }
+});
+
 // A Stop & parked session has no room and its saved definition lives only in
 // memory, so after a daemon restart only its durable record remains. It must
 // still be LISTED — parked and stopped — or the wall's parked section and

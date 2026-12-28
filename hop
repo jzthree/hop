@@ -490,30 +490,34 @@ function clearViewFiles(onlySession) {
 // what the newest one is called. Read from the manifest (already a cheap
 // single file) rather than re-scanning, and re-read only when it changes —
 // the sessions list is polled by every client, several times a minute.
-let viewSummaryCache = { mtimeMs: -1, bySession: {} };
+let viewSummaryCache = { stamp: '', bySession: new Map(), latest: new Map() };
 function viewSummaryBySession() {
     try {
         const mf = path.join(VIEWS_DIR, 'manifest.json');
-        const st = fs.statSync(mf);
-        if (st.mtimeMs !== viewSummaryCache.mtimeMs) {
+        const st = fs.statSync(mf, { bigint: true });
+        const stamp = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+        if (stamp !== viewSummaryCache.stamp) {
             const items = JSON.parse(fs.readFileSync(mf, 'utf8')).items || [];
-            const by = {};
+            const bySession = new Map(), latest = new Map();
             for (const it of items) {
-                const cur = by[it.session];
+                const cur = bySession.get(it.session);
                 // The manifest is newest-first, so the first one wins.
                 if (!cur) {
-                    by[it.session] = {
+                    bySession.set(it.session, {
                         count: 1, latestAt: it.mtime, latestName: it.name,
                         latestTitle: it.title || '', latestPath: it.path
-                    };
+                    });
                 } else cur.count += 1;
+                // Match bells by time, including older manifests in seconds.
+                const ms = Number(it.mtime) < 1e11 ? Number(it.mtime) * 1000 : Number(it.mtime);
+                if (ms > (latest.get(it.session)?.at || 0)) latest.set(it.session, { at: ms, title: it.title || it.name || '' });
             }
-            viewSummaryCache = { mtimeMs: st.mtimeMs, bySession: by };
+            viewSummaryCache = { stamp, bySession, latest };
         }
     } catch (e) {
-        viewSummaryCache = { mtimeMs: -1, bySession: {} };
+        viewSummaryCache = { stamp: '', bySession: new Map(), latest: new Map() };
     }
-    return viewSummaryCache.bySession;
+    return viewSummaryCache;
 }
 
 // The log's budget. Jian's design: views are "a size-capped recent log" —
@@ -1378,8 +1382,8 @@ loadPorts();
 // collision guard reports each rejection once instead of every reconcile.
 const reportedNameCollisions = new Map();
 
-function getSessionConfig(name) {
-    return withDurableAccountEnv(name, sessionStore.sessions[name] || null);
+function getSessionConfig(name, durable) {
+    return withDurableAccountEnv(name, sessionStore.sessions[name] || null, durable);
 }
 
 // The account a session's agent runs as — CODEX_HOME, HOP_AGY_HOME (null:
@@ -1388,11 +1392,11 @@ function getSessionConfig(name) {
 // daemon restart forgot a Codex session's account, so hop listed it on the
 // default one and a restore would have resumed the default's older copy of
 // its conversation there.
-function withDurableAccountEnv(name, config) {
+function withDurableAccountEnv(name, config, durable) {
     if (!config) return config;
     let acct = null;
     // (Asked before the meta cache exists, while the store is first loaded: no answer yet.)
-    try { acct = readDurableIdentity(name)?.accountEnv; } catch (e) { return config; }
+    try { acct = (durable === undefined ? readDurableIdentity(name) : durable)?.accountEnv; } catch (e) { return config; }
     if (!acct || typeof acct !== 'object') return config;
     let env = null;
     for (const [k, v] of Object.entries(acct)) {
@@ -1441,13 +1445,15 @@ function getRuntimeSessionMetadata(name) {
 const durableIdentityCache = new Map();
 function readDurableIdentity(name) {
     if (!name || !SESSION_NAME_RE.test(name)) return null;
-    let mtimeMs = 0;
+    let stat;
     try {
-        mtimeMs = fs.statSync(path.join(CLAUDE_SESSIONS_DIR, `${name}.meta`)).mtimeMs;
-    } catch (e) {
+        stat = fs.statSync(path.join(CLAUDE_SESSIONS_DIR, `${name}.meta`), { throwIfNoEntry: false });
+    } catch (e) { /* unreadable */ }
+    if (!stat) {
         durableIdentityCache.delete(name);
         return null;
     }
+    const { mtimeMs } = stat;
     const hit = durableIdentityCache.get(name);
     if (hit && hit.mtimeMs === mtimeMs) return hit.value;
     const value = readClaudeSessionMeta(name);
@@ -1467,10 +1473,12 @@ function readDurableIdentity(name) {
 // written cache outranked the file that knew better. Meta wins for the
 // user-authored fields; everything else keeps the old precedence.
 function getEffectiveSessionConfig(name) {
-    const saved = getSessionConfig(name);
+    // Resolve the account and identity from the same read, even when the
+    // session has no durable record yet.
+    const durable = readDurableIdentity(name);
+    const saved = getSessionConfig(name, durable);
     const runtime = getRuntimeSessionMetadata(name);
     const base = saved && runtime ? { ...runtime, ...saved } : (saved || runtime || null);
-    const durable = readDurableIdentity(name);
     if (!durable) return base;
     if (!base) {
         return {
@@ -1484,10 +1492,10 @@ function getEffectiveSessionConfig(name) {
             ...(durable.parked !== undefined ? { parked: durable.parked } : {}),
             ...(durable.archived !== undefined ? { archived: durable.archived } : {}),
             ...(typeof durable.agentPermitted === 'boolean' ? { agentPermitted: durable.agentPermitted } : {}),
-            ...(durable.accountEnv ? { env: withDurableAccountEnv(name, { env: undefined }).env } : {})
+            ...(durable.accountEnv ? { env: withDurableAccountEnv(name, { env: undefined }, durable).env } : {})
         };
     }
-    const merged = withDurableAccountEnv(name, { ...base });
+    const merged = withDurableAccountEnv(name, { ...base }, durable);
     if (durable.displayName) merged.displayName = resolveDisplayNameClaim(name, durable.displayName);
     if (durable.folderId !== undefined) merged.folderId = durable.folderId || null;
     if (durable.createdBy) merged.createdBy = durable.createdBy;
@@ -5379,19 +5387,17 @@ function userDrove(sessionName, at) {
     const seen = loadSessionSeenStamps()[sessionName] || 0;
     return seen > 0 && Math.abs(at - seen) <= USER_DRIVEN_MS;
 }
-function ingestAgentInteractions(sessionName) {
+function ingestAgentInteractions(sessionName, { promptAt, count, turnAt }) {
     const store = loadInteractions();
     const rec = store.sessions[sessionName] || (store.sessions[sessionName] = { events: [] });
-    const promptAt = readPromptAt(sessionName);           // claude: the user's own prompt
     if (promptAt && promptAt > (rec.lastPromptAt || 0)) {
         rec.lastPromptAt = promptAt;
         if (userDrove(sessionName, promptAt)) recordInteraction(sessionName, promptAt);
         else saveInteractionsSoon();
     }
-    const count = readTurnCount(sessionName);              // codex has no prompt hook: its turns
     if (rec.lastTurnCount === undefined) { rec.lastTurnCount = count; saveInteractionsSoon(); }
     else if (count > rec.lastTurnCount) {
-        const turnAt = readTurnAt(sessionName) || Date.now();
+        turnAt = turnAt || Date.now();
         rec.lastTurnCount = count;
         if ((!promptAt || Math.abs(turnAt - promptAt) > 60 * 60 * 1000) && userDrove(sessionName, turnAt)) {
             recordInteraction(sessionName, turnAt);
@@ -5532,7 +5538,7 @@ function listStoppedDurableSessions() {
 function buildSessionEntries(haySessions, opts = {}) {
     const includeStoredTerminalSessions = opts.includeStoredTerminalSessions !== false;
     const sessionMap = new Map();
-    const runtimeSessionNames = new Set();
+    const liveConfigs = new Map();
 
     for (const s of Array.isArray(haySessions) ? haySessions : []) {
         const config = getEffectiveSessionConfig(s.name);
@@ -5544,7 +5550,7 @@ function buildSessionEntries(haySessions, opts = {}) {
         const attached = typeof s.attached === 'boolean'
             ? s.attached
             : (clientSummary.totalClients > 0);
-        runtimeSessionNames.add(s.name);
+        liveConfigs.set(s.name, config);
         sessionMap.set(s.name, {
             ...s,
             attached,
@@ -5583,7 +5589,7 @@ function buildSessionEntries(haySessions, opts = {}) {
         // definitions) lacked them — the durable meta knew better the whole
         // time, and the overwrite branch below was clobbering the correct
         // value the live-rooms loop had already computed.
-        const effective = getEffectiveSessionConfig(name) || config;
+        const effective = liveConfigs.get(name) || getEffectiveSessionConfig(name) || config;
         const displayName = effective?.displayName || toDisplaySessionName(name);
         const folderId = effective?.folderId || null;
         const createdBy = effective?.createdBy || 'user';
@@ -5594,7 +5600,7 @@ function buildSessionEntries(haySessions, opts = {}) {
                 windows: null,
                 attached: false,
                 type,
-                live: type === 'terminal' ? runtimeSessionNames.has(name) : null,
+                live: type === 'terminal' ? liveConfigs.has(name) : null,
                 port: config.port,
                 displayName,
                 folderId,
@@ -5619,7 +5625,7 @@ function buildSessionEntries(haySessions, opts = {}) {
             const entry = sessionMap.get(name);
             const localCliCount = Math.max(clientSummary.localCliCount, Number(entry.localCliCount) || 0);
             entry.type = type || entry.type;
-            entry.live = type === 'terminal' ? runtimeSessionNames.has(name) : null;
+            entry.live = type === 'terminal' ? liveConfigs.has(name) : null;
             entry.port = config.port;
             entry.displayName = displayName;
             entry.folderId = folderId;
@@ -5659,7 +5665,7 @@ function buildSessionEntries(haySessions, opts = {}) {
             windows: null,
             attached: clientSummary.totalClients > 0,
             type,
-            live: type === 'terminal' ? runtimeSessionNames.has(name) : null,
+            live: type === 'terminal' ? liveConfigs.has(name) : null,
             port: config.port,
             displayName,
             folderId,
@@ -5747,6 +5753,9 @@ function listAllSessionEntries() {
 }
 
 async function listAllSessionEntriesRuntimeFirst() {
+    // Until the first index is ready, each model lookup would synchronously
+    // walk every Codex home again. Later refreshes serve the existing index.
+    if (codexRolloutIndex.initial) await codexRolloutIndex.initial;
     const __t0 = Date.now();
     const runtime = await listActiveSessionsRuntimeFirst();
     const __t1 = Date.now();
@@ -6292,16 +6301,25 @@ function sendTerminalResize(entry, cols, rows) {
 const CLAUDE_SESSIONS_DIR = path.join(HOME_DIR, 'claude-sessions');
 const CLAUDE_HOOK_SCRIPT = path.join(__dirname, 'scripts', 'claude-session-hook.js');
 
+// Each agent writes only some of the hook records. A missing record is
+// routine, especially when listing all sessions.
+function readHookRecord(internalName, ext) {
+    const raw = readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.${ext}`), { optional: true });
+    return raw === null ? null : JSON.parse(raw);
+}
+
 // The per-turn completion counter the agent bumps once each time it finishes a
 // turn — Claude via its Stop hook (scripts/claude-session-hook.js), Codex via
 // its `notify` handler (parity). {sessionId, count, at}. Turning a finished
 // response into a phone notification (opt-in per session) rides this: no new
 // stream, no PTY write, just a number the sessions poll already carries.
-function readTurnCount(internalName) {
-    try {
-        const c = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`))).count;
-        return Number.isInteger(c) && c >= 0 ? c : 0;
-    } catch (e) { return 0; }
+function readTurnRecord(internalName) {
+    if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
+    try { return readHookRecord(internalName, 'turn'); } catch (e) { return null; }
+}
+function readTurnCount(internalName, turn = readTurnRecord(internalName)) {
+    const c = turn?.count;
+    return Number.isInteger(c) && c >= 0 ? c : 0;
 }
 
 // How many turns have completed SINCE the human armed notify-on-finish for this
@@ -6316,7 +6334,7 @@ function readTurnCount(internalName) {
 // beside it so the phone can say what is being asked.
 function readAsk(internalName) {
     try {
-        const a = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.ask`)));
+        const a = readHookRecord(internalName, 'ask');
         if (!a || !Number.isInteger(a.count) || a.count < 0) return null;
         const atMs = Date.parse(a.at);
         return {
@@ -6344,10 +6362,9 @@ function askOf(internalName) {
 // seconds of the turn record is "finished", not "needs you".
 // The agent's final message for its latest turn (both hooks record it), so a
 // "finished" notification can say WHAT it finished, not just that it did.
-function readTurnMessage(internalName) {
+function turnMessage(rec) {
     try {
-        const rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
-        if (typeof rec.lastMessage !== 'string') return '';
+        if (typeof rec?.lastMessage !== 'string') return '';
         // Plain text for a notification: drop code blocks and Markdown marks.
         return rec.lastMessage
             .replace(/```[\s\S]*?(```|$)/g, ' ')
@@ -6360,9 +6377,9 @@ function readTurnMessage(internalName) {
             .slice(0, 400);
     } catch (e) { return ''; }
 }
-function readTurnAt(internalName) {
+function readTurnAt(internalName, turn = readTurnRecord(internalName)) {
     try {
-        const at = Date.parse(JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`))).at);
+        const at = Date.parse(turn?.at);
         return Number.isFinite(at) ? at : 0;
     } catch (e) { return 0; }
 }
@@ -6370,19 +6387,25 @@ function readTurnAt(internalName) {
 // has no equivalent, so 0 there). Paired with readTurnAt by agentPhase().
 function readPromptAt(internalName) {
     try {
-        const at = Date.parse(JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`))).at);
+        const at = Date.parse(readHookRecord(internalName, 'prompt')?.at);
         return Number.isFinite(at) ? at : 0;
     } catch (e) { return 0; }
 }
+// Read both records after any asynchronous screen checks. The list uses
+// this same turn for phase, notifications, automations and interaction score.
+function readSessionActivity(name) {
+    const turn = readTurnRecord(name);
+    return { turn, count: readTurnCount(name, turn), turnAt: readTurnAt(name, turn), promptAt: readPromptAt(name) };
+}
 // The wall's three agent colours, decided here so the web and the phone
 // agree: working / done-unread / done-read. Plain shells get null.
-function agentPhaseFields(s, screenWorking = null) {
+function agentPhaseFields(s, screenWorking = null, activity = null) {
     if (!s.agent) return { agentPhase: null, turnSeen: true, turnAt: null };
-    const turnAt = readTurnAt(s.internalName);
+    const { turnAt, promptAt } = activity || readSessionActivity(s.internalName);
     const r = agentPhase({
         agent: s.agent,
         turnAt,
-        promptAt: readPromptAt(s.internalName),
+        promptAt,
         lastActivityAt: Number(s.lastActivityAt) || 0,
         lastUserSeenAt: Number(s.lastUserSeenAt) || 0,
         userAttached: s.userAttached === true,
@@ -6413,38 +6436,20 @@ function screenWorkingOf(internalName) {
     return p;
 }
 // Phase for every entry of a list, the screen consulted where it matters.
-async function agentPhaseFieldsForAll(entries) {
+async function screenVerdictsFor(entries) {
     const verdicts = new Map();
     await Promise.all(entries.map(async (s) => {
         if (!s.agent) return;
         if (agentPhaseFields(s).agentPhase !== 'working') return;
         verdicts.set(s.internalName, await screenWorkingOf(s.internalName));
     }));
-    const out = new Map();
-    for (const s of entries) out.set(s.internalName, agentPhaseFields(s, verdicts.has(s.internalName) ? verdicts.get(s.internalName) : null));
-    return out;
+    return verdicts;
 }
-// The newest published view's time (ms) for a session, from the manifest
-// the views summary already reads. `hop view` rings one bell per publish.
-// Newest view per session, indexed once per change of the manifest: it lists
-// every view ever made (~1 MB), and this is asked for each session in a list.
-let latestViewIndex = { stamp: '', bySession: new Map() };
-function latestViewAtMs(internalName) {
-    const none = { at: 0, title: '' };
-    try {
-        const file = path.join(VIEWS_DIR, 'manifest.json');
-        const st = fs.statSync(file, { bigint: true });
-        const stamp = `${st.ino}:${st.size}:${st.mtimeNs}`;
-        if (stamp !== latestViewIndex.stamp) {
-            const bySession = new Map();
-            for (const it of JSON.parse(fs.readFileSync(file, 'utf8')).items || []) {
-                const ms = Number(it.mtime) < 1e11 ? Number(it.mtime) * 1000 : Number(it.mtime);
-                if (ms > (bySession.get(it.session)?.at || 0)) bySession.set(it.session, { at: ms, title: it.title || it.name || '' });
-            }
-            latestViewIndex = { stamp, bySession };
-        }
-        return latestViewIndex.bySession.get(internalName) || none;
-    } catch (e) { return none; }
+async function agentPhaseFieldsForAll(entries) {
+    const verdicts = await screenVerdictsFor(entries);
+    const out = new Map();
+    for (const s of entries) out.set(s.internalName, agentPhaseFields(s, verdicts.get(s.internalName)));
+    return out;
 }
 // WHY a session wants attention — the thing Jian could not find when the UI
 // said a Codex session "needs your input" and the screen showed a finished
@@ -6453,18 +6458,15 @@ function latestViewAtMs(internalName) {
 //   finished the bell landed with the turn record (Codex rings at turn end)
 //   view     the bell landed with a `hop view` publish — note = the title
 //   bell     a bell nothing explains
-function attentionReason(internalName, lastBellAt, lastActivityAt) {
-    const ask = askOf(internalName);
+function attentionReason(lastBellAt, lastActivityAt, ask, { turn, turnAt }, view) {
     const now = Date.now();
     if (ask && ask.at && now - ask.at < 15 * 60 * 1000) {
         return { reason: 'ask', note: ask.message || '', askType: ask.type || '' };
     }
     const bell = Number(lastBellAt) || 0;
     if (bell > 0) {
-        const turnAt = readTurnAt(internalName);
-        if (turnAt && Math.abs(bell - turnAt) <= 4000) return { reason: 'finished', note: readTurnMessage(internalName) };
-        const view = latestViewAtMs(internalName);
-        if (view.at && Math.abs(bell - view.at) <= 4000) return { reason: 'view', note: view.title };
+        if (turnAt && Math.abs(bell - turnAt) <= 4000) return { reason: 'finished', note: turnMessage(turn) };
+        if (view?.at && Math.abs(bell - view.at) <= 4000) return { reason: 'view', note: view.title };
         // Still producing output: an agent that needs you is QUIET. Codex
         // rings mid-turn too (six bells in four minutes of "Working…" on
         // angler-codex) — those are pings, not questions.
@@ -6474,10 +6476,10 @@ function attentionReason(internalName, lastBellAt, lastActivityAt) {
     }
     return { reason: '', note: '' };
 }
-function finishBump(internalName, config) {
+function finishBump(config, turnCount) {
     if (!config || config.notifyOnFinish !== true) return 0;
     const base = Number.isInteger(config.notifyBaseTurn) ? config.notifyBaseTurn : 0;
-    return Math.max(0, readTurnCount(internalName) - base);
+    return Math.max(0, turnCount - base);
 }
 
 // The hay-host writes each room's tail buffer here on graceful shutdown; on
@@ -6536,8 +6538,7 @@ function readShellSessionBuffer(internalName) {
 function readClaudeSessionRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const raw = readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.json`));
-        const rec = JSON.parse(raw);
+        const rec = readHookRecord(internalName, 'json');
         return rec && typeof rec.sessionId === 'string' && rec.sessionId ? rec : null;
     } catch (e) {
         return null;
@@ -6549,23 +6550,17 @@ function readClaudeSessionRecord(internalName) {
 // mybot came back a bare shell with a .turn naming its conversation but no
 // .json for restore to key on. This is the second, independent witness.
 function readTurnSessionId(internalName) {
-    if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
-    try {
-        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
-        return typeof t.sessionId === 'string' && t.sessionId ? t.sessionId : null;
-    } catch (e) { return null; }
+    const t = readTurnRecord(internalName);
+    return typeof t?.sessionId === 'string' && t.sessionId ? t.sessionId : null;
 }
 /**
  * What the Stop hook last counted for a session: the conversation id and,
  * for codex (which has no SessionStart record), the agent it belongs to.
  */
 function readTurnInfo(internalName) {
-    if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
-    try {
-        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
-        if (typeof t.sessionId !== 'string' || !t.sessionId) return null;
-        return { sessionId: t.sessionId, agent: t.agent === 'codex' || t.agent === 'antigravity' ? t.agent : 'claude' };
-    } catch (e) { return null; }
+    const t = readTurnRecord(internalName);
+    if (typeof t?.sessionId !== 'string' || !t.sessionId) return null;
+    return { sessionId: t.sessionId, agent: t.agent === 'codex' || t.agent === 'antigravity' ? t.agent : 'claude' };
 }
 
 // ---- Antigravity CLI (`agy`) ---------------------------------------------
@@ -6590,7 +6585,7 @@ const FORK_TARGETS = ['claude', 'codex', 'antigravity'];
 function readAgyRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const rec = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.agy`)));
+        const rec = readHookRecord(internalName, 'agy');
         return rec && typeof rec.sessionId === 'string' && /^[A-Za-z0-9-]{8,}$/.test(rec.sessionId) ? rec : null;
     } catch (e) { return null; }
 }
@@ -8052,9 +8047,6 @@ function applyBadgeRequest(input, by) {
     try { saveBadges(store); } catch (e) { return { error: `Could not save it: ${e.message}` }; }
     return { ok: true, session: shown, key: r.key, badge: r.badge };
 }
-function badgesFor(internalName) {
-    return sessionBadgesLib.forSession(loadBadges(), internalName) || undefined;
-}
 
 // ---- Goals hop leaves stopped (`hop goal hold`) ------------------------------
 // Jian, 2026-11-29, of two Codex goal runs: "lets stop both goals then - i
@@ -8963,7 +8955,7 @@ const CODEX_ROLLOUT_FIND_TTL_MS = 15_000;
 // 2026-12-12: "typing lag very often"; profiled). Built with async reads; a
 // lookup is a map hit, plus a look at the newest day folders for a thread
 // started since the last build.
-const codexRolloutIndex = { map: null, at: 0, building: false };
+const codexRolloutIndex = { map: null, at: 0, building: false, initial: null };
 const ROLLOUT_NAME_ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 async function rebuildCodexRolloutIndex() {
     if (codexRolloutIndex.building) return;
@@ -9896,7 +9888,7 @@ function writeClaudeSessionMeta(internalName, meta) {
 function readClaudeSessionMeta(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        return JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.meta`)));
+        return readHookRecord(internalName, 'meta');
     } catch (e) {
         return null;
     }
@@ -10067,9 +10059,9 @@ function logAgentMessage(m) {
 }
 /** A session's last finished turn: { count, at, lastMessage }. */
 function readTurnLast(internalName) {
-    if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
-        const t = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.turn`)));
+        const t = readTurnRecord(internalName);
+        if (!t) return null;
         return { count: Number(t.count), at: t.at, lastMessage: t.lastMessage };
     } catch (e) { return null; }
 }
@@ -10218,7 +10210,7 @@ function sweepAnswers() {
         const m = f.match(/^([A-Za-z0-9_-]+)\.(prompt|answer)$/);
         if (m) names.add(m[1]);
     }
-    const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch (e) { return null; } };
+    const mtimeOf = (f) => { try { return fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? null; } catch (e) { return null; } };
     const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; } };
     let dirty = false;
     for (const s of names) {
@@ -10447,9 +10439,8 @@ function codexAutomationPastDue(a, now = Date.now()) {
     const at = z ? Date.UTC(+y, +mo - 1, +d, +h, +mi, +sec) : new Date(+y, +mo - 1, +d, +h, +mi, +sec).getTime();
     return at < now;
 }
-function codexAutomationsForSession(internalName) {
-    const turn = readTurnInfo(internalName);
-    if (!turn || turn.agent !== 'codex' || !turn.sessionId) return [];
+function codexAutomationsForSession(internalName, turn = readTurnRecord(internalName)) {
+    if (turn?.agent !== 'codex' || typeof turn.sessionId !== 'string' || !turn.sessionId) return [];
     // The notify hook already records the ROOT thread — the one automations
     // target — so no rollout walk here (the wall polls this list).
     return readCodexAutomations().filter((a) => a.thread === turn.sessionId);
@@ -12163,10 +12154,10 @@ function claudeConfigRootsForRestore(recConfigDir) {
 // fail on it).
 function findClaudeTranscriptIn(base, sessionId) {
     const file = path.join(base, `${sessionId}.jsonl`);
-    try { fs.accessSync(file); return file; } catch (e) { /* next */ }
+    try { if (fs.statSync(file, { throwIfNoEntry: false })) return file; } catch (e) { /* next */ }
     try {
         const dir = path.join(base, sessionId);
-        if (fs.statSync(dir).isDirectory()) {
+        if (fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
             const jsonl = fs.readdirSync(dir).find((f) => f.endsWith('.jsonl'));
             if (jsonl) return path.join(dir, jsonl);
         }
@@ -16940,9 +16931,9 @@ async function reconcileExternalRuntimeSessionsUncached() {
     }
     for (const room of rooms) {
         if (!room || !room.id) continue;
-        const savedConfig = getSessionConfig(room.id);
-        const runtimeConfig = getRuntimeSessionMetadata(room.id);
         const durableMeta = readDurableIdentity(room.id); // mtime-cached — reconcile runs constantly
+        const savedConfig = getSessionConfig(room.id, durableMeta);
+        const runtimeConfig = getRuntimeSessionMetadata(room.id);
         // Durable meta FIRST, for the same reason displayName resolves that
         // way: it is the layer every origin writer persists and the only one
         // that survives a restart. Reading the store first meant a config
@@ -19432,93 +19423,101 @@ happens until someone clicks it.
             // how recent, what the newest one is called — and each client
             // compares latestAt against its own last-seen mark. No new state,
             // no new poll, and the badge works the same everywhere.
-            const viewsBySession = viewSummaryBySession();
+            const verdicts = await screenVerdictsFor(visibleEntries);
+            const views = viewSummaryBySession();
+            const badges = loadBadges();
             const answersUnreadBy = answers.unreadBySession(loadAnswers());
-            const phaseBySession = await agentPhaseFieldsForAll(visibleEntries);
             const openCheckbacks = openCheckbacksBySession();
             const checkbacksOf = (name) => openCheckbacks.get(name) || [];
-            const sessions = visibleEntries.map(s => ({
-                views: viewsBySession[s.internalName] || undefined,
-                // Answers to its person's questions not yet read (Answers).
-                answersUnread: answersUnreadBy[s.internalName] || undefined,
-                name: s.displayName,
-                displayName: s.displayName,
-                internalName: s.internalName,
-                windows: s.windows,
-                attached: s.attached,
-                live: s.live === true,
-                type: s.type,
-                port: s.port,
-                hostPort: s.hostPort,
-                folderId: s.folderId || null,
-                cwd: s.cwd,
-                foregroundProcess: s.foregroundProcess,
-                agent: s.agent || null,
-                // Which account (config root) the agent runs as — the wall labels
-                // it when more than one is set up.
-                agentHome: s.agentHome || null,
-                agentModel: s.agentModel || null,
-                // working / done + whether the human has opened it since the
-                // turn ended (server-side seen witness, so every device agrees).
-                ...(phaseBySession.get(s.internalName) || { agentPhase: null, turnSeen: true, turnAt: null }),
-                // Lines other programs put on it (hop badge): a job monitor's count, CI.
-                badges: badgesFor(s.internalName),
-                // Scheduled check-backs waiting on this session (hop checkback).
-                checkbacks: pendingCheckbacksFor(s.internalName, checkbacksOf(s.internalName)) || undefined,
-                // Messages waiting for its turn to end (the strip above the terminal).
-                ...queuedForList(s.internalName, checkbacksOf(s.internalName)),
-                checkbackNext: nextCheckbackAt(s.internalName, checkbacksOf(s.internalName)) || undefined,
-                codexAutomations: codexAutomationsForSession(s.internalName).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
-                // How much the human uses it (decayed; the "Most used" layout).
-                interactionScore: (ingestAgentInteractions(s.internalName), interactionScore(s.internalName)),
-                lastActivityAt: s.lastActivityAt,
-                // For sessions armed with notify-on-finish, each completed turn
-                // adds to bellSeq so the phone treats a finished response like a
-                // bell (dedupe/seen-marks make it one alert per finish). Plain
-                // sessions are unaffected — finishBump returns 0.
-                bellSeq: s.bellSeq + finishBump(s.internalName, getEffectiveSessionConfig(s.internalName))
-                    + (askOf(s.internalName)?.count || 0),
-                // The bell's timestamp advances to the ask's, so clients that
-                // key seen-markers on time (the web) see a question as new.
-                lastBellAt: Math.max(Number(s.lastBellAt) || 0, askOf(s.internalName)?.at || 0) || s.lastBellAt,
-                // Why it wants you (see attentionReason): ask / finished / view / bell.
-                attentionReason: attentionReason(s.internalName, s.lastBellAt, s.lastActivityAt).reason,
-                attentionNote: attentionReason(s.internalName, s.lastBellAt, s.lastActivityAt).note,
-                askSeq: askOf(s.internalName)?.count || 0,
-                askAt: askOf(s.internalName)?.at || null,
-                askType: askOf(s.internalName)?.type || null,
-                askMessage: askOf(s.internalName)?.message || null,
-                shell: s.shell,
-                env: s.env,
-                cols: s.cols,
-                rows: s.rows,
-                startup: s.startup,
-                autoStart: s.autoStart,
-                createdAt: s.createdAt,
-                createdBy: s.createdBy || 'user',
-                // The seen witness (see getSessionSeenInfo): device-
-                // independent, for the briefing generator's unseen window.
-                userAttached: s.userAttached === true,
-                lastUserSeenAt: s.lastUserSeenAt || null,
-                // How that was decided — see VIA_HEADER. Lets the UI show a
-                // decisive agent origin ("created via MCP") differently from
-                // an inferred one ("guessed from the CLI's environment").
-                createdVia: s.createdVia || null,
-                folderId: s.folderId || null,
-                // Display tagline (hop ai tagline); absent for most sessions.
-                // taglineAt drives the freshness check that skips re-tagging
-                // sessions nothing has happened to.
-                tagline: getEffectiveSessionConfig(s.internalName)?.tagline || undefined,
-                taglineAt: getEffectiveSessionConfig(s.internalName)?.taglineAt || undefined,
-                parked: getEffectiveSessionConfig(s.internalName)?.parked === true || undefined,
-                archived: getEffectiveSessionConfig(s.internalName)?.archived === true || undefined,
-                // Per-session "alert me when the agent finishes a turn" — the
-                // phone shows a toggle from this and POSTs /api/sessions/notify.
-                notifyOnFinish: getEffectiveSessionConfig(s.internalName)?.notifyOnFinish === true || undefined,
-                agentPermitted: s.agentPermitted === true,
-                hasLocalCli: !!s.hasLocalCli,
-                localCliCount: s.localCliCount || 0
-            }));
+            const sessions = visibleEntries.map((s) => {
+                const config = getEffectiveSessionConfig(s.internalName);
+                const ask = askOf(s.internalName);
+                const activity = readSessionActivity(s.internalName);
+                const attention = attentionReason(s.lastBellAt, s.lastActivityAt, ask, activity, views.latest.get(s.internalName));
+                const pending = checkbacksOf(s.internalName);
+                ingestAgentInteractions(s.internalName, activity);
+                return {
+                    views: views.bySession.get(s.internalName),
+                    // Answers to its person's questions not yet read (Answers).
+                    answersUnread: answersUnreadBy[s.internalName] || undefined,
+                    name: s.displayName,
+                    displayName: s.displayName,
+                    internalName: s.internalName,
+                    windows: s.windows,
+                    attached: s.attached,
+                    live: s.live === true,
+                    type: s.type,
+                    port: s.port,
+                    hostPort: s.hostPort,
+                    folderId: s.folderId || null,
+                    cwd: s.cwd,
+                    foregroundProcess: s.foregroundProcess,
+                    agent: s.agent || null,
+                    // Which account (config root) the agent runs as — the wall labels
+                    // it when more than one is set up.
+                    agentHome: s.agentHome || null,
+                    agentModel: s.agentModel || null,
+                    // working / done + whether the human has opened it since the
+                    // turn ended (server-side seen witness, so every device agrees).
+                    ...agentPhaseFields(s, verdicts.get(s.internalName), activity),
+                    // Lines other programs put on it (hop badge): a job monitor's count, CI.
+                    badges: sessionBadgesLib.forSession(badges, s.internalName) || undefined,
+                    // Scheduled check-backs waiting on this session (hop checkback).
+                    checkbacks: pendingCheckbacksFor(s.internalName, pending) || undefined,
+                    // Messages waiting for its turn to end (the strip above the terminal).
+                    ...queuedForList(s.internalName, pending),
+                    checkbackNext: nextCheckbackAt(s.internalName, pending) || undefined,
+                    codexAutomations: codexAutomationsForSession(s.internalName, activity.turn).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
+                    // How much the human uses it (decayed; the "Most used" layout).
+                    interactionScore: interactionScore(s.internalName),
+                    lastActivityAt: s.lastActivityAt,
+                    // For sessions armed with notify-on-finish, each completed turn
+                    // adds to bellSeq so the phone treats a finished response like a
+                    // bell (dedupe/seen-marks make it one alert per finish). Plain
+                    // sessions are unaffected — finishBump returns 0.
+                    bellSeq: s.bellSeq + finishBump(config, activity.count) + (ask?.count || 0),
+                    // The bell's timestamp advances to the ask's, so clients that
+                    // key seen-markers on time (the web) see a question as new.
+                    lastBellAt: Math.max(Number(s.lastBellAt) || 0, ask?.at || 0) || s.lastBellAt,
+                    // Why it wants you (see attentionReason): ask / finished / view / bell.
+                    attentionReason: attention.reason,
+                    attentionNote: attention.note,
+                    askSeq: ask?.count || 0,
+                    askAt: ask?.at || null,
+                    askType: ask?.type || null,
+                    askMessage: ask?.message || null,
+                    shell: s.shell,
+                    env: s.env,
+                    cols: s.cols,
+                    rows: s.rows,
+                    startup: s.startup,
+                    autoStart: s.autoStart,
+                    createdAt: s.createdAt,
+                    createdBy: s.createdBy || 'user',
+                    // The seen witness (see getSessionSeenInfo): device-
+                    // independent, for the briefing generator's unseen window.
+                    userAttached: s.userAttached === true,
+                    lastUserSeenAt: s.lastUserSeenAt || null,
+                    // How that was decided — see VIA_HEADER. Lets the UI show a
+                    // decisive agent origin ("created via MCP") differently from
+                    // an inferred one ("guessed from the CLI's environment").
+                    createdVia: s.createdVia || null,
+                    folderId: s.folderId || null,
+                    // Display tagline (hop ai tagline); absent for most sessions.
+                    // taglineAt drives the freshness check that skips re-tagging
+                    // sessions nothing has happened to.
+                    tagline: config?.tagline || undefined,
+                    taglineAt: config?.taglineAt || undefined,
+                    parked: config?.parked === true || undefined,
+                    archived: config?.archived === true || undefined,
+                    // Per-session "alert me when the agent finishes a turn" — the
+                    // phone shows a toggle from this and POSTs /api/sessions/notify.
+                    notifyOnFinish: config?.notifyOnFinish === true || undefined,
+                    agentPermitted: s.agentPermitted === true,
+                    hasLocalCli: !!s.hasLocalCli,
+                    localCliCount: s.localCliCount || 0
+                };
+            });
             const activeSessionNames = snapshot.activeDisplayNames;
             // Other machines' sessions, each under its machine (lib/machines.js).
             // Not to a link's own call: two hops linked both ways would ask each other forever.
@@ -29474,6 +29473,8 @@ async function main() {
             sessionSecret: SESSION_SECRET,
             startTime: Date.now()
         }));
+        // Overlap the first scan with host and tunnel startup.
+        codexRolloutIndex.initial = rebuildCodexRolloutIndex().finally(() => { codexRolloutIndex.initial = null; });
     }
 
     await checkAndInstallDependencies();

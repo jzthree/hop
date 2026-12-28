@@ -394,6 +394,12 @@ test('partners: sealed messages only; pairing, sharing and first messages need s
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'again' })).body.status, 'queued');
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'other', text: 'hi' })).body.status, 'held');
 
+  // All at once: only running agents (a plain shell is none), and taking all back asks nobody.
+  assert.deepEqual((await post('/api/partners/share', { all: true, partner: 'bea' }, cli)).data, { ok: true, count: 0 });
+  assert.equal((await post('/api/partners/share', { all: true, partner: 'nobody' }, cli)).status, 404);
+  assert.equal((await post('/api/partners/share', { all: true, partner: 'bea', on: false }, cli)).data.count, 1);
+  assert.deepEqual((await link.call('ann', '/sessions', {})).body.sessions, []);
+
   // A token, or nothing at all, opens nothing.
   assert.equal((await post('/api/partner/send', { to: 'zz-poster', text: 'x' }, { 'x-hop-partner-token': 'hopp_' + 'x'.repeat(32) })).status, 426);
   assert.equal((await post('/api/partner/sealed', { h: '{}', c: '' }, {})).status, 400);

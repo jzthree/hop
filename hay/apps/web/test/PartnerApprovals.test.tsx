@@ -38,6 +38,17 @@ describe("PartnerApprovals", () => {
     expect(screen.queryByRole("heading")).toBeNull();
   });
 
+  it("names every session one yes would share", async () => {
+    const answered = server([{ id: "pa_9", kind: "share", partner: "bea", sessions: ["poster", "sims"], at: 1 }]);
+    render(<PartnerApprovals />);
+    await flush();
+    expect(screen.getByRole("heading").textContent).toBe("Share 2 sessions with bea?");
+    expect(screen.getByLabelText("Sessions to share").textContent).toBe("poster\nsims");
+    fireEvent.click(screen.getByText("Share"));
+    await flush();
+    expect(answered).toEqual([{ id: "pa_9", yes: true }]);
+  });
+
   it("takes them one at a time, says no, and shows the safety number after pairing", async () => {
     const answered = server([
       { id: "pa_1", kind: "share", partner: "bea", session: "poster", at: 1 },

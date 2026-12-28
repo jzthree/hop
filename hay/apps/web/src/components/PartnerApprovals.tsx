@@ -12,6 +12,8 @@ export type PartnerApproval = {
   partner: string;
   url?: string;
   session?: string;
+  /** Several shared by one yes. */
+  sessions?: string[];
   about?: string;
   from?: string | null;
   text?: string;
@@ -23,7 +25,7 @@ const POLL_MS = 5000;
 const TITLE: Record<PartnerApproval["kind"], (a: PartnerApproval) => string> = {
   invite: (a) => `Invite ${a.partner}?`,
   pair: (a) => `Pair with ${a.partner}?`,
-  share: (a) => `Share ${a.session} with ${a.partner}?`,
+  share: (a) => `Share ${a.sessions ? `${a.sessions.length} sessions` : a.session} with ${a.partner}?`,
   resume: (a) => `Take messages from ${a.partner} again?`,
   message: (a) => `First message from ${a.from ? `${a.partner}'s ${a.from}` : a.partner}`
 };
@@ -32,6 +34,12 @@ const YES: Record<PartnerApproval["kind"], string> = { invite: "Invite", pair: "
 const Detail = ({ a }: { a: PartnerApproval }) => {
   if (a.kind === "invite") return <p>Makes a code for them that works once. Their agents can message only the sessions you share.</p>;
   if (a.kind === "pair") return <p>Their hop is at <b>{a.url}</b>. Their agents can message only the sessions you share.</p>;
+  if (a.kind === "share" && a.sessions) return (
+    <>
+      <p>Their agents will be able to send messages to every session below. Each keeps all the access it has now. Sessions you make later are not shared.</p>
+      <pre className="partner-ask-text" tabIndex={0} aria-label="Sessions to share">{a.sessions.join("\n")}</pre>
+    </>
+  );
   if (a.kind === "share") return <p>Their agents will be able to send messages to this session. It keeps all the access it has now, so share one made for the job.{a.about ? <> They see it as: “{a.about}”</> : null}</p>;
   if (a.kind === "resume") return <p>Their agents can message the sessions you share again.</p>;
   return (

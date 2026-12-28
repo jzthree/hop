@@ -21736,6 +21736,25 @@ happens until someone clicks it.
                         if (input.paused !== false) { partners.setPaused(name, true); return reply(200, { ok: true }); }
                         return await decide('resume', { partner: name }, async () => { partners.setPaused(name, false); return {}; });
                     }
+                    if (op === 'share' && input.all === true) {
+                        // Every agent running now, by one yes that names them all:
+                        // the list is fixed when asked, and later sessions are not in it.
+                        const partner = String(input.partner || ''), on = input.on !== false;
+                        const p = partners.get(partner);
+                        if (!p) return reply(404, { error: `No partner named ${partner}` });
+                        const now = on
+                            ? (await listAllSessionEntriesRuntimeFirst()).entries.filter((e) => e.live === true && e.agent && e.type !== 'port' && !partners.sharedWith(e.internalName, partner)).map((e) => e.internalName)
+                            : partners.sharedFor(partner).map((x) => x.internalName);
+                        const names = now.map((n) => getSessionDisplayName(n) || n).sort((a, b) => a.localeCompare(b));
+                        const run = async () => {
+                            for (const n of now) partners.share(n, partner, on, input.about);
+                            log(`[partner] ${now.length} sessions: ${on ? 'shared with' : 'no longer shared with'} ${partner}`, CYAN);
+                            return { count: now.length };
+                        };
+                        if (!on || !now.length) return reply(200, { ok: true, ...(await run()) });
+                        if (!p.keys) await partnerLink.secure(partner);
+                        return await decide('share', { partner, sessions: names, about: String(input.about || '').slice(0, 200) }, run);
+                    }
                     if (op === 'share') {
                         const target = resolveSessionInternalName(input.session, input.session);
                         if (!target || !getEffectiveSessionConfig(target)) return reply(404, { error: `No session ${input.session}` });
@@ -25238,6 +25257,7 @@ const HELP_SECTIONS = [
         `hop partner accept <code> [name]  Accept a partner's code (their agents can then message sessions you share)`,
         `hop partner ls|rm|pause|resume|sessions <name>  Partners, and the sessions they share with you`,
         `hop share <session> <partner> ["what it does"]   Let a partner's agents message this session (hop unshare to stop)`,
+        `hop share --all <partner>              The same for every agent running now, in one approval`,
         `hop machine ls            The machines set up here, and which are connected`,
         `hop machine rm <name>     Remove one (its link is cut and its token stops working)`,
         `hop machine join <url> <token>  On the other computer: link its hop to that address (kept across restarts)`,
@@ -25348,6 +25368,12 @@ async function partnerCommand(args) {
         for (const x of d.sessions || []) log(`  ${a1}/${x.name}${x.agent ? ` (${x.agent})` : ''}${x.about ? ` — ${x.about}` : ''}${x.running ? '' : ' [not running]'}`, RESET);
         return;
     }
+    if ((sub === 'share' || sub === 'unshare') && a1 === '--all' && a2) {
+        const d = await call('POST', '/api/partners/share', { all: true, partner: a2, on: sub === 'share', about: rest.join(' ') });
+        const n = `${d.count} session${d.count === 1 ? '' : 's'}`;
+        log(sub === 'share' ? (d.count ? `${n} shared with ${a2}: their agents can message them. New sessions are not shared.` : `Every running agent is already shared with ${a2}.`) : `${n} no longer shared with ${a2}.`, GREEN);
+        return;
+    }
     if ((sub === 'share' || sub === 'unshare') && a1 && a2) {
         await call('POST', '/api/partners/share', { session: a1, partner: a2, on: sub === 'share', about: rest.join(' ') });
         log(sub === 'share' ? `${a1} is shared with ${a2}: their agents can message it.` : `${a1} is no longer shared with ${a2}.`, GREEN);
@@ -25359,7 +25385,7 @@ async function partnerCommand(args) {
         for (const p of d.partners) log(`  ${p.name.padEnd(16)} ${p.paired ? (p.paused ? YELLOW + 'paused' : p.sealed ? GREEN + 'paired' : YELLOW + 'paired, but not secured: their hop needs an update') : DIM + 'invited, not yet accepted'}${RESET}${p.safety ? ` · safety number ${p.safety}` : ''}${p.shared.length ? ` · shared: ${p.shared.map((x) => x.name).join(', ')}` : ''}`, RESET);
         return;
     }
-    log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions …   hop share|unshare <session> <partner>', RED);
+    log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions …   hop share|unshare <session>|--all <partner>', RED);
     process.exit(1);
 }
 async function machineCommand(args) {

@@ -64,13 +64,27 @@ final class AnswerNotes: NSObject, UNUserNotificationCenterDelegate {
         timer?.invalidate(); timer = nil
         guard Self.enabled else { return }
         // macOS asks once; after that this only reads the answer.
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
-            Log.note("answer notifications \(ok ? "allowed" : "not allowed")")
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] ok, err in
+            self?.readPermission { Log.note("answer notifications: allowed \(ok), status \($0.rawValue)\(err.map { ", \($0.localizedDescription)" } ?? "")") }
         }
         news = AnswerNews()
         let t = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.look() }
         t.tolerance = 1
         timer = t
+    }
+
+    /// macOS was told no: hop can't ask again, only show where to change it.
+    private(set) var refused = false
+    func readPermission(_ then: ((UNAuthorizationStatus) -> Void)? = nil) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            DispatchQueue.main.async { self.refused = s.authorizationStatus == .denied; then?(s.authorizationStatus) }
+        }
+    }
+
+    func showSystemSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let u = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") { NSWorkspace.shared.open(u) }
     }
 
     func setEnabled(_ on: Bool) {
@@ -111,7 +125,7 @@ final class AnswerNotes: NSObject, UNUserNotificationCenterDelegate {
         c.threadIdentifier = a.session
         c.userInfo = ["session": a.session, "answer": a.id]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "answer-\(a.session)", content: c, trigger: nil)) { err in
-            if let err { Log.note("answer notification refused: \(err.localizedDescription)") }
+            Log.note("answer notification \(err.map { "refused: \($0.localizedDescription)" } ?? "posted")")
         }
     }
 

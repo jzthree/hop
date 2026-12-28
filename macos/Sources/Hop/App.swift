@@ -369,6 +369,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func toggleAnswerNotes(_ sender: Any?) {
+        // On, but macOS refuses hop's notifications: where to allow them.
+        if AnswerNotes.enabled, AnswerNotes.shared.refused { AnswerNotes.shared.showSystemSettings(); return }
         AnswerNotes.shared.setEnabled(!AnswerNotes.enabled)
     }
 
@@ -481,7 +483,10 @@ final class MenuState: NSObject, NSMenuDelegate {
         openAtLogin?.state = SMAppService.mainApp.status == .enabled ? .on : .off
         usageInMenuBar?.state = UsageMenuBar.enabled ? .on : .off
         popUpViews?.state = ViewPopups.enabled ? .on : .off
-        notifyAnswers?.state = AnswerNotes.enabled ? .on : .off
+        AnswerNotes.shared.readPermission()
+        let refused = AnswerNotes.enabled && AnswerNotes.shared.refused
+        notifyAnswers?.title = refused ? "Notify When Answered (Allow in System Settings…)" : "Notify When Answered"
+        notifyAnswers?.state = AnswerNotes.enabled && !refused ? .on : .off
     }
 }
 

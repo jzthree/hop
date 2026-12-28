@@ -3083,6 +3083,52 @@ test('what is unread: kept per view, reset when published again; an agent is tol
   await index();
 });
 
+test('a page its person opens carries hop\'s script and keeps what they set; a program and a public link get the file', async () => {
+  const sess = 'savedprobe', dir = path.join(hopHome, 'views', sess), page = '<!doctype html><title>Pick</title><input data-hop-save="ok" type="checkbox">';
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'pick.html'), page);
+  await fs.writeFile(path.join(dir, 'note.md'), '# Note');
+  await fs.writeFile(path.join(dir, 'fig.png'), 'png');
+  await fs.writeFile(path.join(dir, '.meta.json'), JSON.stringify({ 'pick.html': { title: 'Pick' }, 'fig.png': { title: 'Fig' } }));
+  const raw = (p, headers = {}, auth = true) => new Promise((resolve, reject) => {
+    http.get({ hostname: '127.0.0.1', port: state.port, path: p, headers: { ...(auth ? { authorization: `Bearer ${state.sessionSecret}`, ...userHeaders } : {}), ...headers } }, (res) => {
+      let body = ''; res.on('data', (c) => body += c); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+    }).on('error', reject);
+  });
+  const S = (method, p, body, h = userHeaders) => requestJson(state.port, state.sessionSecret, method, p, body, h);
+  const at = (f) => `/view/${sess}/${f}/inline`;
+  const opened = await raw(at('pick.html'), { 'sec-fetch-dest': 'document' });
+  assert.ok(opened.body.startsWith(page), 'the page itself is untouched');
+  const src = /<script charset="utf-8" src="([^"]+)" data-hop-view-session="savedprobe" data-hop-view-name="pick\.html"/.exec(opened.body);
+  assert.ok(src, opened.body);
+  assert.equal(Number(opened.headers['content-length']), Buffer.byteLength(opened.body));
+  const js = await raw(src[1]);
+  assert.match(String(js.headers['content-type']), /javascript/);
+  assert.match(js.body, /data-hop-save/);
+  assert.match((await raw(at('note.md'), { 'sec-fetch-dest': 'iframe' })).body, /page-script/);
+  assert.match((await raw(at('pick.html'), { 'x-hop-page': '1' })).body, /page-script/, 'the phone app asks by name');
+  const shell = await raw(at('fig.png'), { 'sec-fetch-dest': 'document', 'user-agent': 'Macintosh' });
+  assert.match(shell.body, /fig\.png\/inline\?raw=1/);
+  assert.equal((await raw(at('fig.png'), { 'sec-fetch-dest': 'image' })).body, 'png');
+  assert.equal((await raw(`${at('fig.png')}?raw=1`, { 'sec-fetch-dest': 'document' })).body, 'png');
+  // Bytes for a program, a download, an agent, and anyone with a public link.
+  assert.equal((await raw(at('pick.html'))).body, page);
+  assert.equal((await raw(`${at('pick.html')}?download=1`, { 'sec-fetch-dest': 'document' })).body, page);
+  assert.equal((await raw(at('pick.html'), { 'sec-fetch-dest': 'document', ...agentHeaders })).body, page);
+  const made = await S('POST', '/api/views/share', { session: sess, name: 'pick.html', share: true });
+  assert.equal((await raw(`/shared/${made.data.token}`, { 'sec-fetch-dest': 'document' }, false)).body, page);
+
+  const view = { session: sess, name: 'pick.html' };
+  assert.equal((await S('POST', '/api/views/saved', { ...view, values: { ok: true } }, agentHeaders)).status, 403);
+  assert.equal((await S('POST', '/api/views/saved', { ...view, name: 'no.html', values: { ok: true } })).status, 404);
+  assert.equal((await S('POST', '/api/views/saved', { ...view, values: { ok: {} } })).status, 400);
+  assert.equal((await S('POST', '/api/views/saved', { ...view, values: { ok: true, why: 'clear' } })).status, 200);
+  const read = await S('GET', `/api/views/saved?session=${sess}&name=pick.html`, null, agentHeaders);
+  assert.deepEqual(read.data.values, { ok: true, why: 'clear' }, 'its session reads it');
+  assert.doesNotMatch((await raw(`/api/views/saved?session=${sess}&name=pick.html`, {}, false)).body, /clear/, 'signed out: nothing');
+  assert.deepEqual((await S('GET', `/api/views/saved?session=${sess}`, null, agentHeaders)).data.views.map((v) => v.name), ['pick.html']);
+});
+
 test('a view shared by its person opens for anyone with the link, sandboxed, until they stop', async () => {
   const sess = 'shareprobe';
   const dir = path.join(hopHome, 'views', sess);

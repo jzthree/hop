@@ -68,6 +68,8 @@ const sessionFiles = require('./lib/session-files');
 const viewShares = require('./lib/view-shares');
 const viewThreads = require('./lib/view-threads');
 const viewsRead = require('./lib/views-read');
+const viewSaved = require('./lib/view-saved');
+const viewPage = require('./lib/view-page');
 const composerLib = require('./lib/composer');
 const fileLocate = require('./lib/file-locate');
 const digestReads = require('./lib/digest-reads');
@@ -3202,7 +3204,7 @@ function serveViewerFile(req, res, target, o = {}) {
             html = renderMarkdown(`# ${caption}\n\n\`\`\`json\n${pretty}\n\`\`\``, caption, viewTheme);
         } else html = renderMarkdown(raw, caption, viewTheme);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...sandboxed('text/html') });
-        res.end(html);
+        res.end(html + (o.pageTail || ''));
         return;
     }
     // Streamed, with Range support. iOS media playback (AVPlayer, and
@@ -3220,7 +3222,7 @@ function serveViewerFile(req, res, target, o = {}) {
         const raw = fs.readFileSync(target);
         const lower = raw.toString('latin1').toLowerCase();
         if (o.ownHosts.some((h) => lower.includes(h))) {
-            const body = Buffer.from(ownAddressesRelative(raw.toString('utf8'), o.ownHosts), 'utf8');
+            const body = Buffer.from(ownAddressesRelative(raw.toString('utf8'), o.ownHosts) + (o.pageTail || ''), 'utf8');
             res.writeHead(200, {
                 ...sandboxed(viewType),
                 'Content-Type': viewType,
@@ -3230,6 +3232,22 @@ function serveViewerFile(req, res, target, o = {}) {
             res.end(req.method === 'HEAD' ? undefined : body);
             return;
         }
+    }
+    // hop's own script after the page (lib/view-page.js): whole, never ranged.
+    if (o.pageTail && (viewExt === '.html' || viewExt === '.htm') && !wantDownload) {
+        const tail = Buffer.from(o.pageTail, 'utf8');
+        res.writeHead(200, {
+            ...sandboxed(viewType),
+            'Content-Type': viewType,
+            'Content-Length': viewSize + tail.length,
+            'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        const page = fs.createReadStream(target, { end: Math.max(0, viewSize - 1) });
+        page.on('end', () => res.end(tail));
+        page.on('error', () => res.destroy());
+        page.pipe(res, { end: false });
+        return;
     }
     const rangeHeader = String(req.headers.range || '');
     const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
@@ -10175,6 +10193,16 @@ function loadViewsRead() {
     // The start, kept: what is published from now on can be unread.
     if (!raw?.items?.length) viewsReadFile.save(viewsReadCache);
     return viewsReadCache;
+}
+// What its person set on a view's own controls (lib/view-saved.js).
+const VIEW_SAVED_FILE = path.join(HOME_DIR, 'view-saved.json');
+const viewSavedFile = storeFile(VIEW_SAVED_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
+let viewSavedCache = null;
+function loadViewSaved() {
+    if (viewSavedCache) return viewSavedCache;
+    try { viewSavedCache = viewSaved.normalizeStore(loadStoreFile(VIEW_SAVED_FILE, 'items')); }
+    catch (e) { viewSavedCache = viewSaved.emptyStore(); }
+    return viewSavedCache;
 }
 /** The published views as listed, from the index file. */
 function listedViews() {
@@ -18877,7 +18905,23 @@ happens until someone clicks it.
                 });
                 return;
             }
+            // Opened by its person: hop's script goes with the page, and an
+            // image or PDF opened by its link gets a page (lib/view-page.js).
+            const viewSess = decodeURIComponent(viewMatch[1]), viewName = decodeURIComponent(viewMatch[2]);
+            const viewEntry = readViewMeta(viewSess)[viewName] || {};
+            let pageTail = '';
+            if ((!viewMatch[3] || viewMatch[3] === '/inline') && parsedUrl.query.download !== '1' && !viewEntry.kind
+                && viewPage.wantsPage(req.headers) && resolveActor(req) !== 'agent') {
+                pageTail = viewPage.tail({ session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess });
+                if (parsedUrl.query.raw !== '1' && viewPage.wantsShell(req.headers, viewExt)) {
+                    const html = viewPage.shell({ title: viewEntry.title || viewName, url: `/view/${viewMatch[1]}/${viewMatch[2]}/inline`, ext: viewExt, tail: pageTail });
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Sec-Fetch-Dest' });
+                    res.end(req.method === 'HEAD' ? undefined : html);
+                    return;
+                }
+            }
             serveViewerFile(req, res, target, {
+                pageTail,
                 thumb: viewMatch[3] === '/thumb',
                 rawDownload: parsedUrl.query.download === '1',
                 wantDownload,
@@ -19006,6 +19050,32 @@ happens until someone clicks it.
                 : { ok: true, shared: false, url: null });
             return;
         }
+        // The script hop adds to a page its person opens (lib/view-page.js);
+        // its address changes with its words.
+        if (parsedUrl.pathname === viewPage.SCRIPT_PATH && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': parsedUrl.query.v === viewPage.version ? 'private, max-age=604800, immutable' : 'no-store' });
+            res.end(viewPage.script);
+            return;
+        }
+        // What its person set on a view's controls. GET ?session&name (or a
+        // session alone: every view of its with something set), an agent too;
+        // POST {session, name, values: {name: value | null}}, the person only.
+        if (parsedUrl.pathname === '/api/views/saved' && (req.method === 'GET' || req.method === 'POST')) {
+            const respond = (status, payload) => {
+                res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify(payload));
+            };
+            if (req.method === 'POST' && resolveActor(req) === 'agent') return respond(403, { error: 'What is set on a view is its person\'s to set.' });
+            const input = req.method === 'GET' ? parsedUrl.query : await readRequestJson(req, 262144);
+            const sess = path.basename(String(input?.session || '')), name = path.basename(String(input?.name || ''));
+            if (req.method === 'GET' && sess && !name) return respond(200, { views: viewSaved.listFor(loadViewSaved(), sess) });
+            if (!sess || !name || name.startsWith('.') || !fs.existsSync(path.join(VIEWS_DIR, sess, name))) return respond(404, { error: 'No such view' });
+            if (req.method === 'GET') return respond(200, viewSaved.get(loadViewSaved(), sess, name));
+            const kept = viewSaved.set(loadViewSaved(), { session: sess, name, values: input.values });
+            if (kept.error) return respond(400, { error: kept.error });
+            viewSavedFile.save(loadViewSaved());
+            return respond(200, { ok: true, ...viewSaved.get(loadViewSaved(), sess, name) });
+        }
         // Reply to a view: into the session that made it, as its person's own
         // queued message, and its answer back under the view. The person's
         // alone. GET ?session&name: the conversation; POST reply; POST seen.
@@ -19022,7 +19092,9 @@ happens until someone clicks it.
             const store = loadViewThreads();
             if (viewThread[1] === 'threads') {
                 syncViewThreads();
-                return respond(200, { items: viewThreads.thread(store, sess, name) });
+                const items = viewThreads.thread(store, sess, name);
+                // ?html=1: the agent's words drawn, for a page without hop's own reader.
+                return respond(200, { items: input.html === '1' ? items.map((i) => (i.role === 'agent' && i.text ? { ...i, html: markdownHtml.markdownToHtml(i.text) } : i)) : items });
             }
             if (viewThread[1] === 'threads/seen') {
                 if (viewThreads.markRead(store, sess, name)) viewThreadsFile.save(store);
@@ -19034,7 +19106,7 @@ happens until someone clicks it.
             const { entry } = target ? await sessionEntryAndPhase(target) : { entry: null };
             if (!entry || entry.live !== true) return respond(409, { error: 'The session that made this view is closed. Open it to reply.' });
             if (!(readTurnInfo(target)?.agent || entry.agent)) return respond(409, { error: 'No agent is running in the session that made this view.' });
-            const message = viewThreads.messageFor({ title: readViewMeta(sess)[name]?.title, name, text });
+            const message = viewThreads.messageFor({ title: readViewMeta(sess)[name]?.title, name, text, set: Object.keys(viewSaved.get(loadViewSaved(), sess, name).values).length });
             let cb;
             try { cb = checkbacks.normalizeCheckback({ session: target, message, idle: true, queued: true, from: 'you', createdBy: 'user' }); }
             catch (e) { return respond(400, { error: e.message }); }
@@ -26979,7 +27051,7 @@ async function main() {
         };
         const title = flagValue('--title') || '';
         const stdinName = flagValue('--name');
-        const wantList = argv.includes('--list') || argv.includes('--unread');
+        const wantList = argv.includes('--list') || argv.includes('--unread') || argv.includes('--saved');
         const sinceArg = flagValue('--since');
         const removals = argv.reduce((acc, a, i) => (a === '--rm' && argv[i + 1] ? acc.concat(argv[i + 1]) : acc), []);
         const wantSessionArg = flagValue('--session');
@@ -27019,7 +27091,7 @@ async function main() {
         // the process tree), and with neither this is an error that says why
         // — never a quiet write into another session's views.
         const session = wantSession || (callerSession().ok ? callerSession().session : '') || '';
-        if (!wantSession && !session && !wantList) { callerSessionOrExplain('hop view'); process.exit(1); }
+        if (!wantSession && !session && (!wantList || argv.includes('--saved'))) { callerSessionOrExplain('hop view'); process.exit(1); }
         if (!wantSession && callerSession().note && callerSession().ok && !argv.includes('--unread')) log(callerSession().note, DIM);
         const destDir = path.join(VIEWS_DIR, session);
 
@@ -27036,6 +27108,23 @@ async function main() {
             if (!items.length) { log(`Nothing unread${sinceArg ? ` from the last ${sinceArg}` : ''}.`, DIM); process.exit(0); }
             for (const i of items) {
                 console.log(`${i.sessionName}${i.agent ? ` (${i.agent})` : ''}: ${i.title || i.name}${i.readState === 'skimmed' ? '  [skimmed]' : ''}  ${i.session}/${i.name}`);
+            }
+            process.exit(0);
+        }
+        // What its person set on the controls of this session's views.
+        if (argv.includes('--saved')) {
+            const st = isServerRunning();
+            if (!st) { printNotRunningError(); process.exit(1); }
+            const one = files[0] ? path.basename(files[0]) : '';
+            const got = await callLocalApi(st, `/api/views/saved?${new URLSearchParams({ session, ...(one ? { name: one } : {}) })}`, 'GET');
+            if (got?.status !== 200) { log(`hop view --saved: ${got?.data?.error || 'hop did not answer'}`, RED); process.exit(1); }
+            const views = one ? [{ session, name: one, ...got.data }] : got.data.views;
+            if (argv.includes('--json')) { console.log(JSON.stringify(one ? views[0] : views, null, 2)); process.exit(0); }
+            const set = views.filter((v) => Object.keys(v.values).length);
+            if (!set.length) { log(one ? `Nothing set on ${one} yet.` : 'Nothing set on this session\'s views yet.', DIM); process.exit(0); }
+            for (const v of set) {
+                console.log(`${v.name}  (last set ${new Date(v.at).toLocaleString()})`);
+                for (const [k, x] of Object.entries(v.values)) console.log(`  ${k}: ${typeof x === 'string' ? x : JSON.stringify(x)}`);
             }
             process.exit(0);
         }
@@ -27224,6 +27313,7 @@ async function main() {
             log('       hop view --name report.md --title "..." -     (read the file from stdin)', DIM);
             log('       hop view --list [--all]                        hop view --rm <name>', DIM);
             log('       hop view --unread [--since 24h] [--skimmed] [--json]   what its person has not read', DIM);
+            log('       hop view --saved [name] [--json]   what its person set on a page\'s own controls (data-hop-save)', DIM);
             log('       hop view --share <file or name>   a public link (yours to make)   --unshare <name>', DIM);
             log('       hop view --clear [--all]     free the published copies (sources are never touched)', DIM);
             log('HTML, PDF, images, video, markdown — anything a browser renders.', DIM);

@@ -142,6 +142,15 @@ often read inside hop's Views on a phone, so:
   redefine them under `@media (prefers-color-scheme: dark)`, and give
   `body` an explicit background. Chart text and gridlines use the same
   variables.
+- **Controls that remember.** Give an input, select or textarea
+  `data-hop-save="name"` (radios share one name) and hop keeps what your
+  person sets, on every device and after you publish the file again under the
+  same name. `<div data-hop-rate="clarity" data-max="5"></div>` draws a
+  rating. No script is needed. Use them when you want choices, ticks or notes
+  back, not on every page. Read them with `hop view --saved [file] [--json]`;
+  nothing is sent to you when they change, and a reply on the view tells you
+  when there are some. They are not kept on a public link. Never use them for
+  passwords or keys.
 - **Complete when it opens.** Lead with the answer, then the detail.
   Nothing waits for a scroll or a click to appear. Columns of digits get
   `font-variant-numeric: tabular-nums`.

@@ -12484,7 +12484,7 @@ function accountEnvForLaunch(launchCmd, homeDir) {
  * the session's env are re-pinned, and the session restarts through
  * restore. Nothing changes while the agent is mid-turn.
  */
-async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
+async function switchSessionAgentHome(name, homeDir, { why = null, prepare = null } = {}) {
     const internalName = resolveSessionInternalName(name, name);
     if (!internalName) return { status: 404, body: { error: 'No such session' } };
     const agent = sessionAgentKind(internalName);
@@ -12495,9 +12495,16 @@ async function switchSessionAgentHome(name, homeDir, { why = null } = {}) {
     const current = sessionAgentHome(internalName, agent, config);
     if (current && current.dir === home.dir) return { status: 200, body: { ok: true, unchanged: true, home } };
 
-    const probe = await restoreSavedSessions({ dryRun: true, includeAgents: true, only: [internalName], replaceIdleAgent: true });
-    const busy = (probe?.skipped || []).find((x) => /busy/.test(String(x.reason || '')));
-    if (busy) return { status: 409, body: { error: `${getSessionDisplayName(internalName) || internalName} is mid-turn — switch accounts when it is idle` } };
+    const look = () => restoreSavedSessions({ dryRun: true, includeAgents: true, only: [internalName], replaceIdleAgent: true });
+    const isBusy = (x) => (x?.skipped || []).some((s) => /busy/.test(String(s.reason || '')));
+    let probe = await look();
+    // Moved by hand: its turn is stopped first (interruptForSwitch).
+    if (prepare) {
+        const ready = await prepare(isBusy(probe));
+        if (ready?.error) return { status: 409, body: { error: ready.error } };
+        if (isBusy(probe)) probe = await look();
+    }
+    if (isBusy(probe)) return { status: 409, body: { error: `${getSessionDisplayName(internalName) || internalName} is mid-turn — switch accounts when it is idle` } };
 
     // The copy as the session last wrote it (the largest: a conversation only
     // grows), over any older one an earlier stay left in the target.
@@ -12652,26 +12659,116 @@ async function settleAfterSwitch(internalName, agent, { every = 1500, within = S
         return 'still not at its input box';
     } finally { if (settling.get(internalName) === began) settling.delete(internalName); }
 }
+/**
+ * A session its person moves mid-turn: the turn is stopped at once (Esc, and
+ * again only while one still runs: a second Esc at Claude's empty box opens
+ * its rewind list). What the relaunch would lose is read first: the draft in
+ * the box, and what the stop put back there, which had been sent (Claude's own
+ * queue, or a prompt it had not begun on).
+ * → { stopped, draft, again } or { error }, with nothing to move yet.
+ */
+async function interruptForSwitch(internalName, agent, busy) {
+    const name = getSessionDisplayName(internalName) || internalName;
+    const read = () => readRoomComposer(internalName, agent);
+    const typed = (r) => (r?.full?.found && r.state?.found && !r.state.isEmpty ? r.full.text : '');
+    const unreadable = (r) => !!typed(r) && (r.full.collapsed || r.full.scrolled);
+    let r = await read();
+    if (unreadable(r)) return { error: `${name} has a pasted block or a long draft in its input box, which the switch would lose: send or clear it first` };
+    const draft = typed(r);
+    let e = null;
+    try {
+        const attach = async () => {
+            if (e) return;
+            e = await attachTerminalApiClient(internalName, name, { actor: 'system', label: 'account switch', typeOnly: true });
+            try { await Promise.race([e?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (err) { /* press anyway */ }
+        };
+        // Claude hides "esc to interrupt" while something is typed: with the
+        // draft in its stash, the screen says whether a turn runs.
+        if (agent === 'claude' && draft) {
+            await attach();
+            const aside = await setDraftAside(e, internalName, agent, { text: draft, how: 'stash', seen: draft });
+            if (!aside.ok) return { error: `${name} has a draft in its input box that hop could not set aside: send or clear it first` };
+            await sleepMs(300);
+            r = await read();
+        }
+        const stashed = agent === 'claude' && !!draft;
+        const kept = (x) => ({ ...x, draft, stashed });
+        if (!busy && !r?.working) return kept({ stopped: false, again: '' });
+        if (!r?.working) return kept({ error: `${name} is busy with something hop can't stop: switch once it is idle` });
+        if (agent === 'claude' && !claudeTranscriptCopies(readClaudeSessionRecord(internalName)?.sessionId).length) return kept({ error: 'No recorded Claude conversation to move' });
+        // (In its first turn, the only thread Codex has told hop of is the one it writes a title with.)
+        if (agent === 'codex' && !codexRolloutCopies(codexRootThreadId(readTurnInfo(internalName)?.sessionId)).length) return { error: `${name} is in its first turn, so hop has no record of its conversation to move yet: switch once this turn ends` };
+        await attach();
+        // Stopped once two reads say so: a message in the agent's own queue
+        // starts the next turn the moment this one ends.
+        let quiet = 0;
+        for (let i = 0, escs = 0; i < 40 && quiet < 2; i++) {
+            if (r && !r.working) quiet++;
+            else { quiet = 0; if (r && i % 5 === 0 && escs++ < 6) await sendTerminalInput(e, '\x1b'); }
+            if (quiet < 2) { await sleepMs(500); r = await read(); }
+        }
+        if (quiet < 2) return kept({ error: `${name} did not stop: press Esc in it, then switch` });
+        if (unreadable(r)) return kept({ error: `${name} was stopped, but what came back into its input box is too long for hop to carry over: send or clear it, then switch` });
+        const now = typed(r);
+        const again = solid(now) === solid(draft) ? '' : draft && now.endsWith(draft) ? now.slice(0, -draft.length).trim() : now;
+        log(`[account] ${name}: stopped its turn to switch accounts${again ? '; a message it had not taken yet goes along' : ''}`, CYAN);
+        return kept({ stopped: true, again });
+    } finally { if (e) { try { closeTerminalApiEntry(e.id); } catch (err) { /* closed */ } } }
+}
 /** A session its person moves to another account, seen through like one the rotation moves. */
-async function switchAccountByHand(name, homeDir) {
+async function switchAccountByHand(name, homeDir, { interrupt = false } = {}) {
     const internalName = resolveSessionInternalName(name, name);
     const agent = internalName ? sessionAgentKind(internalName) : null;
+    const shown = internalName ? getSessionDisplayName(internalName) || internalName : name;
     let stop = null;
     try { stop = agent ? await stopBeforeSwitch(internalName) : null; } catch (e) { /* moved all the same */ }
     const from = agent ? sessionAgentHome(internalName, agent, getSessionConfig(internalName) || getEffectiveSessionConfig(internalName) || {})?.dir || null : null;
-    const result = await switchSessionAgentHome(name, homeDir);
-    if (result.status !== 200 || !result.body?.restarted) return result;
+    // No message goes in between the stop and the move: it would start another turn.
+    const lock = `switch:${Date.now()}`;
+    let cut = null, result;
+    const prepare = async (busy) => {
+        for (let i = 0; i < 20 && !takeDeliveryLock(internalName, lock); i++) await sleepMs(500);
+        const goal = agent === 'codex' && codexGoalStatusFor(internalName) === 'active';
+        const r = await interruptForSwitch(internalName, agent, busy);
+        if (!r.error || r.stashed) cut = { ...r, goal };
+        return r;
+    };
+    try { result = await switchSessionAgentHome(name, homeDir, interrupt ? { prepare } : {}); }
+    finally { if (internalName) releaseDeliveryLock(internalName, lock); }
+    if (result.status !== 200) log(`[account] ${shown}: not moved by hand: ${result.body?.error || result.status}`, YELLOW);
     const at = Date.now();
-    const shown = getSessionDisplayName(internalName) || internalName;
+    const goOn = (message, by = {}) => {
+        const cb = checkbacks.normalizeCheckback({ session: internalName, message, idle: true, queued: true, from: 'hop', createdBy: 'system', ...by }, Date.now());
+        loadCheckbacks().items.push(cb);
+        saveCheckbacks();
+        return cb;
+    };
+    // Stopped, then not moved: it goes on where it is.
+    const moved = result.status === 200 && !!result.body?.restarted;
+    if (!moved && cut?.stashed) await putDraftBack({}, internalName, agent, { text: cut.draft, how: 'stash' });
+    if (!moved && !cut?.stopped) return result;
     // On record at once, so the account sweep does not act on the same stop.
-    if (stop) recordAccountAction({ at, kind: 'resume', session: internalName, name: shown, agent, from, to: homeDir, why: stop.text });
-    settleAfterSwitch(internalName, agent).then((how) => {
+    if (moved && stop) recordAccountAction({ at, kind: 'resume', session: internalName, name: shown, agent, from, to: homeDir, why: stop.text });
+    if (moved && cut?.draft) noteSetAsideDraft(internalName, cut.draft, 'aside');
+    (moved ? settleAfterSwitch(internalName, agent) : Promise.resolve('ready')).then(async (how) => {
         if (how === 'superseded') return;
         if (how !== 'ready') log(`[account] ${shown}: after the switch: ${how} — left for you`, YELLOW);
-        if (!stop || readPromptAt(internalName) > at || continuePending(internalName, stop.at)) return;
-        queueContinue(internalName, stop.signedOut ? 'Continue where you left off. (This session was moved to another account after its login was signed out.)'
-            : 'Continue where you left off. (This session was moved to another account after it stopped at a usage limit.)');
-        log(`[account] ${shown}: moved by hand while stopped — told to continue`, CYAN);
+        const wentOn = readPromptAt(internalName) > at;
+        let sent = null;
+        if (cut?.stopped) {
+            const note = moved ? 'This session was moved to another account in the middle of a turn.' : 'Its turn was stopped to move it to another account, which did not work.';
+            if (cut.again && moved) sent = goOn(`${cut.again}\n\n(${note} If you were in the middle of something, continue that too.)`, { from: 'you', createdBy: 'user' });
+            else if (!wentOn) sent = goOn(cut.goal && codexGoalStatusFor(internalName) === 'paused' ? '/goal resume' : `Continue where you left off. (${note})`);
+            if (sent) { log(`[account] ${shown}: ${moved ? 'moved by hand mid-turn' : 'stopped but not moved'} — told to continue`, CYAN); attemptQueuedNow(sent).catch(() => { /* the sweep sends it */ }); }
+        } else if (stop && !wentOn && !continuePending(internalName, stop.at)) {
+            sent = queueContinue(internalName, stop.signedOut ? 'Continue where you left off. (This session was moved to another account after its login was signed out.)'
+                : 'Continue where you left off. (This session was moved to another account after it stopped at a usage limit.)');
+            log(`[account] ${shown}: moved by hand while stopped — told to continue`, CYAN);
+        }
+        if (!moved || !cut?.draft) return;
+        // What its person was typing, once the message above is out of the box.
+        for (let i = 0; i < 60 && sent?.status === 'pending'; i++) await sleepMs(1000);
+        await putDraftBack({}, internalName, agent, { text: cut.draft, how: 'retype' });
     }).catch((e) => log(`[account] ${shown}: after the switch: ${e?.message || e}`, YELLOW));
     return result;
 }
@@ -20914,7 +21011,7 @@ happens until someone clicks it.
             req.on('end', async () => {
                 try {
                     const parsed = body ? JSON.parse(body) : {};
-                    const result = await switchAccountByHand(String(parsed.name || ''), String(parsed.home || ''));
+                    const result = await switchAccountByHand(String(parsed.name || ''), String(parsed.home || ''), { interrupt: resolveActor(req) !== 'agent' });
                     res.writeHead(result.status || 200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(result.body));
                 } catch (e) {

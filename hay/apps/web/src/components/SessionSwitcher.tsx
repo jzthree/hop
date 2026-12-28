@@ -4263,7 +4263,7 @@ export const SessionSwitcher = ({
             ) : sheet.mode === "account" ? (
               // Another login for this session: the daemon copies the
               // conversation into that account's config root and relaunches
-              // the agent there (refused while it is mid-turn).
+              // the agent there (mid-turn: stopped first, and told to continue).
               <>
                 <div className="switcher-sheet-note">
                   Run {sheetSession.displayName} as another {sheetSession.agent === "codex" ? "Codex" : sheetSession.agent === "antigravity" ? "Antigravity" : "Claude"} account.

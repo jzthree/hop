@@ -4735,12 +4735,32 @@ const App = () => {
     return () => { delete w.__hopOpenSettings; };
   }, []);
 
-  // Its view pop-up's "Open in hop" opens that view in the reader.
+  // Its view pop-up's "Open in hop" goes to that view's session, with the view
+  // open in the reader. Asked before the list of sessions is in: the view at
+  // once, the session as soon as the list is.
+  const openViewInSessionRef = useRef<(session: string, name: string) => void>(() => {});
+  const appAskedRef = useRef<{ again: () => void; at: number } | null>(null);
   useEffect(() => {
     const w = window as { __hopOpenView?: (session: string, name: string) => void };
-    w.__hopOpenView = openView;
+    w.__hopOpenView = (key, item) => openViewInSessionRef.current(key, item);
     return () => { delete w.__hopOpenView; };
-  }, [openView]);
+  }, []);
+  useEffect(() => {
+    const asked = appAskedRef.current;
+    if (!asked || !sessions.length) return;
+    appAskedRef.current = null;
+    if (Date.now() - asked.at < 15000) asked.again();
+  }, [sessions]);
+  // Its "answered" notifications: which sessions are on screen (one of
+  // those needs no telling), and a click's way to the session.
+  const openAnsweredRef = useRef<(session: string, answer?: string) => void>(() => {});
+  const onScreenRef = useRef<() => string[]>(() => []);
+  useEffect(() => {
+    const w = window as { __hopOpenSession?: (session: string, answer?: string) => void; __hopOnScreen?: () => string[] };
+    w.__hopOpenSession = (key, answer) => openAnsweredRef.current(key, answer);
+    w.__hopOnScreen = () => onScreenRef.current();
+    return () => { delete w.__hopOpenSession; delete w.__hopOnScreen; };
+  }, []);
 
   // Hub mode (landing page with nothing live): keep the session grid fresh
   // while the switcher is the whole page.
@@ -5413,7 +5433,7 @@ const App = () => {
   // under its header — from the terminal, a place, a tile's chip or a menu
   // alike. (The hub has no terminal: there, the session's own page opens on
   // that tab; the tab is saved first, for the page to come back to.)
-  const openSessionTab = (key: string, tab: "views" | "briefing" | "pulse" | "calendar" | "answers") => {
+  const openSessionTab = (key: string, tab: "views" | "briefing" | "pulse" | "calendar" | "answers", item?: string) => {
     const lc = key.toLowerCase();
     const target = sessions.find((x) => [x.internalName, x.name, x.displayName].some((n) => (n || "").toLowerCase() === lc));
     // (Before the list has loaded, the session on screen can still change tab.)
@@ -5421,9 +5441,9 @@ const App = () => {
     const room = target ? target.internalName || target.name : key;
     // The column up: the tab's kind opens in it instead, on this session.
     const views = tab !== "views" ? null
-      : viewsSide ? { session: room }
-      : sideNow ? { session: room, side: true }
-      : { session: room, page: true };
+      : viewsSide ? { session: room, item }
+      : sideNow ? { session: room, item, side: true }
+      : { session: room, item, page: true };
     const nextTab = tab === "views" || sideNow ? null : tab;
     const nextFeed: SideFeed | null = tab !== "views" && sideNow ? { kind: tab, session: room } : null;
     setPlace(null);
@@ -5437,6 +5457,34 @@ const App = () => {
     }
     setSwitcherOpen(false);
     if (target && sessionKeyOf(session.room) !== room) switchSession(target);
+  };
+  // One view, on its session. A session that isn't running (or isn't listed)
+  // has no terminal to go to: just the view.
+  openViewInSessionRef.current = (key, item) => {
+    const lc = key.toLowerCase();
+    const target = sessions.find((x) => [x.internalName, x.name, x.displayName].some((n) => (n || "").toLowerCase() === lc));
+    if (target?.active && target.type !== "port") { openSessionTab(key, "views", item); return; }
+    if (!sessions.length) appAskedRef.current = { again: () => openViewInSessionRef.current(key, item), at: Date.now() };
+    openView(key, item);
+  };
+  // An answer's notification, clicked: its session's terminal, where the
+  // answer is; it counts as read.
+  openAnsweredRef.current = (key, answer) => {
+    if (!sessions.length) { appAskedRef.current = { again: () => openAnsweredRef.current(key, answer), at: Date.now() }; return; }
+    if (answer) {
+      void fetch("/api/answers/read", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [answer] }) }).catch(() => {});
+    }
+    setPlace(null);
+    setSideTab(null);
+    setSchedTab(false);
+    goToSession(key);
+    focusTerminalSoon();
+  };
+  // On the wall, the engaged tile; full screen, the session and its panes.
+  onScreenRef.current = () => {
+    if (placePage) return [];
+    const panes = wallUnder || viewsPage ? [] : leafIds(paneTree).map((id) => findLeaf(paneTree, id)?.session);
+    return [selectedRoom, ...panes].map(sessionKeyOf).filter((x): x is string => !!x);
   };
   // The strip: full screen on a session, its tab of that kind; on that tab
   // already, or from the wall (whose tile under the keyboard is no choice to

@@ -2,7 +2,7 @@
 // person's: not what hop or an agent typed, a loop, or the agent app's own.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, describe, emptyStore, normalizeStore, add, markRead, archive, move, unreadBySession, prune, humanTurn, ARCHIVE_KEEP_MS, KEEP_MAX } = require('../lib/answers');
+const { classify, describe, emptyStore, normalizeStore, add, markRead, archive, move, news, unreadBySession, prune, humanTurn, ARCHIVE_KEEP_MS, KEEP_MAX } = require('../lib/answers');
 
 const NOW = Date.parse('2026-11-12T06:00:00.000Z');
 const M = 60_000;
@@ -204,4 +204,17 @@ test('a legacy store\'s schedule: a long prompt kept three times or more, a litt
   assert.deepEqual(Object.fromEntries(kept.items.map((a) => [a.id, `${a.from}/${a.source}`])), {
     r1: 'agents/repeat', r2: 'agents/repeat', r3: 'agents/repeat', other: 'you/you', p1: 'you/you', p2: 'you/you'
   });
+});
+
+test('news: your own questions answered since, unread, in order, cut short', () => {
+    const s = emptyStore();
+    const put = (id, at, more = {}) => add(s, { id, session: 'x', question: 'q', askedAt: at - 1, answer: 'done', answeredAt: at, ...more }, at);
+    const now = Date.now();
+    put('old', now - 5000); put('late', now + 2); put('new', now + 1, { answer: `a\n\n${'b'.repeat(400)}` });
+    put('agents', now + 3, { from: 'agents' }); put('read', now + 4); put('away', now + 5);
+    markRead(s, { ids: ['read'] }); archive(s, { ids: ['away'] });
+    const got = news(s, now);
+    assert.deepEqual(got.map((a) => a.id), ['new', 'late']);
+    assert.equal(got[0].answer.length, 300);
+    assert.ok(got[0].answer.startsWith('a b'));
 });

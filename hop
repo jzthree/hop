@@ -21430,6 +21430,19 @@ happens until someone clicks it.
             res.end(JSON.stringify({ rev, answers: items }));
             return;
         }
+        // Your questions answered since ?since=<ms>: the Mac app's notifications.
+        if (parsedUrl.pathname === '/api/answers/news' && req.method === 'GET') {
+            if (resolveActor(req) === 'agent') {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Answers are for your person to read.' }));
+                return;
+            }
+            const since = Number(parsedUrl.query.since);
+            const list = Number.isFinite(since) && since > 0 ? answers.news(loadAnswers(), since).slice(-50) : [];
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ answers: list.map((a) => ({ ...a, sessionName: getSessionDisplayName(a.session) || a.session })) }));
+            return;
+        }
         // Read, archive (or back to the inbox), move to the other tab.
         const answersAct = parsedUrl.pathname.match(/^\/api\/answers\/(read|archive|move)$/);
         if (answersAct && req.method === 'POST') {

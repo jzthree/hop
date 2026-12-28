@@ -308,7 +308,7 @@ async function extractConversation(file, { maxChars = 800000, tool, cwd: knownCw
 const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 function handoffPrompt(extractPath, bytes, sourceTool) {
     const kb = Math.max(1, Math.round(bytes / 1024));
-    return `Read the ENTIRE file ${extractPath} (${kb}KB) from start to finish — do not stop at the first chunk. `
+    return `[hop] Read the ENTIRE file ${extractPath} (${kb}KB) from start to finish — do not stop at the first chunk. `
         + `It contains a previous ${TOOL_NAMES[sourceTool] || sourceTool} conversation. After reading all of it, summarize what we were working on and ask me what to do next.`;
 }
 

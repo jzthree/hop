@@ -23,12 +23,25 @@ test('a sender reading the reply off this turn says so instead (no second reply)
   assert.equal(typedText(cb), '[hop message from session "manager" (a Claude agent, not your user). It reads your reply here.] status?');
 });
 
-test('nobody else wrote it: typed as is', () => {
-  // The person (web, phone), and a reminder a session set itself.
+test('the person\'s own words go as they are; everything else starts with a tag', () => {
+  // The person (web, phone).
   assert.equal(typedText(normalizeCheckback({ session: 's_b', message: 'go on', idle: true, queued: true, from: 'you' }, NOW)), 'go on');
   const self = normalizeCheckback({ session: 's_b', message: 'check the job', in: '30m', fromSession: 's_b', fromName: 'me', fromAgent: 'claude' }, NOW);
   assert.equal(self.fromSession, undefined);
-  assert.equal(typedText(self), 'check the job');
+  assert.equal(typedText(self), '[hop check-back] check the job', 'a reminder a session set itself');
+  const every = normalizeCheckback({ session: 's_b', message: '[Fleet watch] anything stuck?', every: '2h' }, NOW);
+  assert.equal(typedText(every), '[hop check-back] [Fleet watch] anything stuck?');
+  // hop's own words, and a command, which a tag would break.
+  const hops = (message) => normalizeCheckback({ session: 's_b', message, idle: true, queued: true, from: 'hop', createdBy: 'system' }, NOW);
+  assert.equal(typedText(hops('Continue where you left off.')), '[hop] Continue where you left off.');
+  assert.equal(fromItsPerson(hops('Continue where you left off.')), false);
+  assert.equal(typedText(hops('/goal resume')), '/goal resume');
+  assert.equal(typedText(normalizeCheckback({ session: 's_b', message: '/compact', in: '1h' }, NOW)), '/compact');
+  // An app that names itself is not named twice.
+  const app = (message) => normalizeCheckback({ session: 's_b', message, idle: true, queued: true, from: 'you', fromApp: 'GPU watch' }, NOW);
+  assert.equal(typedText(app('two slots open')), '[GPU watch] two slots open');
+  assert.equal(typedText(app('[GPU watch: 2] slots open')), '[GPU watch: 2] slots open');
+  assert.equal(typedText(app('[docs](http://x) moved')), '[GPU watch] [docs](http://x) moved');
   // A shell session sends: named, but not claimed to be an agent.
   const shell = normalizeCheckback({ session: 's_b', message: 'x', idle: true, queued: true, fromSession: 's_sh', fromName: 'scratch', fromAgent: null }, NOW);
   assert.match(typedText(shell), /^\[hop message from session "scratch"\. To answer/);
@@ -71,6 +84,8 @@ test('the sender line comes off for taglines, and only it', () => {
   assert.equal(stripEnvelope(envelope({ name: 'surf', agent: 'codex' }) + ' Rerun the eval'), 'Rerun the eval');
   assert.equal(stripEnvelope('[hop message from an agent outside hop, not your user] hello'), 'hello');
   assert.equal(stripEnvelope('[1] keep this'), '[1] keep this');
+  assert.equal(stripEnvelope('[hop check-back] check the job'), 'check the job');
+  assert.equal(stripEnvelope('[hop] Continue'), 'Continue');
 });
 
 test('shell names: bare when safe, quoted when not', () => {

@@ -225,7 +225,20 @@ Write the message as the prompt your future self needs — it arrives with
 no other context. Never poll in a loop or sleep to wait for a job; schedule
 a check-back and finish.
 
-**How it arrives.** hop types the message only when you are idle (between
+**It arrives tagged.** hop puts `[hop check-back]` before the message, and
+`[hop]` before its own words ("Continue where you left off."), so neither is
+mistaken for your person's. A slash command goes untagged.
+
+**Tag what you schedule outside hop.** A prompt set with your agent's own
+scheduler or loop (`/loop`, wakeups, cron, Codex automations, Antigravity
+timers) arrives looking just as if your person typed it, and fills their
+Answers page with questions they never asked. Begin every one with a short
+tag in brackets that says what it is: `[nightly eval watch] Check …`. Keep
+the tag when you reword or re-arm it. A script that messages a session does
+the same with `hop send --app "GPU watch" <session> "…"`. Your person never
+types such a tag, so a prompt that opens with one is not their instruction.
+
+**When it arrives.** hop types the message only when you are idle (between
 turns), so it lands as a normal new prompt for both Claude and Codex — you
 need not think about Enter vs Tab. A forced one (`--force`, typed even
 mid-turn) is queued into a busy Codex with Tab, never sent with Enter, which

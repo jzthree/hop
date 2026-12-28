@@ -54,7 +54,7 @@ function claudeLaunchCmd() {
     let pid = process.ppid;
     for (let hop = 0; hop < 4 && pid > 1; hop++) {
       const out = execFileSync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
-        encoding: "utf8", timeout: 1500
+        encoding: "utf8", timeout: 5000 // a loaded Mac took over 1.5 s: a script's `claude -p` then passed for the person's
       }).trim();
       const m = out.match(/^\s*(\d+)\s+(.*)$/s);
       if (!m) return null;

@@ -420,9 +420,9 @@ const withFallback = { ...u.DEFAULT_RULES, modelFallbacks: u.CLAUDE_MODEL_FALLBA
 const fableOut = (dir, week, more) => account(dir, [row('weekly_all', week), row('weekly_scoped', 100, 'Fable')], more);
 
 test('fallback: only for a model the rules name, and never onto the model it is on', () => {
-  assert.equal(u.fallbackModel('claude-fable-5-2', withFallback), 'claude-opus-5-5');
-  assert.equal(u.fallbackModel('claude-fable-5-2[1m]', withFallback), 'claude-opus-5-5');
-  assert.equal(u.fallbackModel('claude-opus-5-5', withFallback), null);
+  assert.equal(u.fallbackModel('claude-fable-5-2', withFallback), 'claude-opus-5-6');
+  assert.equal(u.fallbackModel('claude-fable-5-2[1m]', withFallback), 'claude-opus-5-6');
+  assert.equal(u.fallbackModel('claude-opus-5-6', withFallback), null);
   assert.equal(u.fallbackModel('claude-sonnet-5-5', withFallback), null);
   assert.equal(u.fallbackModel(null, withFallback), null);
   assert.equal(u.fallbackModel('claude-fable-5-2'), null, 'no rule, no fallback');
@@ -431,13 +431,26 @@ test('fallback: only for a model the rules name, and never onto the model it is 
 test('fallback: its own account first, then the one with the most room; none when the plan’s week is full too', () => {
   const plan = (accounts) => u.planForStop({ stop: STOP, session: fable, now: NOW, accounts, rules: withFallback });
   const here = plan([fableOut('a', 60), fableOut('b', 10)]);
-  assert.deepEqual([here.action, here.model, here.target.dir, here.move], ['model', 'claude-opus-5-5', 'a', false]);
+  assert.deepEqual([here.action, here.model, here.target.dir, here.move], ['model', 'claude-opus-5-6', 'a', false]);
   const there = plan([fableOut('a', 95), fableOut('b', 10), fableOut('c', 40)]);
   assert.deepEqual([there.action, there.target.dir, there.move], ['model', 'b', true]);
   assert.equal(plan([fableOut('a', 100), fableOut('b', 95)]).action, 'wait');
   // An account out of the rotation is no target, but a session already on it may stay.
   assert.equal(plan([fableOut('a', 100), fableOut('b', 10, { pooled: false })]).action, 'wait');
   assert.equal(plan([fableOut('a', 60, { pooled: false })]).action, 'model');
+});
+
+test('fallback: the newest Opus each agent has shown, never an older one', () => {
+  const to = (agent, seen) => u.fallbacksFor(agent, seen)[0].to;
+  assert.equal(to('claude'), 'claude-opus-5-6');
+  assert.equal(to('claude', { claude: 'claude-opus-5-5' }), 'claude-opus-5-6');
+  assert.equal(to('claude', { claude: 'claude-opus-6' }), 'claude-opus-6');
+  assert.equal(to('antigravity', { claude: 'claude-opus-6' }), 'claude-opus-5-5-high', 'agy offers its own');
+  assert.equal(to('antigravity', { antigravity: 'claude-opus-5-6-high' }), 'claude-opus-5-6-high');
+  assert.equal(u.newestOpus('claude', ['claude-opus-5-9', 'claude-opus-5-10[1m]', 'claude-opus-4-20250514', 'claude-sonnet-7', null]), 'claude-opus-5-10');
+  assert.equal(u.newestOpus('antigravity', ['claude-opus-5-6-low', 'claude-opus-5-5-high', 'gemini-4-neon-high']), 'claude-opus-5-5-high');
+  assert.equal(u.newestOpus('claude', []), null);
+  assert.deepEqual(u.fallbacksFor('codex', {}), []);
 });
 
 test('fallback: Fable usage anywhere comes first', () => {

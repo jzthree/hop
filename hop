@@ -7029,8 +7029,10 @@ function loadAccountsState() {
         // A Claude Code session whose model has no room on any account goes
         // on with another that has (agentUsage.CLAUDE_MODEL_FALLBACKS)…
         modelFallback: s?.modelFallback === true,
-        // …and an Antigravity session on Gemini with no Gemini usage on any login, on Opus 5.5 in the same agy.
+        // …and an Antigravity session on Gemini with no Gemini usage on any login, on Opus in the same agy.
         agyModelFallback: s?.agyModelFallback === true,
+        // The newest Opus each has shown it can run (agentUsage.fallbacksFor).
+        newestOpus: s?.newestOpus && typeof s.newestOpus === 'object' && !Array.isArray(s.newestOpus) ? s.newestOpus : {},
         // …and these are on one now: internal name → { from, flag, to, at }
         // (`flag`: the --model it was launched with, null = none).
         bridged: s?.bridged && typeof s.bridged === 'object' && !Array.isArray(s.bridged)
@@ -7204,6 +7206,19 @@ function linkAgyDefaultToken(dataDir) {
         fs.mkdirSync(path.dirname(here), { recursive: true, mode: 0o700 });
         fs.symlinkSync(real, here);
     } catch (e) { log(`[account] could not point the Antigravity check at the default's login: ${e?.message || e}`, YELLOW); }
+}
+/** The newest Opus this agy offers (`agy models`, a list: no turn is spent), for a session out of Gemini. */
+async function checkAgyModels() {
+    const bin = agentBinary('agy');
+    if (!bin || loadAccountsState().agyModelFallback !== true) return;
+    const ids = [];
+    await runAgentProbe(bin, ['models'], { env: usageProbeEnv(), onStart: (send, end) => end(), onLine: () => {}, onText: (line) => { ids.push(line.trim().split(/\s/)[0]); } });
+    const opus = agentUsage.newestOpus('antigravity', ids);
+    const st = loadAccountsState();
+    if (!opus || opus === st.newestOpus?.antigravity) return;
+    st.newestOpus = { ...(st.newestOpus || {}), antigravity: opus };
+    saveAccountsState();
+    log(`[account] Antigravity's newest Opus: ${opus}`, CYAN);
 }
 const agyProbeTag = (home) => (home && !home.isDefault ? crypto.createHash('sha256').update(home.dir).digest('hex').slice(0, 10) : 'default');
 async function probeAgyUsage(home) {
@@ -8261,8 +8276,8 @@ async function runAccountSweep() {
         // Each agent's own way on when its model has no room anywhere, where the person has turned it on.
         const rulesFor = (agent) => {
             const st = loadAccountsState();
-            const modelFallbacks = agent === 'claude' && st.modelFallback === true ? agentUsage.CLAUDE_MODEL_FALLBACKS
-                : agent === 'antigravity' && st.agyModelFallback === true ? agentUsage.AGY_MODEL_FALLBACKS : [];
+            const modelFallbacks = agent === 'claude' && st.modelFallback === true ? agentUsage.fallbacksFor('claude', st.newestOpus)
+                : agent === 'antigravity' && st.agyModelFallback === true ? agentUsage.fallbacksFor('antigravity', st.newestOpus) : [];
             return { ...baseRules, modelFallbacks };
         };
         // Sessions hop put on another model for want of room. One whose model
@@ -8272,6 +8287,9 @@ async function runAccountSweep() {
             const st = loadAccountsState();
             const same = (a, b) => { const n = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ''); return !!n(a) && !!n(b) && (n(a).includes(n(b)) || n(b).includes(n(a))); };
             let changed = false;
+            // A newer Opus some Claude session has answered on: from now on the one to continue on.
+            const opus = agentUsage.newestOpus('claude', [st.newestOpus?.claude, ...entries.filter((e) => e.agent === 'claude').map((e) => e.agentModel)]);
+            if (opus && opus !== st.newestOpus?.claude) { st.newestOpus = { ...(st.newestOpus || {}), claude: opus }; changed = true; }
             for (const [name, b] of Object.entries(st.bridged || {})) {
                 const e = entries.find((x) => x.internalName === name);
                 if (!e) { if (now - b.at > 14 * 86400_000) { delete st.bridged[name]; changed = true; } continue; }
@@ -8785,10 +8803,10 @@ async function accountsOverview({ refresh = false, cached = false } = {}) {
         resetGapHours: state.resetGapHours || 0,
         modelFallback: state.modelFallback === true,
         // The model each Claude session falls back to, for the page's wording.
-        fallbackTo: agentUsage.CLAUDE_MODEL_FALLBACKS[0]?.to || null,
+        fallbackTo: agentUsage.fallbacksFor('claude', state.newestOpus)[0]?.to || null,
         bridged: Object.values(state.bridged || {}).filter((b) => (b.agent || 'claude') === 'claude').length,
         agyModelFallback: state.agyModelFallback === true,
-        agyFallbackTo: agentUsage.AGY_MODEL_FALLBACKS[0]?.to || null,
+        agyFallbackTo: agentUsage.fallbacksFor('antigravity', state.newestOpus)[0]?.to || null,
         agyBridged: Object.values(state.bridged || {}).filter((b) => b.agent === 'antigravity').length,
         agents,
         waiting: [...accountWaiting, ...signInWaiting],
@@ -10159,7 +10177,10 @@ let answersCache = null;
 const answersFile = storeFile(ANSWERS_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
 function loadAnswers() {
     if (answersCache) return answersCache;
-    try { answersCache = answers.normalizeStore(loadStoreFile(ANSWERS_FILE, 'items')); }
+    try { answersCache = (() => {
+        const typed = new Map();
+        return answers.normalizeStore(loadStoreFile(ANSWERS_FILE, 'items'), (s) => { if (!typed.has(s)) typed.set(s, checkbackDeliveriesFor(s, Date.now(), Infinity)); return typed.get(s); });
+    })(); }
     catch (e) { answersCache = answers.emptyStore(); }
     return answersCache;
 }
@@ -10219,16 +10240,18 @@ const answersSince = Date.now();
  * their records — which outlive a daemon restart, unlike the typed-input
  * log — with whose words they were and who set them going.
  */
-function checkbackDeliveriesFor(session, now = Date.now()) {
+function checkbackDeliveriesFor(session, now = Date.now(), withinMs = 24 * 3600_000) {
     const out = [];
     for (const cb of loadCheckbacks().items) {
-        if (cb.session !== session || !Number.isFinite(cb.deliveredAt) || now - cb.deliveredAt > 24 * 3600_000) continue;
+        if (cb.session !== session || !Number.isFinite(cb.deliveredAt) || now - cb.deliveredAt > withinMs) continue;
         const person = messages.fromItsPerson(cb);
         out.push({
-            at: cb.deliveredAt, slackMs: 120_000, text: messages.typedText(cb), person,
+            at: cb.deliveredAt, slackMs: 120_000, text: messages.typedText(cb), person, record: true,
             source: cb.queued ? (person ? 'queued' : 'message') : 'scheduled',
-            by: person ? null : (cb.fromApp || cb.fromName || cb.from || (cb.createdBy === 'agent' ? 'an agent' : 'you'))
+            by: person ? null : (cb.fromApp || cb.fromName || cb.from || (cb.createdBy === 'agent' ? 'an agent' : null))
         });
+        // As typed before it had a tag (a prompt kept from then).
+        if (!person && !cb.fromSession) out.push({ ...out[out.length - 1], text: messages.plainText(cb.message) });
     }
     return out;
 }
@@ -10881,7 +10904,7 @@ function claudeFlagStop(internalName) {
  */
 const recoveringCache = new Map();
 function recoveringFromFlag(internalName, cb) {
-    if (messages.fromItsPerson(cb) || (cb.from === 'hop' && /^continue — hop rewound/.test(String(cb.message || '')))) return false;
+    if (messages.fromItsPerson(cb) || messages.fromHop(cb) || (cb.from === 'hop' && /^continue — hop rewound/.test(String(cb.message || '')))) return false;
     const rw = readClaudeSessionMeta(internalName)?.rewind;
     const at = Number(rw?.at) || 0;
     if (!at || Date.now() - at > 6 * 3600_000) return false;
@@ -21070,7 +21093,7 @@ happens until someone clicks it.
                     }
                     if (typeof input.agyModelFallback === 'boolean' && input.agyModelFallback !== (state.agyModelFallback === true)) {
                         state.agyModelFallback = input.agyModelFallback;
-                        log(`[account] Antigravity: Opus 5.5 when Gemini has no room on any login: ${state.agyModelFallback ? 'on' : 'off'}`, CYAN);
+                        log(`[account] Antigravity: Opus when Gemini has no room on any login: ${state.agyModelFallback ? 'on' : 'off'}`, CYAN);
                         if (state.agyModelFallback && state.autoSwitch) setTimeout(runAccountSweep, 1000).unref?.();
                     }
                     if (Number.isFinite(input.resetGapHours) && input.resetGapHours >= 0 && input.resetGapHours <= 168) {
@@ -26927,13 +26950,16 @@ async function main() {
     if (process.argv[2] === 'send') {
         const argv = process.argv.slice(3);
         const usage = () => {
-            log('Usage: hop send <session> "<message>"    [--from <session>]', YELLOW);
+            log('Usage: hop send <session> "<message>"    [--from <session>] [--app <name>]', YELLOW);
             log('Messages the agent in another session: typed now if it is free, else when its turn ends.', DIM);
             log('From inside a session it says which one sent it and how to answer. hop who: who is free.', DIM);
+            log('--app: a script or tool says what it is; its message starts with [<name>], so no one takes it for their person\'s.', DIM);
         };
         const fromIdx = argv.indexOf('--from');
         const fromArg = fromIdx !== -1 ? argv[fromIdx + 1] : null;
-        const positional = argv.filter((a, i) => !(fromIdx !== -1 && (i === fromIdx || i === fromIdx + 1)));
+        const appIdx = argv.indexOf('--app');
+        const appArg = appIdx !== -1 ? String(argv[appIdx + 1] || '').trim() : '';
+        const positional = argv.filter((a, i) => ![fromIdx, appIdx].some((at) => at !== -1 && (i === at || i === at + 1)));
         const to = positional[0];
         const text = positional.slice(1).join(' ').trim();
         if (!to || !text || argv.includes('--help') || argv.includes('-h')) { usage(); process.exit(to && text ? 0 : 1); }
@@ -26957,7 +26983,9 @@ async function main() {
             me = { ok: true, session: hit?.internalName || fromArg };
         }
         if (!me.ok && me.reason === 'shared-daemon') { log(me.note, YELLOW); log('Say who is sending: --from <session>', DIM); process.exit(1); }
-        const r = await callLocalApi(state, '/api/sessions/send', 'POST', { name: to, text, agentOnly: true, fromSession: me.ok ? me.session : undefined });
+        const r = await callLocalApi(state, '/api/sessions/send', 'POST', { name: to, text, agentOnly: true, fromSession: me.ok ? me.session : undefined,
+            // In no session, and nobody at a keyboard: a script's words, not the person's.
+            app: me.ok ? undefined : appArg || (process.stdin.isTTY || process.stdout.isTTY ? undefined : 'script') });
         const d = r?.data || {};
         if (d.status === 'sent') { log(`Sent to ${to}.`, GREEN); process.exit(0); }
         if (d.status === 'held') { log(`Sent to ${to}. It is the first message from here, so their person approves it before the agent there sees it.`, GREEN); process.exit(0); }
@@ -29761,6 +29789,8 @@ async function main() {
         // The account rotation (a no-op until it is turned on in Settings).
         setTimeout(runAccountSweep, 45000).unref?.();
         setInterval(runAccountSweep, ACCOUNT_SWEEP_MS).unref?.();
+        setTimeout(() => { checkAgyModels().catch(() => { /* tomorrow */ }); }, 90_000).unref?.();
+        setInterval(() => { checkAgyModels().catch(() => { /* tomorrow */ }); }, 24 * 3600_000).unref?.();
         watchAgyTurns();
         // Trust questions left on screen, whoever relaunched the agent.
         setInterval(runTrustSweep, 15_000).unref?.();

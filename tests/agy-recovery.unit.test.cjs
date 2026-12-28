@@ -48,5 +48,5 @@ test('nothing kept still makes a handoff that says so; long sections keep their 
     assert.match(md, /## Messages between this session and others \(0\)\n\nNone\./);
     const kept = newest(['a'.repeat(50), 'b'.repeat(50), 'c'.repeat(50)], 120);
     assert.deepEqual(kept, ['[1 earlier entry left out for length]', 'b'.repeat(50), 'c'.repeat(50)]);
-    assert.match(startPrompt('/f.md', 'x'), /^Read the ENTIRE file \/f\.md first\./);
+    assert.match(startPrompt('/f.md', 'x'), /^\[hop\] Read the ENTIRE file \/f\.md first\./);
 });

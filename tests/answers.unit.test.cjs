@@ -227,3 +227,34 @@ test('unread again, by hand: only these, only from the inbox', () => {
     assert.equal(markRead(s, { all: true, unread: true }), 0);
     assert.deepEqual(unreadBySession(s), { x: 1 });
 });
+
+test('what opens with a tag is not the person\'s, but for what the person did in a page', () => {
+  const from = (t, ctx = {}) => { const d = describe(t, { at: NOW, ...ctx }); return [d.from, d.source, d.by]; };
+  assert.deepEqual(from('[hop] Continue where you left off. (…)'), ['agents', 'hop', 'hop']);
+  assert.deepEqual(from('Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)'), ['agents', 'hop', 'hop'], 'before the tag');
+  assert.deepEqual(from('<pasted_content id="1">\n[hop check-back] check the job\n</pasted_content id="1">'), ['agents', 'scheduled', null]);
+  assert.deepEqual(from('[Fleet watch] As of 22:16, two slots open'), ['agents', 'tagged', 'Fleet watch']);
+  // Even when a tool sent it with its person's sign-in.
+  assert.deepEqual(from('[Fleet watch] two slots open', { typed: [{ at: NOW - M, text: '[Fleet watch] two slots open', person: true }] }), ['agents', 'tagged', 'Fleet watch']);
+  for (const t of ['[Reply on view "Loss" (loss.html)]: why flat?', '[Button pressed on view "Pick" (pick.html)]: B', '[Lab wiki comment from Ana] Page "Base": old', '[Image #1] what is this?', '[the docs](http://x) say no', '[1] first', 'continue', 'use [Fleet watch] less']) {
+    assert.equal(from(t)[0], 'you', t);
+  }
+  assert.equal(from('Generate a concise, single-line task title of at most 36 characters and under five words')[0], null);
+});
+
+test('a check-back a busy agent took hours later is still a check-back; a short word is not explained by one', () => {
+  const text = 'Job 123 finished: collect the outputs and summarise them';
+  const typed = [{ at: NOW - 5 * 60 * M, text, record: true, source: 'scheduled', by: null }, { at: NOW - 5 * 60 * M, text: 'continue', record: true, source: 'scheduled' }];
+  assert.deepEqual([describe(text, { at: NOW, typed }).from, describe(text, { at: NOW, typed }).source], ['agents', 'scheduled']);
+  assert.equal(describe('continue', { at: NOW, typed }).from, 'you');
+  assert.equal(describe('Job 123', { at: NOW, typed }).from, 'you');
+});
+
+test('turns filed as the person\'s by an older rule are filed again; what the person moved stays', () => {
+  const q = (id, question, more = {}) => ({ id, session: 's', from: 'you', source: 'queued', askedAt: NOW + Number(id), question, answer: 'r', answeredAt: NOW + 9, ...more });
+  const long = 'Wave 7 finished: harvest the verdicts and publish them';
+  const s = normalizeStore({ items: [q('1', 'Continue where you left off.'), q('2', '[Fleet watch] x', { movedAt: NOW }), q('3', long), q('4', 'why?'), q('5', '[Fleet watch] x')] },
+    () => [{ at: NOW - M, text: long, record: true, source: 'scheduled', by: null }]);
+  assert.deepEqual(s.items.map((a) => [a.id, a.from]), [['1', 'agents'], ['2', 'you'], ['3', 'agents'], ['4', 'you'], ['5', 'agents']]);
+  assert.equal(s.items[2].source, 'scheduled');
+});

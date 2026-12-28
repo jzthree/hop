@@ -39,8 +39,10 @@ export const sourceLabel = (a: Answer): string => {
   const by = a.by && a.by.trim() ? a.by.trim() : null;
   switch (a.source) {
     case "queued": return "You (sent when the agent was free)";
+    case "hop": return "hop (not typed by you)";
+    case "tagged": return by ? `Automatic: ${by}` : "Automatic message";
     case "message": return by ? `Message from ${by}` : "Message from an agent";
-    case "scheduled": return by === "you" ? "Your check-back" : by ? `Check-back set by ${by}` : "Scheduled run";
+    case "scheduled": return by === "you" ? "Check-back" : by ? `Check-back set by ${by}` : "Scheduled run";
     case "loop": return "The session's loop";
     case "repeat": return "Repeated prompt (a schedule)";
     case "typed": return by ? `Typed by ${by}` : "Typed by an agent";
@@ -54,7 +56,8 @@ export const sourceLabel = (a: Answer): string => {
 /** The short tag in the list for an agents' turn: "plotter", "check-back", "loop". */
 export const sourceTag = (a: Answer): string | null => {
   if (tabOf(a) === "you") return a.source === "queued" ? "sent when free" : null;
-  if (a.source === "message" || a.source === "typed") return a.by || "agent";
+  if (a.source === "hop") return "hop";
+  if (a.source === "message" || a.source === "typed" || a.source === "tagged") return a.by || "agent";
   if (a.source === "scheduled") return a.by && a.by !== "you" ? `check-back · ${a.by}` : "check-back";
   if (a.source === "loop" || a.source === "repeat") return "schedule";
   return a.source || "agent";
@@ -63,14 +66,14 @@ export const sourceTag = (a: Answer): string | null => {
 /** A prompt as the reading pane shows it: without hop's sender line (the label says who sent it) or paste wrappers. */
 export const promptText = (text: string): string => String(text || "")
   .replace(/<\/?pasted_content[^>]*>/g, "")
-  .replace(/^\s*\[hop message from [^\]]*\]\s*/, "")
+  .replace(/^\s*\[hop(?: message from [^\]]*| check-back)?\]\s*/, "")
   .trim();
 
 /** One line of a text for the list: hop's sender line and wrappers dropped, whitespace folded. */
 export const preview = (text: string, max = 160): string => {
   const t = String(text || "")
     .replace(/<\/?pasted_content[^>]*>/g, " ")
-    .replace(/^\s*\[hop message from [^\]]*\]\s*/, "")
+    .replace(/^\s*\[hop(?: message from [^\]]*| check-back)?\]\s*/, "")
     .replace(/[*_`#>]+/g, "")
     .replace(/\s+/g, " ")
     .trim();

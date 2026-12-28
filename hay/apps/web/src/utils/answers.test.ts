@@ -13,7 +13,10 @@ describe("the Answers page's words", () => {
     expect(sourceLabel(a({ source: "queued" }))).toBe("You (sent when the agent was free)");
     expect(sourceLabel(a({ from: "agents", source: "message", by: "pulse-bot" }))).toBe("Message from pulse-bot");
     expect(sourceLabel(a({ from: "agents", source: "scheduled", by: "coordinator" }))).toBe("Check-back set by coordinator");
-    expect(sourceLabel(a({ from: "agents", source: "scheduled", by: "you" }))).toBe("Your check-back");
+    expect(sourceLabel(a({ from: "agents", source: "scheduled", by: "you" }))).toBe("Check-back");
+    expect(sourceLabel(a({ from: "agents", source: "hop", by: "hop" }))).toBe("hop (not typed by you)");
+    expect(sourceLabel(a({ from: "agents", source: "tagged", by: "Fleet watch" }))).toBe("Automatic: Fleet watch");
+    expect(preview("[hop check-back] check the job")).toBe("check the job");
     expect(sourceLabel(a({ from: "agents", source: "repeat" }))).toBe("Repeated prompt (a schedule)");
     expect(sourceLabel(a({ from: "agents", source: "something-new" }))).toBe("Started by an agent");
     expect(sourceTag(a({}))).toBeNull();

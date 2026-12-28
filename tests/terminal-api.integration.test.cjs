@@ -1436,7 +1436,7 @@ test('antigravity conversations continue in any CLI, and any continue in antigra
   assert.match(fork.data.name, /^agysrc-fork\d*$/);
   let argv = '';
   for (let i = 0; i < 40 && !argv; i++) { await delay(150); argv = await fs.readFile(argvFile, 'utf8').catch(() => ''); }
-  assert.match(argv, /^--dangerously-skip-permissions\n--model\ngemini-x\n-i\nRead the ENTIRE file /, `agy -i with the source's flags, each once, got ${JSON.stringify(argv)}`);
+  assert.match(argv, /^--dangerously-skip-permissions\n--model\ngemini-x\n-i\n\[hop\] Read the ENTIRE file /, `agy -i with the source's flags, each once, got ${JSON.stringify(argv)}`);
   assert.ok(argv.includes(fork.data.extract.path), 'the prompt names the extract');
   assert.match(argv, /previous Antigravity conversation/);
   // hop's hooks are now in (the test's) agy config, so the fork is restorable.
@@ -1465,7 +1465,7 @@ test('antigravity conversations continue in any CLI, and any continue in antigra
   argv = '';
   for (let i = 0; i < 40 && !argv; i++) { await delay(150); argv = await fs.readFile(argvFile, 'utf8').catch(() => ''); }
   // Every agy hop starts allows everything, as Claude and Codex sessions do (AGY_ALLOW_ALL).
-  assert.match(argv, /^--dangerously-skip-permissions\n-i\nRead the ENTIRE file [\s\S]*previous Claude Code conversation/, `agy -i, got ${JSON.stringify(argv)}`);
+  assert.match(argv, /^--dangerously-skip-permissions\n-i\n\[hop\] Read the ENTIRE file [\s\S]*previous Claude Code conversation/, `agy -i, got ${JSON.stringify(argv)}`);
   assert.match(await fs.readFile(toAgy.data.extract.path, 'utf8'), /shard the eval set/);
 
   const bad = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/fork', { internalName: internal, target: 'cursor' });

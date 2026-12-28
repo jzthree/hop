@@ -647,25 +647,33 @@ test('off unless turned on: a Fable session with no Fable usage anywhere waits',
   assert.equal(env.waiting().length, 1);
 });
 
-test('on: it goes on with Opus 5.5 where it is, when its own account has room for that', async () => {
+test('on: it goes on with Opus where it is, when its own account has room for that', async () => {
   const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60)), account('b', fableFull(20))] });
   env.state.modelFallback = true;
   await env.sweep();
-  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5', null]], 'relaunched in place: nothing to carry over');
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-6', null]], 'relaunched in place: nothing to carry over');
   assert.deepEqual(env.calls.moves, []);
-  assert.match(env.calls.continues[0][1], /no account has claude-fable-5-2 usage left, so this session now runs on claude-opus-5-5 until one does/);
-  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.model, a.to]), [['model', 'claude-opus-5-5', 'a']]);
+  assert.match(env.calls.continues[0][1], /no account has claude-fable-5-2 usage left, so this session now runs on claude-opus-5-6 until one does/);
+  assert.deepEqual(env.calls.actions.map((a) => [a.kind, a.model, a.to]), [['model', 'claude-opus-5-6', 'a']]);
   assert.deepEqual(JSON.parse(JSON.stringify(env.state.bridged.s_1)).from, 'claude-fable-5-2');
-  assert.equal(env.state.bridged.s_1.to, 'claude-opus-5-5');
+  assert.equal(env.state.bridged.s_1.to, 'claude-opus-5-6');
 });
 
-test('on: its own account full for everything — Opus 5.5 on the account with room', async () => {
+test('on: its own account full for everything — Opus on the account with room', async () => {
   const env = sweepEnv({ entries: [onFable('s_1')], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(100)), account('b', fableFull(20))],
     modelResult: { status: 200, body: { ok: true, was: 'fable[1m]' } } });
   env.state.modelFallback = true;
   await env.sweep();
-  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-5', 'b']]);
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-5-6', 'b']]);
   assert.equal(env.state.bridged.s_1.flag, 'fable[1m]', 'the model it had been launched with is kept for the way back');
+});
+
+test('on: a newer Opus that a session has answered on is the one used, and is remembered', async () => {
+  const env = sweepEnv({ entries: [onFable('s_1'), live('s_2', { agentModel: 'claude-opus-7' })], stops: { s_1: stopAt(1) }, accounts: [account('a', fableFull(60))] });
+  env.state.modelFallback = true;
+  await env.sweep();
+  assert.deepEqual(env.calls.models, [['s_1', 'claude-opus-7', null]]);
+  assert.equal(env.state.newestOpus.claude, 'claude-opus-7');
 });
 
 test('on: Fable usage on another account comes first — an ordinary move, no change of model', async () => {

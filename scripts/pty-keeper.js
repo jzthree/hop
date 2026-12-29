@@ -48,7 +48,7 @@ const ptyLib = (() => {
 
 const log = (m) => process.stdout.write(`[${new Date().toISOString()}] [pty-keeper] ${m}\n`);
 
-/** id → { pty, pid, cols, rows, cwd, chunks:[], bytes, exited, startedAt } */
+/** id → { pty, pid, cols, rows, cwd, chunks:[], head, bytes, exited, startedAt } */
 const terms = new Map();
 let host = null;            // the ONE socket that said hello as {role:"host"}
 
@@ -61,17 +61,32 @@ const reply = (sock, msg) => {
 };
 const send = (msg) => reply(host, msg);
 
+// As in the host's ChunkRing, step over old chunks. Shifting an array of
+// tens of thousands of small writes costs more than receiving the output.
 const appendRing = (t, data) => {
+    if (!data) return;
     t.chunks.push(data);
     t.bytes += data.length;
-    while (t.chunks.length > 1 && t.bytes - t.chunks[0].length >= RING_BYTES) {
-        t.bytes -= t.chunks[0].length;
-        t.chunks.shift();
+    while (t.chunks.length - t.head > 1 && t.bytes - t.chunks[t.head].length >= RING_BYTES) {
+        t.bytes -= t.chunks[t.head].length;
+        t.chunks[t.head++] = '';
     }
-    if (t.chunks.length === 1 && t.bytes > RING_BYTES) {
-        t.chunks[0] = t.chunks[0].slice(-RING_BYTES);
+    if (t.chunks.length - t.head === 1 && t.bytes > RING_BYTES) {
+        t.chunks = [t.chunks[t.head].slice(-RING_BYTES)];
         t.bytes = t.chunks[0].length;
+        t.head = 0;
+    } else if (t.head > 1024 && t.head * 2 >= t.chunks.length) {
+        t.chunks = t.chunks.slice(t.head);
+        t.head = 0;
     }
+};
+
+// The host only needs a suffix when reattaching. Avoid joining the rest.
+const replayRing = (t, max) => {
+    if (!(max > 0) || t.bytes <= max) return t.chunks.join('');
+    let start = t.chunks.length, size = 0;
+    while (start > t.head && size < max) size += t.chunks[--start].length;
+    return t.chunks.slice(start).join('').slice(-max);
 };
 
 function spawnTerm(msg) {
@@ -87,7 +102,7 @@ function spawnTerm(msg) {
         cwd: String(msg.cwd || os.homedir()),
         env: msg.env && typeof msg.env === 'object' ? msg.env : process.env
     });
-    const t = { pty, pid: pty.pid, cols, rows, cwd: String(msg.cwd || ''), chunks: [], bytes: 0, exited: null, startedAt: Date.now() };
+    const t = { pty, pid: pty.pid, cols, rows, cwd: String(msg.cwd || ''), chunks: [], head: 0, bytes: 0, exited: null, startedAt: Date.now() };
     terms.set(id, t);
     pty.onData((data) => {
         appendRing(t, data);
@@ -153,9 +168,8 @@ function handle(msg, sock) {
             // Bounded: a 6MB replay per terminal × a whole fleet is what made
             // the first live re-adoption crawl. The host asks for what its
             // snapshot can use.
-            let data = t ? t.chunks.join('') : '';
             const max = Math.floor(Number(msg.maxBytes) || 0);
-            if (max > 0 && data.length > max) data = data.slice(-max);
+            const data = t ? replayRing(t, max) : '';
             return reply(sock, { op: 'replay', req: msg.req, id: msg.id, data });
         }
         case 'forget':

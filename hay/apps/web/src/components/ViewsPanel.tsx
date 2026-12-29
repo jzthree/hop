@@ -10,19 +10,15 @@ import { postRead, useViewReading, type ReadState } from "../utils/viewReading";
 import { useViewBridge, type OpenView as OpenLinkedView, type Proposal } from "../utils/viewBridge";
 import { typingIn, zoomKey, type ZoomCommand } from "../utils/zoom";
 import { inMacApp, newPlace } from "../utils/nativeApp";
+import type { OpenView } from "../utils/viewLinks";
 
 // Views: the results an agent hands a human that a terminal cannot draw — a
 // plot, a PDF, a rendered write-up, a live dev server.
 //
-// A GALLERY, then a READER. Results are mostly visual, and a list of 500
-// filenames hid that: the gallery shows them as cards — figures as their own
-// thumbnails, documents as typographic cards — grouped by day, the way a lab
-// notebook reads. Filters by kind and a search narrow it; a session's own
-// Views open filtered to that session (with "all" one click away). Opening a
-// card fills the panel with the result: ‹ › and ← → step through what the
-// filters show, a filmstrip of the neighbours runs along the bottom, Esc
-// goes back to the gallery. Opened straight on one result (a link in a
-// terminal, an inline card) Esc closes instead: there was no gallery before.
+// One reader in every placement. When there is room, keep the index
+// beside the document. With less room (or Grid chosen), back returns to
+// the gallery. A direct link has no gallery to go back to. The counter
+// opens the same strip of nearby views wherever the reader is shown.
 //
 // Three placements of that one shape:
 //
@@ -85,6 +81,7 @@ type Props = {
   onResizeSide?: (width: number | null) => void;
   // Open straight on this result (its file name within `session`).
   item?: string;
+  onOpenView?: OpenView;
   // …or on one of the session's found files (its id).
   found?: string;
   // Scoped as a page (a session picked in the sidebar): go into it.
@@ -303,7 +300,7 @@ export const reconcileViews = (cur: ViewItem[] | null, next: ViewItem[]): ViewIt
 const DRAW = 120;
 const DRAW_AHEAD_PX = 1500;
 // Room for the list beside the view being read.
-const SPLIT_MIN_PX = 900;
+const SPLIT_MIN_PX = 800;
 const LAYOUT_KEY = "hop_views_layout";
 type Layout = "read" | "grid";
 const loadLayout = (): Layout => { try { return localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "read"; } catch { return "read"; } };
@@ -368,7 +365,7 @@ const ViewRow = memo(({ i, index, on, fresh, read, thread, threadNew, meta, acts
   </a>
 ));
 
-export const ViewsPanel = ({ session, item, found: foundId, sessions = [], placement, onOpenSession, onClearSession, inSession = false, onToggleSide, onResizeSide, onClose }: Props) => {
+export const ViewsPanel = ({ session, item, found: foundId, sessions = [], placement, onOpenView, onOpenSession, onClearSession, inSession = false, onToggleSide, onResizeSide, onClose }: Props) => {
   const [saved] = useState(() => (item || foundId ? {} : loadSavedViews(session)));
   const [items, setItems] = useState<ViewItem[] | null>(null);
   // The session's found files (null: not asked — every session's Views, or
@@ -398,10 +395,14 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const selByKey = useRef(false);
   // How far down the list is drawn.
   const [drawn, setDrawn] = useState(DRAW);
-  // The full page: the list beside the view being read, or the grid.
+  // The available width, independent of which tab opened the reader.
   const [layout, setLayoutState] = useState<Layout>(loadLayout);
   const setLayout = (l: Layout) => { setLayoutState(l); setOpen(null); setDirect(false); try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* this time only */ } };
   const [wide, setWide] = useState(false);
+  const [popover, setPopover] = useState<"actions" | "nearby" | null>(null);
+  const actionsRef = useRef<HTMLButtonElement>(null);
+  const nearbyRef = useRef<HTMLButtonElement>(null);
+  const galleryTop = useRef(0);
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
   const [armedClear, setArmedClear] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -430,24 +431,27 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // internalName, so resolve through the sessions list.
   const resolvedSession = useMemo(() => {
     if (!session) return undefined;
+    // An older link can name a file actually published under the display
+    // name. Resolving that name to today's session would hide the file.
+    if (item && items?.some((i) => i.session === session && i.name === item)) return session;
     const lc = session.toLowerCase();
     const hit = sessions.find((s) =>
       (s.internalName || "").toLowerCase() === lc
       || (s.name || "").toLowerCase() === lc
       || (s.displayName || "").toLowerCase() === lc);
     return hit?.internalName || session;
-  }, [session, sessions]);
-  const split = asPage && !inSession && wide && layout === "read";
+  }, [session, sessions, item, items]);
+  const split = wide && layout === "read";
   useLayoutEffect(() => {
     const el = panelRef.current;
-    if (!el || !asPage) return;
+    if (!el) return;
     const measure = () => setWide(el.clientWidth >= SPLIT_MIN_PX);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [asPage]);
+  }, []);
   const effectiveScope = showAll ? undefined : resolvedSession;
   // A new scope from outside (another session picked in the sidebar): its
   // results, from the gallery, with any "all" widening undone.
@@ -490,11 +494,15 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // What the page on show asks of hop: its controls, a link, a message.
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [sentFromPage, setSentFromPage] = useState(0);
+  // A link within a document and a click in the index use the same
+  // selection. Leave this panel only for a link outside the loaded index.
+  const followView: OpenView = (s, n) => {
+    const hit = items?.find((i) => i.session === s && i.name === n);
+    if (hit) setOpen(hit);
+    else (onOpenView || (window as { __hopOpenView?: OpenLinkedView }).__hopOpenView)?.(s, n);
+  };
   useViewBridge(open && (!open.kind || open.kind === "file") ? open : null, previewRef, {
-    open: (s, n) => {
-      const hit = items?.find((i) => i.session === s && i.name === n);
-      if (hit) setOpen(hit); else (window as { __hopOpenView?: OpenLinkedView }).__hopOpenView?.(s, n);
-    },
+    open: followView,
     propose: setProposal, sent: () => setSentFromPage((n) => n + 1) });
   const markRead = (i: ViewItem, state: "read" | "unread") => void postRead(i, { state }).then((s) => { if (s) setReadOf(i, s); });
   // The conversations on views (see ViewReply), for their cards.
@@ -621,7 +629,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown]);
 
-  useEffect(() => { setSel(0); setDrawn(DRAW); }, [filter, query, effectiveScope, layout]);
+  useEffect(() => {
+    galleryTop.current = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setSel(0);
+    setDrawn(DRAW);
+  }, [filter, query, effectiveScope, layout]);
 
   // Opened on one result: read it as soon as the index lands.
   useEffect(() => {
@@ -664,8 +677,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // Beside the list there is always a view on show: the newest, unless one was asked for.
   useEffect(() => {
     if (foundId && !found) return; // the file asked for is still on its way
-    if (split && !open && shown.length) setOpen((cur) => cur || shown[0]);
-  }, [split, open, shown, foundId, found]);
+    if (split && !open && navList.length) setOpen((cur) => cur || navList[0]);
+  }, [split, open, navList, foundId, found]);
 
   const at = useMemo(() => (open ? navList.findIndex((r) => r.path === open.path) : -1), [navList, open]);
   const lastAt = useRef(0);
@@ -680,7 +693,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     if (open) setSel(Math.max(0, navList.findIndex((r) => r.path === open.path)));
     setOpen(null);
     setDirect(false);
-    window.setTimeout(() => panelRef.current?.focus(), 0);
+    panelRef.current?.focus({ preventScroll: true });
   };
 
   // Grid columns, read from the layout: the cards sharing the first's top.
@@ -706,8 +719,31 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       const typing = document.activeElement as HTMLElement | null;
       if (typing && !panelRef.current?.contains(typing)
           && (typing.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(typing.tagName))) return;
-      // The reply box keeps its keys (its Esc leaves the box, not the reader).
-      if (typing?.closest(".views-reply-row")) return;
+      if (popover && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setPopover(null);
+        (popover === "actions" ? actionsRef : nearbyRef).current?.focus({ preventScroll: true });
+        return;
+      }
+      // Dismiss a conversation before stepping out of its view.
+      if (event.key === "Escape" && panelRef.current?.querySelector(".views-reply-box")) {
+        event.preventDefault();
+        event.stopPropagation();
+        panelRef.current.querySelector<HTMLButtonElement>(".views-reply-close")?.click();
+        return;
+      }
+      if (typing?.closest(".views-reply-box")) return;
+      if (sharePanel) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setSharePanel(null);
+          actionsRef.current?.focus({ preventScroll: true });
+          return;
+        }
+        if (typing?.closest(".views-sharebar")) return;
+      }
       const inSearch = document.activeElement === searchRef.current;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -762,27 +798,64 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         event.preventDefault();
         event.stopPropagation();
         const pick = navList[Math.min(sel, navList.length - 1)];
-        if (pick) { setOpen(pick); setDirect(false); }
+        if (pick) {
+          galleryTop.current = scrollRef.current?.scrollTop ?? 0;
+          setOpen(pick);
+          setDirect(false);
+        }
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose, open, navList, direct, query, sel, asSide, split]);
+  }, [onClose, open, navList, direct, query, sel, asSide, split, popover, sharePanel]);
 
-  // Keep the keyboard's card on screen.
-  useEffect(() => {
-    if (open || !selByKey.current) return;
-    selByKey.current = false;
-    const card = gridRef.current?.querySelectorAll<HTMLElement>(".vg-card")[sel];
-    card?.scrollIntoView?.({ block: "nearest" });
-  }, [sel, open]);
-  // The one being read, in the list or the strip.
+  // Scroll the index itself, never the page or a parent terminal. Leave a
+  // clicked row where it is, even if the first or last line is clipped.
   const openPath = open?.path;
+  const clickedRow = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (!split && !selByKey.current) return;
+    if (!split && selByKey.current && galleryTop.current) el.scrollTop = galleryTop.current;
+    selByKey.current = false;
+    const clicked = clickedRow.current;
+    clickedRow.current = null;
+    if (split && clicked && clicked === openPath) return;
+    const row = split ? el.querySelector(".vg-row.on") : el.querySelectorAll(".vg-card")[sel];
+    if (!row) return;
+    const box = el.getBoundingClientRect(), r = row.getBoundingClientRect();
+    if (r.top < box.top) el.scrollTop += r.top - box.top;
+    else if (r.bottom > box.bottom) el.scrollTop += r.bottom - box.bottom;
+  }, [sel, openPath, split]);
+
+  useLayoutEffect(() => {
+    setPopover(null);
+    setArmedDelete(null);
+    setSharePanel(null);
+  }, [openPath]);
   useEffect(() => {
-    if (!openPath) return;
-    panelRef.current?.querySelector<HTMLElement>(split ? ".vg-row.on" : ".vg-strip-item.on")?.scrollIntoView?.({ block: "nearest", inline: "center" });
-  }, [openPath, split]);
+    if (!popover) { setArmedDelete(null); return; }
+    const outside = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest(".views-popover"))) setPopover(null);
+    };
+    const close = () => setPopover(null);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    window.addEventListener("blur", close);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+      window.removeEventListener("blur", close);
+    };
+  }, [popover]);
+  useLayoutEffect(() => {
+    if (popover !== "nearby") return;
+    const current = panelRef.current?.querySelector<HTMLElement>(".vg-strip-item.on");
+    const strip = current?.parentElement;
+    if (strip && current) strip.scrollLeft = current.offsetLeft - (strip.clientWidth - current.offsetWidth) / 2;
+  }, [popover]);
 
   // Opening the panel IS the act of seeing what it shows.
   useEffect(() => {
@@ -811,6 +884,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const onCardClick = (event: MouseEvent, i: ViewItem) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    if (split) clickedRow.current = i.path;
+    else galleryTop.current = scrollRef.current?.scrollTop ?? 0;
     setOpen(i);
     setDirect(false);
   };
@@ -1055,7 +1130,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         </div>
         {isLive
           ? <iframe className="views-frame" key={"live:" + open.path + ":" + reloadN} src={liveSrc!} title={`${open.title || open.name} — Nebula`} allow="clipboard-read; clipboard-write" />
-          : <ZoomFrame key={open.path} src={open.path.replace(/\/inline$/, "/notebook")} title={open.title || open.name} commandRef={zoomCmdRef} />}
+          : <ZoomFrame key={open.path} src={open.path.replace(/\/inline$/, "/notebook")} title={open.title || open.name} commandRef={zoomCmdRef} onOpenView={followView} />}
       </div>
     ) : open.kind === "link" ? (
       <div className="views-link-card">
@@ -1080,6 +1155,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       <ZoomFrame
         key={open.path + ":" + reloadN}
         src={previewSrc(open)}
+        onOpenView={followView}
         title={open.title || open.name}
         sandbox={open.kind === "server"
           ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals"
@@ -1099,76 +1175,104 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
                 aria-label={direct ? "Close" : "Back to all views"} title={direct ? "Close (Esc)" : "All views (Esc)"}>
           {direct ? "×" : "←"}
         </button>}
-        <span className="views-nav-title" title={open.file || open.title || open.name}>
-          {open.title || open.name}
-          {open.kind !== "found" && (
-            <span className="views-nav-from" aria-label="Sent by">
-              From <b>{label(open.session)}</b>{agentOf(open) && ` · ${agentOf(open)}`}
-            </span>
-          )}
-          <span className="views-nav-meta">{(open.kind === "found" ? [metaOf(open), open.where, formatBytes(open.bytes)]
-            : [open.kind === "server" ? "live server" : relativeTime((open.mtime || 0) * 1000, now), formatBytes(open.bytes)]).filter(Boolean).join(" · ")}</span>
-        </span>
-        <span className="views-head-spacer" />
-        <button type="button" className="views-act" aria-label="Previous view" title="Previous (←)"
-                disabled={at <= 0} onClick={() => step(-1)}>‹</button>
-        <span className="views-nav-pos">{at < 0 ? "–" : at + 1} / {navList.length}</span>
-        <button type="button" className="views-act" aria-label="Next view" title="Next (→)"
-                disabled={at < 0 || at >= navList.length - 1} onClick={() => step(1)}>›</button>
-        <span className="views-nav-acts">
-          {sessionOf(open) && (
-            <button type="button" className="views-act vg-reader-session" title={`Open ${label(open.session)}`}
-                    aria-label={`Open session ${label(open.session)}`} onClick={(e) => openSessionOf(e, open)}>
-              {split ? "Open session" : `${label(open.session)} →`}
+        <div className="views-nav-title" title={open.file || open.title || open.name}>
+          <span className="views-nav-name">{open.title || open.name}</span>
+          <div className="views-nav-detail">
+            {open.kind !== "found" && (
+              <span className="views-nav-from" aria-label="Sent by">
+                From {sessionOf(open) ? (
+                  <button type="button" className="vg-reader-session" title={`Open ${label(open.session)}`}
+                          aria-label={`Open session ${label(open.session)}`} onClick={(e) => openSessionOf(e, open)}>
+                    {label(open.session)}
+                  </button>
+                ) : <b>{label(open.session)}</b>}{agentOf(open) && ` · ${agentOf(open)}`}
+              </span>
+            )}
+            <span className="views-nav-meta">{(open.kind === "found" ? [metaOf(open), open.where, formatBytes(open.bytes)]
+              : [open.kind === "server" ? "live server" : relativeTime((open.mtime || 0) * 1000, now), formatBytes(open.bytes)]).filter(Boolean).join(" · ")}</span>
+          </div>
+        </div>
+        <div className="views-nav-steps">
+          <button type="button" className="views-act" aria-label="Previous view" title="Previous (←)"
+                  disabled={at <= 0} onClick={() => step(-1)}>‹</button>
+          <div className="views-popover">
+            <button ref={nearbyRef} type="button" className="views-nav-pos" aria-expanded={popover === "nearby"}
+                    title="Nearby views" disabled={navList.length < 2}
+                    onClick={() => setPopover(popover === "nearby" ? null : "nearby")}>
+              {at < 0 ? "–" : at + 1} / {navList.length}
             </button>
+            {popover === "nearby" && (
+              <div className="vg-strip" role="group" aria-label="Other views">
+                {navList.slice(Math.max(0, at - 30), Math.max(0, at) + 31).map((r) => (
+                  <button key={r.path} type="button" aria-label={r.title || r.name}
+                          className={"vg-strip-item" + (r.path === open.path ? " on" : "")}
+                          title={r.title || r.name} onClick={() => { setOpen(r); setPopover(null); }}>
+                    {isImage(r.name) && r.kind !== "server"
+                      ? <img src={thumbSrc(r)} loading="lazy" decoding="async" alt="" />
+                      : <span className="views-kind">{kindTag(r)}</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button type="button" className="views-act" aria-label="Next view" title="Next (→)"
+                  disabled={at >= navList.length - 1} onClick={() => step(1)}>›</button>
+        </div>
+        {sideToggle}
+        <div className="views-popover">
+          <button type="button" className="views-act views-more" title="View actions" aria-label="View actions"
+                  ref={actionsRef} aria-expanded={popover === "actions"}
+                  onClick={() => setPopover(popover === "actions" ? null : "actions")}>•••</button>
+          {popover === "actions" && (
+            <div className="views-nav-acts" role="group" aria-label="View actions">
+              {open.kind !== "server" && open.kind !== "link" && (
+                <button type="button" className="views-act" title="Download" aria-label={`Download ${open.name}`}
+                        onClick={() => { triggerDownload(open); setPopover(null); }}>Download</button>
+              )}
+              <button type="button" className="views-act" title="Reload this view" aria-label="Reload"
+                      onClick={() => { setReloadN((n) => n + 1); setPopover(null); }}>Reload</button>
+              <button type="button" className="views-act" title={`Open in a ${newPlace()}`} aria-label={`Open in a ${newPlace()}`}
+                      onClick={() => { window.open(hrefFor(open), "_blank", "noopener"); setPopover(null); }}>Open in a {newPlace()}</button>
+              {open.kind !== "server" && open.kind !== "link" && isImage(open.name) && (
+                <button type="button" className="views-act views-copy-img"
+                        title="Copy the image itself (⌘C), to paste into Google Docs, Slides, Keynote…"
+                        aria-label="Copy image" onClick={() => copyImage(open)}>
+                  {copied === "img:" + open.path ? "✓ Copied" : copied === "img-failed:" + open.path ? "Copy failed" : "Copy image"}
+                </button>
+              )}
+              <button type="button" className="views-act" title={copied === open.path ? "Copied" : "Copy link"} aria-label="Copy link"
+                      onClick={() => copyLink(open)}>{copied === open.path ? "Copied" : "Copy link"}</button>
+              {open.kind === "found" && (
+                <button type="button" className="views-act views-pin" disabled={pinning === open.id}
+                        title="Pin as a view: keep it in this session's Views" aria-label="Pin as a view"
+                        onClick={() => pinFound(open)}>{pinning === open.id ? "…" : "Pin"}</button>
+              )}
+              {open.kind !== "found" && (
+                <button type="button" className="views-act views-mark" onClick={() => markRead(open, readOf(open) === "likely_read" ? "unread" : "read")}
+                        title={readOf(open) === "likely_read" ? "Keep it among the unread, to come back to" : "Done with this one"}>
+                  {readOf(open) === "likely_read" ? "Mark unread" : "Mark read"}
+                </button>
+              )}
+              {open.kind !== "server" && open.kind !== "found" && open.kind !== "link" && (
+                <button type="button" className={"views-act views-share" + (open.share ? " on" : "")}
+                        aria-expanded={sharePanel === open.path}
+                        title={open.share ? "Shared with a public link" : "Share with a public link"}
+                        onClick={() => { setPopover(null); setShareError(null); setSharePanel((p) => (p === open.path ? null : open.path)); }}>
+                  {open.share ? "Shared" : "Share"}
+                </button>
+              )}
+              {open.kind !== "server" && open.kind !== "found" && (
+                <button type="button" className={"views-act danger" + (armedDelete === open.path ? " armed" : "")}
+                        title={armedDelete === open.path ? "Click again to delete" : "Delete"}
+                        aria-label={armedDelete === open.path ? "Click again to delete" : "Delete"}
+                        onMouseLeave={() => setArmedDelete((a) => (a === open.path ? null : a))}
+                        onClick={() => deleteItem(open)}>
+                  {armedDelete === open.path ? "Confirm delete" : "Delete"}
+                </button>
+              )}
+            </div>
           )}
-          {sideToggle}
-          {open.kind !== "server" && open.kind !== "link" && (
-            <button type="button" className="views-act" title="Download" aria-label={`Download ${open.name}`}
-                    onClick={() => triggerDownload(open)}>⤓</button>
-          )}
-          <button type="button" className="views-act" title="Reload this view" aria-label="Reload"
-                  onClick={() => setReloadN((n) => n + 1)}>↻</button>
-          <button type="button" className="views-act" title={`Open in a ${newPlace()}`} aria-label={`Open in a ${newPlace()}`}
-                  onClick={() => window.open(hrefFor(open), "_blank", "noopener")}>↗</button>
-          {open.kind !== "server" && open.kind !== "link" && isImage(open.name) && (
-            <button type="button" className="views-act views-copy-img"
-                    title="Copy the image itself (⌘C), to paste into Google Docs, Slides, Keynote…"
-                    aria-label="Copy image" onClick={() => copyImage(open)}>
-              {copied === "img:" + open.path ? "✓ Copied" : copied === "img-failed:" + open.path ? "Copy failed" : "Copy image"}
-            </button>
-          )}
-          <button type="button" className="views-act" title={copied === open.path ? "Copied" : "Copy link"} aria-label="Copy link"
-                  onClick={() => copyLink(open)}>{copied === open.path ? "✓" : "⧉"}</button>
-          {open.kind === "found" && (
-            <button type="button" className="views-act views-pin" disabled={pinning === open.id}
-                    title="Pin as a view: keep it in this session's Views" aria-label="Pin as a view"
-                    onClick={() => pinFound(open)}>{pinning === open.id ? "…" : "Pin"}</button>
-          )}
-          {open.kind !== "found" && (
-            <button type="button" className="views-act views-mark" onClick={() => markRead(open, readOf(open) === "likely_read" ? "unread" : "read")}
-                    title={readOf(open) === "likely_read" ? "Keep it among the unread, to come back to" : "Done with this one"}>
-              {readOf(open) === "likely_read" ? "Mark unread" : "Mark read"}
-            </button>
-          )}
-          {open.kind !== "server" && open.kind !== "found" && open.kind !== "link" && (
-            <button type="button" className={"views-act views-share" + (open.share ? " on" : "")}
-                    aria-expanded={sharePanel === open.path}
-                    title={open.share ? "Shared with a public link" : "Share with a public link"}
-                    onClick={() => { setShareError(null); setSharePanel((p) => (p === open.path ? null : open.path)); }}>
-              {open.share ? "Shared" : "Share"}
-            </button>
-          )}
-          {open.kind !== "server" && open.kind !== "found" && (
-            <button type="button" className={"views-act danger" + (armedDelete === open.path ? " armed" : "")}
-                    title={armedDelete === open.path ? "Click again to delete" : "Delete"}
-                    aria-label={armedDelete === open.path ? "Click again to delete" : "Delete"}
-                    onMouseLeave={() => setArmedDelete((a) => (a === open.path ? null : a))}
-                    onClick={() => deleteItem(open)}>
-              {armedDelete === open.path ? "sure?" : "🗑"}
-            </button>
-          )}
-        </span>
+        </div>
       </div>
       {sharePanel === open.path && open.kind !== "found" && (
         <div className="views-sharebar" role="region" aria-label="Public link">
@@ -1188,29 +1292,18 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
               {sharing ? "Creating…" : "Create public link"}
             </button>
           </>)}
+          <button type="button" className="views-share-btn quiet" aria-label="Close sharing" onClick={() => setSharePanel(null)}>Close</button>
           {shareError && <span className="views-share-error" role="alert">{shareError}</span>}
         </div>
       )}
-      <div className="views-preview" ref={previewRef}>{page}</div>
-      {!split && navList.length > 1 && (
-        // The neighbours, in the order ← → walks: where you are in the set.
-        <div className="vg-strip" role="list" aria-label="Other views">
-          {navList.slice(Math.max(0, at - 30), Math.max(0, at) + 31).map((r) => (
-            <button key={r.path} type="button" role="listitem"
-                    className={"vg-strip-item" + (r.path === open.path ? " on" : "")}
-                    title={r.title || r.name} onClick={() => setOpen(r)}>
-              {isImage(r.name) && r.kind !== "server"
-                ? <img src={thumbSrc(r)} loading="lazy" decoding="async" alt="" />
-                : <span className="views-kind">{kindTag(r)}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-      {open.kind !== "found" && (
-        <ViewReply key={open.path} session={open.session} name={open.name} to={label(open.session)}
-                   proposal={proposal} reloadKey={sentFromPage}
-                   onCount={(c) => setThreads((cur) => ({ ...cur, [`${open.session}/${open.name}`]: c }))} />
-      )}
+      <div className="views-surface">
+        <div className="views-preview" ref={previewRef}>{page}</div>
+        {open.kind !== "found" && (
+          <ViewReply key={open.path} session={open.session} name={open.name} to={label(open.session)}
+                     proposal={proposal} reloadKey={sentFromPage}
+                     onCount={(c) => setThreads((cur) => ({ ...cur, [`${open.session}/${open.name}`]: c }))} />
+        )}
+      </div>
     </div>
   );
 
@@ -1252,9 +1345,9 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             )}
             <span className="views-head-spacer" />
             {!split && sideToggle}
-            {asPage && !inSession && wide && (
+            {wide && (
               <button type="button" className="views-act vg-layout" onClick={() => setLayout(split ? "grid" : "read")}
-                      title={split ? "Every view as a card" : "The list, with the view and your replies beside it"}>
+                      title={split ? "Every view as a card" : "Show the list beside the reader"}>
                 {split ? "Grid" : "List"}
               </button>
             )}

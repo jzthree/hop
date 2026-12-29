@@ -18,11 +18,11 @@ terminals, as an app of its own instead of a browser tab.
   one's progress and where it was saved), links out to your browser, hop
   pages "in a new tab" as new windows, Open at Login, the Safari Web
   Inspector (Develop menu).
-- **Usage in the menu bar.** Every agent account's limits as pies (Codex
-  teal; Claude amber, with its Fable week in orchid; Antigravity blue),
-  read from this Mac's hop every three minutes and after a wake. Hover for
-  the figures; click for hop's usage panel (the same one ⌘⇧U opens in the
-  window: limits, and what the sessions spent) in a popover; right-click to
+- **Usage in the menu bar.** The icon and popover show accounts in rotation.
+  Toggle **In rotation** under **Settings → Agent accounts** to change the list.
+  The pies refresh every three minutes and after a wake. Codex is teal,
+  Claude amber with its Fable week in orchid, and Antigravity blue.
+  Hover for the figures, click for limits and session usage, or right-click to
   open hop, refresh, or hide it (also hop ▸ Show Usage in Menu Bar). With
   Open at Login it is there from the start, as pellet was.
 - **New views come to you.** When an agent hands over a view, it opens at

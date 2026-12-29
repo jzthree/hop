@@ -52,6 +52,7 @@ export type SwitcherSession = {
   cwd?: string;
   internalName?: string;
   lastActivityAt?: number;
+  turnAt?: number;
   bellSeq?: number;
   unread?: boolean;
   bellUnseen?: boolean;
@@ -102,6 +103,8 @@ export type SwitcherSession = {
   hasLocalCli?: boolean;
   // Absent unless this session has published something.
   views?: ViewsSummary;
+  // Set when this session lives on another of your linked machines (lib/machines.js).
+  machine?: string;
 };
 
 export type SessionOriginScope = "user" | "agent" | "all";

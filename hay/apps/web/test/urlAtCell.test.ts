@@ -36,6 +36,26 @@ describe("urlAtCell", () => {
     expect(urlAtCell(b.get, b.length, COLS, 0, 5)).toBe("https://example.com/0123456789012345678901");
   });
 
+  it("recognizes all rows of a view with a padded hard break and a short /inline tail", () => {
+    const first = "  https://hop.example.org/view/s_12345678";
+    const second = "  /" + "a".repeat(COLS - 3 - ".html/inli".length) + ".html/inli";
+    const b = buf([[first], [second], ["  ne."]]);
+    const href = first.trim() + second.trim() + "ne";
+    for (const row of [0, 1, 2]) expect(urlAtCell(b.get, b.length, COLS, row, 3)).toBe(href);
+  });
+
+  it("keeps a second URL on its own line", () => {
+    const href = "https://example.com/0123456789012345678901";
+    const b = buf([[href], ["https://hop.example.org/view/s/x/inline"]]);
+    expect(urlAtCell(b.get, b.length, COLS, 0, 3)).toBe(href);
+  });
+
+  it("does not append the next bullet to a complete view at the edge", () => {
+    const href = "https://hop.example.org/view/s/plot/inline";
+    const b = buf([[href], ["- another item"]]);
+    expect(urlAtCell(b.get, b.length, COLS, 0, 12)).toBe(href);
+  });
+
   it("a long unpunctuated remainder still joins; a short word does not", () => {
     const b = buf([["https://example.com/0123456789012345678901"], ["  abcdefghijklmnop rest"]]);
     expect(urlAtCell(b.get, b.length, COLS, 0, 5)).toBe("https://example.com/0123456789012345678901abcdefghijklmnop");

@@ -34,6 +34,16 @@ let overview: [String: Any] = ["agents": [
 
 // A login once: the folders signed in to it are one pie, with the latest of their readings.
 func week(_ percent: Double) -> [String: Any] { ["meters": [["id": "w", "label": "Week", "percent": percent, "resetsAt": ms + 40 * H]]] }
+let rotation: [String: Any] = ["agents": ["codex": [
+    ["label": "excluded", "pooled": false, "usage": week(0)],
+    ["label": "alias", "pooled": false, "login": ["email": "shared@example.test"], "usageAt": ms, "usage": week(0)],
+    ["label": "work", "pooled": true, "login": ["email": "shared@example.test"], "usageAt": fresh, "usage": week(100)],
+    ["label": "held", "pooled": false, "held": ["until": ms + H], "usage": week(100)],
+    ["label": "legacy", "pooled": NSNull(), "usage": week(45)]
+]]]
+let visible = UsageMark.from(overview: rotation, now: now)
+check(visible.map(\.name) == ["work", "legacy"], "only accounts in rotation, including exhausted ones")
+check(visible[0].pies[0].percent == 100 && !visible[0].line.contains("alias"), "excluded aliases cannot change a pie or its tooltip")
 let shared: [String: Any] = ["agents": [
     "codex": [
         ["isDefault": true, "label": "default", "plan": "pro", "login": ["loggedIn": true, "email": "me@x.org"], "usageAt": ms - 9 * 60_000, "usage": week(20)],

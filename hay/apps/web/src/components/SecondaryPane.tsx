@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { installTerminalLinks } from "../utils/terminalLinks";
+import type { OpenView } from "../utils/viewLinks";
+import { attachScrollFlywheel, batchWheelInput } from "../utils/scrollFlywheel";
 import { installDragSelect } from "../utils/dragSelect";
 import { bufferLooksLikeClaude } from "../utils/voiceHold";
 import { Terminal } from "@xterm/xterm";
@@ -39,6 +42,7 @@ type Props = {
   dragHandle?: DragHandle;
   onFocus: () => void;
   onClose: () => void;
+  onOpenView: OpenView;
   onPromote?: () => void;
   onSplit?: (side: Side) => void;
   onZoom?: () => void;
@@ -59,6 +63,7 @@ export const SecondaryPane = ({
   dragHandle,
   onFocus,
   onClose,
+  onOpenView,
   onPromote,
   onSplit,
   onZoom
@@ -100,11 +105,19 @@ export const SecondaryPane = ({
     term.loadAddon(fitAddon);
     enableMathHover(term, getMathTip());
     term.open(hostRef.current);
+    const uninstallLinks = installTerminalLinks(term, onOpenView);
     // Plain drag selects in Claude/Codex panes even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, hostRef.current, () =>
       /^(claude|codex)$/i.test(procLabelRef.current || "") || bufferLooksLikeClaude(term as never));
     termRef.current = term;
+    let lastOutputAt = 0;
+    const detachWheel = attachScrollFlywheel(hostRef.current, () => termRef.current, {
+      linesPerNotch: 4,
+      connection: () => wsRef.current,
+      lineHeightPx: () => ((term as any)._core?._renderService?.dimensions?.css?.cell?.height) || fontSize,
+      lastOutputAt: () => lastOutputAt
+    });
 
     let shouldReconnect = true;
     let reconnectTimer: number | null = null;
@@ -143,6 +156,7 @@ export const SecondaryPane = ({
         const message = safeParseServerMessage(String(event.data));
         if (!message) return;
         if (message.type === "output") {
+          lastOutputAt = performance.now();
           term.write(message.data);
           if (!focusedRef.current && message.data.trim()) setActivity(true);
         } else if (message.type === "snapshot") {
@@ -191,12 +205,12 @@ export const SecondaryPane = ({
     connect();
 
     // Typing routes to the session (input only — never resize).
-    const dataSub = term.onData((data) => {
+    const dataSub = term.onData(batchWheelInput((data) => {
       const ws = wsRef.current;
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "input", data, ...(document.hasFocus() ? {} : { passive: true }) }));
       }
-    });
+    }));
 
     // A pane is a viewport. When FOCUSED it auto-fits like the main terminal:
     // it computes cols/rows for its box and CLAIMS that size (resize → wins the
@@ -244,8 +258,10 @@ export const SecondaryPane = ({
       window.clearTimeout(chromeTimer);
       window.clearTimeout(fitTimer);
       ro.disconnect();
+      detachWheel();
       dataSub.dispose();
       try { wsRef.current?.close(); } catch { /* ignore */ }
+      uninstallLinks();
       uninstallDragSelect();
       term.dispose();
       termRef.current = null;

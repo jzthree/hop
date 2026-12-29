@@ -31,6 +31,52 @@ test('Claude: the server rows become meters; no 5-hour row means an unopened win
   assert.equal(usage.meters[1].resetsAt, Date.parse(LATER));
 });
 
+const usd = (amount_minor) => ({ amount_minor, currency: 'USD', exponent: 2 });
+const funded = (used = 13999, balance = null) => u.parseClaudeUsage(claudeReply([row('weekly_all', 100)], {
+  extra_usage: { is_enabled: true, credits_can_pay: 'yes' },
+  spend: { used: usd(used), limit: usd(2500000), balance }
+}));
+
+test('Claude: spend and cap are independent of a hidden, zero or explicit balance', () => {
+  const usage = funded();
+  assert.deepEqual(usage.spend, { enabled: true, reached: false, canPay: true, empty: false, balance: null,
+    used: { value: 139.99, unit: 'USD' }, limit: { value: 25000, unit: 'USD' } });
+  assert.equal(u.onPaidUsage(usage, null, NOW), true);
+  assert.deepEqual(funded(0, usd(0)).spend.balance, { value: 0, unit: 'USD' });
+  assert.deepEqual(funded(123, { money: usd(65) }).spend.balance, { value: 0.65, unit: 'USD' });
+  assert.deepEqual(funded(123, { credits: { amount_minor: 505, exponent: 3 } }).spend.balance, { value: 0.505, unit: 'credits' });
+  assert.equal(funded(123, usd(null)).spend.balance, null);
+  assert.equal(funded(123, { amount_minor: 1, exponent: 2 }).spend.balance, null);
+});
+
+test('Claude: an empty balance is different from disabled credit spending', () => {
+  const read = (extra) => u.parseClaudeUsage(claudeReply([], { extra_usage: { is_enabled: false, credits_can_pay: 'no', ...extra } }));
+  const spent = read({ disabled_reason: 'out_of_credits', used_credits: 1234, monthly_limit: null, decimal_places: 2, currency: 'USD' });
+  assert.equal(spent.extra, null);
+  assert.equal(spent.spend.empty, true);
+  assert.deepEqual(spent.spend.used, { value: 12.34, unit: 'USD' });
+  assert.equal(spent.spend.limit, null);
+  assert.equal(read({ user_disabled: true }).spend.empty, false);
+  assert.equal(read({ used_credits: 50 }).spend.used, null);
+});
+
+test('Claude: a user balance tracks new spend for one login, unit and month only', () => {
+  const login = { loggedIn: true, email: 'sample@example.org', org: 'one' };
+  const a = { login, usage: funded(), usageAt: NOW };
+  const ref = u.creditReference(a, 12.31, NOW);
+  const estimate = (usage, other = {}, at = NOW) => u.estimatedBalance({ usage, login, usageAt: at, ...other }, ref, at);
+  assert.deepEqual(estimate(funded(14022)), { value: 12.08, unit: 'USD', asOf: NOW });
+  assert.equal(estimate(funded(14022), { login: { ...login, org: 'two' } }), null);
+  assert.equal(estimate(funded(14022), { login: { ...login, email: 'other@example.org' } }), null);
+  assert.equal(estimate(funded(14022), {}, NOW + 31 * 86400_000), null);
+  assert.equal(estimate(funded(14022), { usageAt: NOW - 1 }), null);
+  for (const usage of [funded(0), funded(15230), funded(14022, usd(500)),
+    { spend: { ...a.usage.spend, used: { value: 150, unit: 'credits' } } },
+    { spend: { ...a.usage.spend, empty: true } }]) assert.equal(estimate(usage), null);
+  for (const bad of [null, -1, 0, '7', Infinity]) assert.equal(u.creditReference(a, bad, NOW), null);
+  assert.equal(u.creditReference(a, 5, NOW + 3600_000), null);
+});
+
 test('Claude: an account with no plan limits reports none', () => {
   const usage = u.parseClaudeUsage({ subscription_type: null, rate_limits_available: false, rate_limits: null });
   assert.equal(usage.available, false);
@@ -70,6 +116,13 @@ test('Codex: windows are named by their length; a model quota is scoped to it', 
   assert.equal(usage.meters[0].resetsAt, 1795303820000);
   assert.equal(u.blockedFor(usage, 'gpt-6-astra', NOW).blocked, true);
   assert.equal(u.blockedFor(usage, 'gpt-6-luna', NOW).blocked, false);
+});
+
+test('Codex: an absent credit balance stays unknown, and fractional credits survive', () => {
+  const read = (balance) => u.parseCodexUsage(null, { rateLimits: { credits: { hasCredits: true, balance } } }).credits.balance;
+  for (const value of [null, '', ' ', false, undefined, 'n/a']) assert.equal(read(value), null);
+  assert.equal(read('0'), 0);
+  assert.equal(read('0.079'), 0.079);
 });
 
 test('Codex: the server saying the limit is reached blocks, whatever the percent', () => {

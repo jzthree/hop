@@ -283,6 +283,8 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
             (NSApp.delegate as? AppDelegate)?.startLocalDaemon()
         case "retry":
             (NSApp.delegate as? AppDelegate)?.connect()
+        case "usage-refresh":
+            UsageMenuBar.shared.refresh()
         // From the usage popover (UsageMenuBar).
         case "usage-close":
             UsageMenuBar.shared.closePopover()

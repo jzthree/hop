@@ -2464,7 +2464,15 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
     let input = '';
     function draw(text) {
       const rule = '─'.repeat(64);
-      process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n> ' + text + '\r\n' + rule + '\r\n? for shortcuts\x1b[2;3H');
+      if (!text) {
+        process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n>\r\n\r\n' +
+          '  \x1b[33m●\x1b[m [21:09:04] \x1b[94mcron (every 20 minutes)\x1b[m \x1b[33mrunning\x1b[m\r\n' +
+          rule + '\r\n? for shortcuts    auto · Gemini Neon · xhigh · 1 task(s) · /tasks\x1b[2;3H');
+      } else if (text.startsWith('tall ')) {
+        const lines = text.split('\n');
+        process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n> ' + lines.join('\r\n  ') +
+          '\r\n\r\n     auto · Gemini Neon · xhigh\x1b[' + (lines.length + 1) + ';10H');
+      } else process.stdout.write('\x1b[2J\x1b[H' + rule + '\r\n> ' + text + '\r\n' + rule + '\r\n? for shortcuts\x1b[2;3H');
       fs.writeFileSync('box.txt', text);
     }
     process.stdin.setRawMode(true);
@@ -2508,6 +2516,10 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
   const text = 'abc '.repeat(64) + '“quoted” µ end';
   const first = await send(text);
   assert.equal(first.data.status, 'sent', JSON.stringify(first.data));
+  const tall = 'tall ' + Array.from({ length: 18 }, (_, i) => 'line ' + i).join('\n');
+  const long = await send(tall);
+  assert.equal(long.data.status, 'sent', JSON.stringify(long.data));
+  assert.equal(await box(), '');
   const slow = 'slow redraw after Enter';
   assert.equal((await send(slow)).data.status, 'sent');
   // hop knows it went from agy's log at once; the fake clears its box 4 s after Enter.
@@ -2517,7 +2529,7 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
   assert.equal(second.data.status, 'queued', JSON.stringify(second.data));
   assert.match(second.data.reason, /could not verify/);
   assert.equal(await box(), text.slice(-40));
-  const wire = '\x1b[200~' + text + '\x1b[201~\r\x1b[200~' + slow + '\x1b[201~\r\x1b[200~clip ' + text + '\x1b[201~';
+  const wire = [text, tall, slow].map(s => '\x1b[200~' + s + '\x1b[201~\r').join('') + '\x1b[200~clip ' + text + '\x1b[201~';
   assert.equal(await fs.readFile(path.join(dir, 'wire'), 'utf8'), wire);
   // A manual submission during verification reached the same conversation.
   // The retry should acknowledge it without another paste or Enter.
@@ -2942,6 +2954,32 @@ test('a fork starts with no files of its own: what its source made stays with th
 
   for (const name of [source, forked]) {
     await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/delete', { name, internalName: name });
+  }
+});
+
+test('the hub and session know the public view host before the first click', async () => {
+  const req = (...args) => requestJson(state.port, state.sessionSecret, ...args);
+  const created = await req('POST', '/api/terminals', { name: 'viewhostprobe', cwd: tempDir }, userHeaders);
+  assert.equal(created.status, 200);
+  const file = path.join(hopHome, '.config.json');
+  const before = await fs.readFile(file, 'utf8').catch(() => null);
+  try {
+    const canonicalHost = 'public.hoptest.example.com';
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(before || '{}'), canonicalHost }), { mode: 0o600 });
+    const { data } = await req('GET', '/api/instance');
+    assert.ok(data.viewHosts.includes(canonicalHost));
+    assert.ok(data.viewHosts.includes(new URL(state.url).hostname));
+    for (const url of ['/', '/s/viewhostprobe/']) {
+      const page = await req('GET', url);
+      assert.equal(page.status, 200);
+      const config = page.data.match(/window\.__HOP_SESSION__ = (\{.*?\});/);
+      assert.ok(config, url);
+      assert.deepEqual(JSON.parse(config[1]).viewHosts, data.viewHosts);
+    }
+  } finally {
+    if (before === null) await fs.rm(file, { force: true });
+    else await fs.writeFile(file, before);
+    await req('DELETE', `/api/terminals/${created.data.id}?killSession=true`, null, userHeaders);
   }
 });
 

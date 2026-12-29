@@ -7,6 +7,7 @@ export type UsageMeter = {
   id: string; label: string; window: string; percent: number; resetsAt: number | null;
   model?: string | null; models?: string[] | null; idle?: boolean;
 };
+type Amount = { value: number; unit: string };
 export type AccountUsage = {
   plan?: string | null; available?: boolean; meters: UsageMeter[];
   /** Codex's banked "full resets", and when they expire (ms, soonest first). */
@@ -16,6 +17,11 @@ export type AccountUsage = {
   credits?: { has: boolean; unlimited: boolean; balance: number | null } | null;
   /** Claude: extra usage, paid for past the plan's limits. */
   extra?: { enabled: boolean; reached: boolean } | null;
+  spend?: {
+    enabled: boolean; reached: boolean; canPay: boolean | null; empty: boolean;
+    balance: Amount | null; used: Amount | null; limit: Amount | null;
+    estimate?: Amount & { asOf: number };
+  };
 };
 export type Account = {
   agent: AgentKind; dir: string; label: string; isDefault: boolean;
@@ -110,6 +116,34 @@ export const resetsLine = (usage: AccountUsage | null | undefined, now: number):
   return `${base} · ${n === 1 ? "it expires" : "the first expires"} ${resetTime(first, now)}`;
 };
 
+const creditCount = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 9 });
+const amountText = ({ value, unit }: Amount) => unit === "credits" ? `${creditCount(value)} credits` :
+  value.toLocaleString("en-US", { style: "currency", currency: unit, maximumFractionDigits: 9 });
+
+/** Available independently of plan limits or banked resets. A cap never implies a balance. */
+export function creditInfo(usage: AccountUsage | null | undefined) {
+  const c = usage?.credits;
+  if (c) {
+    const label = c.unlimited ? "Unlimited credits" : c.balance != null ? `${creditCount(c.balance)} credits left` :
+      c.has ? "Credits available" : "No credits available";
+    return { label, detail: c.balance == null && c.has && !c.unlimited ? `${label} · Balance unavailable` : label,
+      show: c.unlimited || c.has || !!c.balance };
+  }
+  const s = usage?.spend;
+  if (!s) return null;
+  const left = s.balance || s.estimate;
+  const label = left ? `${s.balance ? "" : "Est. "}${amountText(left)}${left.unit === "credits" ? "" : " in credits"} left`
+    : s.empty ? "Out of credits" : s.reached ? "Spending cap reached" : !s.enabled ? "Credits off"
+    : s.canPay === true ? "Credits available" : s.canPay === false ? "Credits unavailable" : "Balance unavailable";
+  const used = s.used && (s.used.value > 0 || s.enabled) ? `${amountText(s.used)} used` : "";
+  const detail = [label, left && (s.reached ? "Spending cap reached" : !s.enabled ? "Credits off" : ""),
+    !left && s.enabled && !s.empty && s.canPay === true && "Balance unavailable",
+    used && `${used} this month`, s.limit && `${amountText(s.limit)} monthly cap`,
+    !s.balance && s.estimate && `Based on the balance entered ${new Date(s.estimate.asOf).toLocaleDateString()}`]
+    .filter(Boolean).join(" · ");
+  return { label: !left && used ? `${label} · ${used}` : label, detail, show: true };
+}
+
 /** Whether the account is past its plan's limit now. */
 const pastLimit = (usage: AccountUsage, now: number): boolean =>
   usage.ordinaryAllowed === false || !!usage.reached ||
@@ -119,10 +153,10 @@ const pastLimit = (usage: AccountUsage, now: number): boolean =>
 export const paidLine = (usage: AccountUsage | null | undefined, now: number): string => {
   if (!usage || !pastLimit(usage, now)) return "";
   if (usage.credits?.has && !usage.credits.unlimited) {
-    const left = typeof usage.credits.balance === "number" ? ` (${Math.round(usage.credits.balance).toLocaleString()} left)` : "";
-    return `Past its limit: its sessions run on paid credits${left}.`;
+    return "Past its limit: its sessions run on paid credits.";
   }
-  if (usage.extra?.enabled && !usage.extra.reached) return "Past its limit: its sessions run on paid extra usage.";
+  if (usage.extra?.enabled && !usage.extra.reached && usage.spend?.canPay !== false && !usage.spend?.empty)
+    return "Past its limit: its sessions run on paid extra usage.";
   return "";
 };
 
@@ -163,7 +197,7 @@ export const usageHint = (usage: AccountUsage | null | undefined, now: number): 
   return shown.map((m) => `${m.label} ${Math.min(100, Math.round(m.percent))}%`).join(" · ");
 };
 
-// ---- Signing accounts in (Settings → Agent accounts → Sign in to accounts) ----
+// ---- Signing accounts in (Settings → Agent accounts) ----
 
 export const AGENT_TITLE: Record<AgentKind, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
 

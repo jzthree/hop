@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-// hop in the menu bar: every agent account's usage as pellet drew it — one
+// hop in the menu bar: usage for accounts in rotation as pellet drew it — one
 // circle per account, full while its usage is all there and emptying as it
 // is used, the water's area the share left (Codex teal, Claude amber with
 // Fable's week in orchid on the right half, Antigravity blue) — so pellet

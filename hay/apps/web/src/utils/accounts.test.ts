@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountFolder, accountLine, accountSlug, actionText, meterNote, modelLabel, paidLine, planName, resetsLine, sameLogins, setupProgress, signInStatus, usageHint, waitingLine, type Account, type SignInJob, type UsageMeter } from "./accounts";
+import { accountFolder, accountLine, accountSlug, actionText, creditInfo, meterNote, modelLabel, paidLine, planName, resetsLine, sameLogins, setupProgress, signInStatus, usageHint, waitingLine, type Account, type SignInJob, type UsageMeter } from "./accounts";
 
 const NOW = new Date(2026, 10, 18, 12, 0, 0).getTime();
 const at = (d: number, h: number, min = 0) => new Date(2026, 10, d, h, min, 0).getTime();
@@ -99,8 +99,27 @@ describe("banked resets, paid credits and the rotation's log", () => {
     expect(resetsLine({ meters: [], resets: 0 }, now)).toBe("");
     expect(resetsLine(null, now)).toBe("");
   });
+  it("distinguishes available, exhausted, disabled and estimated credit balances from a monthly cap", () => {
+    const money = (value: number) => ({ value, unit: "USD" });
+    const spend = { enabled: true, reached: false, canPay: true, empty: false, balance: null, used: money(139.99), limit: money(25000) };
+    const info = (more = {}) => creditInfo({ meters: [], spend: { ...spend, ...more } });
+    expect(info()?.detail).toBe("Credits available · Balance unavailable · $139.99 used this month · $25,000.00 monthly cap");
+    expect(info({ empty: true, enabled: false, canPay: false, used: null })?.label).toBe("Out of credits");
+    expect(info({ enabled: false, canPay: false, used: null })?.label).toBe("Credits off");
+    expect(info({ estimate: { ...money(8.25), asOf: now } })?.label).toBe("Est. $8.25 in credits left");
+    expect(info({ balance: money(0) })?.label).toBe("$0.00 in credits left");
+    expect(info({ balance: { value: 0.12, unit: "credits" } })?.label).toBe("0.12 credits left");
+    expect(info({ reached: true })?.label).toContain("Spending cap reached");
+    expect(creditInfo(null)).toBeNull();
+  });
+  it("shows Codex balances before the plan is exhausted, without rounding down to zero", () => {
+    const info = (balance: number | null, unlimited = false) => creditInfo({ meters: [week(10)], credits: { has: true, unlimited, balance } });
+    expect(info(0.04)?.label).toBe("0.04 credits left");
+    expect(info(null)?.label).toBe("Credits available");
+    expect(info(0, true)?.label).toBe("Unlimited credits");
+  });
   it("warns when an account past its limit is running its sessions on paid credits", () => {
-    expect(paidLine({ meters: [week(100)], credits: { has: true, unlimited: false, balance: 500.4 } }, now)).toBe("Past its limit: its sessions run on paid credits (500 left).");
+    expect(paidLine({ meters: [week(100)], credits: { has: true, unlimited: false, balance: 500.4 } }, now)).toBe("Past its limit: its sessions run on paid credits.");
     expect(paidLine({ meters: [week(40)], credits: { has: true, unlimited: false, balance: 5 } }, now)).toBe("");
     expect(paidLine({ meters: [week(100)], credits: null }, now)).toBe("");
     expect(paidLine({ meters: [week(10)], ordinaryAllowed: false, credits: { has: true, unlimited: false, balance: null } }, now)).toBe("Past its limit: its sessions run on paid credits.");

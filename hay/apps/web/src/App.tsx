@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties, type FormEvent, type ReactElement } from "react";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -14,12 +13,13 @@ import { activityLabel, sortPresence } from "./utils/presence";
 import { readerTakesZoomKeys } from "./utils/zoom";
 import { hasActiveOtherTypist } from "./utils/otherTypist";
 import { installTypeAhead, type TypeAheadLayer } from "./utils/typeAheadLayer";
-import { attachScrollFlywheel } from "./utils/scrollFlywheel";
+import { attachScrollFlywheel, batchWheelInput } from "./utils/scrollFlywheel";
 import { collectTerminalMatches, selectTerminalMatch } from "./utils/terminalSearch";
 import { createVoiceHold, speechRecognitionCtor } from "./utils/voiceHold";
 import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
-import { urlAtCell, cellAtPoint, oscUrlAtCell } from "./utils/urlAtCell";
+import { cellAtPoint } from "./utils/urlAtCell";
+import { installTerminalLinks, terminalUrlAtPoint } from "./utils/terminalLinks";
 import { enableMathHover } from "./utils/mathLinkProvider";
 import { enablePathLinks } from "./utils/pathLinks";
 import { getMathTip } from "./utils/mathTooltip";
@@ -30,9 +30,10 @@ import { createResizeSchedule, type ResizeSchedule } from "./utils/resizeSchedul
 import { installDragSelect } from "./utils/dragSelect";
 import { enableViewBlocks } from "./utils/viewBlocks";
 import { CheckbacksPanel } from "./components/CheckbacksPanel";
-import { addOwnHosts, parseViewLink, wantsNewTab } from "./utils/viewLinks";
+import { addOwnHosts, installViewLinkClicks, openTerminalLink } from "./utils/viewLinks";
 import { ShortcutsPanel } from "./components/ShortcutsPanel";
 import { SessionRail, RailIcon, type ClosedSession, type RailNavItem, type Scope as RailScope } from "./components/SessionRail";
+import { SessionActivity } from "./components/SessionActivity";
 import { CodexAppPanel } from "./components/CodexAppPanel";
 import { DesktopView } from "./components/DesktopView";
 import { MobileKeyboard } from "./components/MobileKeyboard";
@@ -69,6 +70,8 @@ import { useUsage } from "./components/useUsage";
 import { usageMarks } from "./utils/usage";
 import { MessagesPage } from "./components/MessagesPage";
 import { AnswersPage } from "./components/AnswersPage";
+import { ChatView } from "./components/ChatView";
+import { PartnersPage, type NodeSelection } from "./components/PartnersPage";
 import { ContextMenu, type MenuItem, type MenuRequest } from "./components/ContextMenu";
 import { sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./components/sessionMenu";
 import type { AgentHomes } from "./utils/switcherModel";
@@ -308,13 +311,13 @@ const PENDING_INPUT_MAX_ENTRIES = 200;
 const UI_KEY = "hop_ui_v1";
 // Briefing, Pulse, Calendar or Answers in the column beside the session:
 // the whole of it (session null) or one session's share.
-type SideFeed = { kind: "briefing" | "pulse" | "calendar" | "answers"; session: string | null };
+type SideFeed = { kind: "briefing" | "pulse" | "calendar" | "answers" | "chat"; session: string | null };
 type SavedUi = {
-  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | null;
+  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partners" | null;
   /** The app open when the place is "app" (its port session's name). */
   app?: string | null;
   views?: { session?: string; dock?: boolean; item?: string; page?: boolean; side?: boolean } | null;
-  sideTab?: "calendar" | "briefing" | "pulse" | "answers" | null; calendar?: string | null;
+  sideTab?: "calendar" | "briefing" | "pulse" | "answers" | "chat" | null; calendar?: string | null;
   sideFeed?: SideFeed | null;
 };
 let savedUiCache: SavedUi | null = null;
@@ -406,6 +409,7 @@ type SessionInfo = {
   cwd?: string;
   internalName?: string;
   lastActivityAt?: number;
+  turnAt?: number;
   bellSeq?: number;
   foregroundProcess?: string;
   agentPermitted?: boolean;
@@ -413,6 +417,8 @@ type SessionInfo = {
   createdVia?: string | null;
   agent?: "claude" | "codex" | "antigravity" | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
+  agentModel?: string | null;
+  interactionScore?: number;
   // Server-decided: a turn in flight, or the last one finished — and whether
   // a human has opened the session since it finished (see lib/agent-phase.js).
   agentPhase?: "working" | "done" | null;
@@ -437,6 +443,7 @@ type SessionInfo = {
   bellUnseen?: boolean;
   // Server-provided display metadata (see SwitcherSession).
   tagline?: string;
+  machine?: string;
   badges?: SessionBadge[];
   parked?: boolean;
   archived?: boolean;
@@ -455,7 +462,8 @@ const unparkSession = (key: string): Promise<void> =>
 
 // Check if embedded in Hop
 const getHopSession = () =>
-  (window as unknown as { __HOP_SESSION__?: { room?: string; wsUrl?: string; name?: string } }).__HOP_SESSION__;
+  (window as unknown as { __HOP_SESSION__?: { room?: string; wsUrl?: string; name?: string; viewHosts?: string[] } }).__HOP_SESSION__;
+addOwnHosts(getHopSession()?.viewHosts);
 // Any injected config means hop served this page (session pages carry a room;
 // the landing/hub page carries none). Standalone hay has no injection at all.
 const isEmbeddedInHop = () => !!getHopSession();
@@ -668,10 +676,37 @@ const App = () => {
   // The sidebar's own places beyond Sessions and Views: the briefing (with
   // the session it is narrowed to) and mybot's pulse; and the update panel.
   const [closedSessions, setClosedSessions] = useState<ClosedSession[]>([]);
-  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app">(() => {
+  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partners">(() => {
     const u = savedUi();
     return u.place === "app" && !u.app ? null : (u.place ?? null);
   });
+  const [partnersInitial, setPartnersInitial] = useState<NodeSelection | null>(null);
+  const [partnersSummary, setPartnersSummary] = useState<Array<{ name: string; paired: boolean; paused: boolean; sharedCount: number }>>([]);
+  const loadPartnersSummary = useCallback(async () => {
+    try {
+      const r = await fetch("/api/partners", { cache: "no-store" });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!Array.isArray(d?.partners)) return;
+      setPartnersSummary(d.partners.map((p: any) => ({
+        name: String(p.name || ""),
+        paired: !!p.paired,
+        paused: !!p.paused,
+        sharedCount: Array.isArray(p.shared) ? p.shared.length : 0
+      })).filter((p: { name: string }) => !!p.name));
+    } catch { /* offline */ }
+  }, []);
+  useEffect(() => {
+    void loadPartnersSummary();
+    const id = window.setInterval(() => { if (!document.hidden) void loadPartnersSummary(); }, 30_000);
+    return () => window.clearInterval(id);
+  }, [loadPartnersSummary]);
+  const openPartners = useCallback((sel?: NodeSelection | null) => {
+    setPartnersInitial(sel ?? null);
+    setViewsOpen(null);
+    setSideTab(null);
+    setPlace("partners");
+  }, []);
   // Apps in the sidebar: servers shown with hop port that were pinned (hop
   // pin). The one open (place "app"), and those opened so far — their frames
   // stay loaded, so coming back is where you left it.
@@ -953,7 +988,7 @@ const App = () => {
   // refresh when something actually changed since its last tick.
   const outputSinceTickRef = useRef(true);
   // Timestamp of the last bytes from the session — the ack signal that
-  // paces synthetic wheel steps (see scrollFlywheel appGlide).
+  // paces wheel reports in mouse-tracking apps.
   const lastOutputAtRef = useRef(0);
   // Late-bound hooks for the voice controller (created before these exist).
   const handleUserInputRef = useRef<((data: string) => void) | null>(null);
@@ -1040,31 +1075,18 @@ const App = () => {
   // `side`: opened in the column because the column was up (Views' own
   // choice of page or column is viewsSide).
   const [viewsOpen, setViewsOpen] = useState<{ session?: string; dock?: boolean; item?: string; found?: string; page?: boolean; side?: boolean } | null>(() => savedUi().views ?? null);
-  // A link clicked in a terminal: this hop's `hop view` links open in the
-  // Views reader beside the session; ⌘/Ctrl-click (and every other link)
-  // opens a tab. window.open stays inside the click, for popup blockers.
-  const openLinkRef = useRef((url: string, event?: MouseEvent | null) => {
-    const view = wantsNewTab(event) ? null : parseViewLink(url);
-    if (view) setViewsOpen({ session: view.session, item: view.name });
-    else window.open(url, "_blank", "noopener");
-  });
-  // The same for a `hop view` link anywhere else on the page (an answer, a
-  // briefing, a message): a plain click opens the reader, not a tab. After
-  // the page's own handlers, and never over one that already took the click.
+  const openView = useCallback((session: string, item: string) => setViewsOpen({ session, item }), []);
   useEffect(() => {
-    fetch("/api/instance", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => addOwnHosts(d?.viewHosts)).catch(() => {});
-    const onClick = (e: MouseEvent) => {
-      if (e.defaultPrevented || e.button !== 0 || wantsNewTab(e) || e.shiftKey || e.altKey) return;
-      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.hasAttribute("download")) return;
-      const view = parseViewLink(a.getAttribute("href") || "");
-      if (!view) return;
-      e.preventDefault();
-      setViewsOpen({ session: view.session, item: view.name });
+    // Older daemons supply the names only here. Recheck after reconnecting
+    // in case the tunnel changed or the first fetch was offline.
+    const refresh = () => {
+      fetch("/api/instance", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => addOwnHosts(d?.viewHosts)).catch(() => {});
     };
-    document.addEventListener("click", onClick);
-    return () => document.removeEventListener("click", onClick);
-  }, []);
+    refresh();
+    window.addEventListener("online", refresh);
+    const uninstall = installViewLinkClicks(document, openView);
+    return () => { uninstall(); window.removeEventListener("online", refresh); };
+  }, [openView]);
   const [codexAppOpen, setCodexAppOpen] = useState(false);
   // The machine's desktop through hop: offered on the wall once `hop desktop
   // on` has been run there; checked on load and each time the wall opens.
@@ -1083,7 +1105,9 @@ const App = () => {
   // A full-screen session's Calendar tab (Views is its other tab).
   // Full screen, the tab other than Terminal and Views: Calendar, or the
   // session's share of the briefing or the pulse.
-  const [sideTab, setSideTab] = useState<null | "calendar" | "briefing" | "pulse" | "answers">(() => savedUi().sideTab ?? null);
+  const [sideTab, setSideTab] = useState<null | "calendar" | "briefing" | "pulse" | "answers" | "chat">(() => savedUi().sideTab ?? null);
+  // Mobile / undocked Chat view sheet for the open session.
+  const [chatSheetOpen, setChatSheetOpen] = useState(false);
   // Briefing, Pulse or Calendar in the column beside the session.
   const [sideFeed, setSideFeed] = useState<SideFeed | null>(() => savedUi().sideFeed ?? null);
   // A refresh comes back to exactly this: the place, Views (and the result
@@ -2779,46 +2803,16 @@ const App = () => {
       lineHeight: 1.3,
       cursorBlink: true,
       scrollback: 50000,
-      // Mouse-wheel speed. xterm defaults to scrollSensitivity 1 = one line per
-      // wheel notch, with no acceleration — painfully slow over a long history,
-      // and it applies BOTH to the local scrollback viewport and to fullscreen
-      // apps: on the alternate screen (Claude Code, less, man) xterm has no
-      // local scrollback, so it emits one Up/Down arrow per notch — the same
-      // getLinesScrolled() count, scaled by scrollSensitivity. Raising it makes
-      // a notch move several lines everywhere. fastScrollSensitivity is the
-      // Shift+wheel multiplier for blasting through very long transcripts.
+      // Plain vertical gestures are handled by attachScrollFlywheel.
+      // Keep xterm's modifiers and keyboard-only pagers on its native path.
       scrollSensitivity: 4,
       fastScrollSensitivity: 12,
       minimumContrastRatio: contrastFloorFor(themeMode),
-      // OSC 8 hyperlinks — Codex prints a markdown link as its title with the
-      // URL underneath. xterm's default for these is a confirm() dialog;
-      // open them like the addon's links instead.
-      linkHandler: {
-        activate: (event, uri) => {
-          event.preventDefault();
-          openLinkRef.current(uri, event);
-        }
-      },
       theme: resolveTerminalTheme(themeMode)
     });
     keepAltScreenHeight(terminal);
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
-    // Desktop: URLs become real links (handles line-wrapped OAuth monsters).
-    // window.open inside the click handler keeps the popup-blocker happy.
-    terminal.loadAddon(new WebLinksAddon((event, uri) => {
-      event.preventDefault();
-      // Prefer the whole URL when the addon saw only the first row of one a
-      // TUI hard-broke at the right edge (see utils/urlAtCell).
-      let target = uri;
-      const screen = containerRef.current?.querySelector(".xterm-screen") as HTMLElement | null;
-      const cell = screen ? cellAtPoint(screen, containerRef.current?.querySelector(".xterm-rows") as HTMLElement | null, terminal.cols, terminal.rows, event.clientX, event.clientY) : null;
-      if (cell) {
-        const joined = extractUrlAtCell(terminal.buffer.active.viewportY + cell.row, cell.col);
-        if (joined && joined.startsWith(uri) && joined.length > uri.length) target = joined;
-      }
-      openLinkRef.current(target, event);
-    }));
     // LaTeX in the output is a hover target: the tooltip renders it with
     // KaTeX, a click pins it. What `hop math` could only approximate in
     // Unicode, the browser around the terminal draws properly.
@@ -2829,6 +2823,7 @@ const App = () => {
     // Open lands in the Views reader on that item.
     (terminal as any).__viewBlocksCleanup = enableViewBlocks(terminal as never, (b) => setViewsOpen({ session: b.session, item: b.name }));
     terminal.open(containerRef.current);
+    (terminal as any).__linksCleanup = installTerminalLinks(terminal, openView);
     // Plain drag selects in Claude/Codex sessions even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     // Hooked on the SCROLL wrapper, not xterm's host: a press in the gutter
@@ -2897,7 +2892,8 @@ const App = () => {
         containerRef.current,
         () => termRef.current,
         {
-          linesPerNotch: 4, // mirrors scrollSensitivity above
+          linesPerNotch: 4,
+          connection: () => wsRef.current,
           lineHeightPx: () => Math.max(1, ((terminal as any)._core?._renderService?.dimensions?.css?.cell?.height) || fontSize * 1.3),
           lastOutputAt: () => lastOutputAtRef.current
         }
@@ -2996,7 +2992,11 @@ const App = () => {
       }
     } else {
       // Desktop: register onData for keyboard input
-      terminal.onData(handleUserInput);
+      terminal.onData(batchWheelInput((data, wheel) => {
+        if (!wheel) return handleUserInput(data);
+        // Reading must not trigger type-ahead, fit-on-type, or input replay.
+        if (!switchingToRef.current) sendMessage({ type: "input", data, ...(document.hasFocus() ? {} : { passive: true }) });
+      }));
     }
 
     // Prevent browser from intercepting common terminal shortcuts
@@ -3271,7 +3271,7 @@ const App = () => {
     }
 
     const terminal = termRef.current;
-    const container = containerRef.current?.closest(".terminal-scroll");
+    const container = containerRef.current?.closest<HTMLElement>(".terminal-scroll");
     if (!terminal || !container) {
       return;
     }
@@ -3664,16 +3664,8 @@ const App = () => {
       if (!tapMoved && Date.now() - tapStartAt < 400) {
         tapMoved = true;
         const term = termRef.current;
-        const screenEl = containerRef.current?.querySelector(".xterm-screen");
-        if (term && screenEl) {
-          const rect = (screenEl as HTMLElement).getBoundingClientRect();
-          const col = Math.floor(((tapStartX - rect.left) / rect.width) * term.cols);
-          const row = Math.floor(((tapStartY - rect.top) / rect.height) * term.rows);
-          if (col >= 0 && col < term.cols && row >= 0 && row < term.rows) {
-            const url = extractUrlAtCell(term.buffer.active.viewportY + row, col);
-            if (url) setLinkPrompt({ url, x: tapStartX, y: tapStartY });
-          }
-        }
+        const url = term && terminalUrlAtPoint(term, tapStartX, tapStartY);
+        if (url) setLinkPrompt({ url, x: tapStartX, y: tapStartY });
       }
 
       // Only apply momentum if we were scrolling vertically. On the alternate
@@ -3813,6 +3805,7 @@ const App = () => {
           (terminal as any).__overlayScrollbarCleanup();
           (terminal as any).__overlayScrollbarCleanup = null;
         }
+        (terminal as any).__linksCleanup?.();
         typeAheadRef.current?.dispose();
         typeAheadRef.current = null;
         if ((terminal as any).__viewBlocksCleanup) {
@@ -4029,6 +4022,7 @@ const App = () => {
           cwd: s.cwd,
           internalName: s.internalName || s.name,
           lastActivityAt: Number(s.lastActivityAt) || 0,
+          turnAt: Number(s.turnAt) || 0,
           bellSeq: Number(s.bellSeq) || 0,
           attentionReason: typeof s.attentionReason === "string" ? s.attentionReason : "",
           attentionNote: typeof s.attentionNote === "string" ? s.attentionNote : "",
@@ -4056,6 +4050,7 @@ const App = () => {
           // the tagline/parked features looked dead while their component
           // tests (which inject sessions directly) stayed green.
           tagline: typeof s.tagline === "string" ? s.tagline : undefined,
+          machine: typeof s.machine === "string" && s.machine ? s.machine : undefined,
           // Lines other programs put on it (hop badge).
           badges: Array.isArray(s.badges) && s.badges.length
             ? s.badges.filter((b: any) => b && typeof b.text === "string").map((b: any) => ({
@@ -4657,20 +4652,6 @@ const App = () => {
     setPasskeyNudge(false);
   };
 
-  // Reconstruct the URL under a tapped cell. Wrapped rows are joined into the
-  // logical line first — OAuth URLs span many screen rows.
-  // Shared with the wall tiles (utils/urlAtCell): joins soft-wrapped rows
-  // and the hard breaks a TUI makes at the right edge.
-  const extractUrlAtCell = useCallback((bufferRow: number, col: number): string | null => {
-    const term = termRef.current;
-    if (!term) return null;
-    const buf = term.buffer.active;
-    return urlAtCell(
-      (i) => { const l = buf.getLine(i); return l ? { text: l.translateToString(false), wrapped: l.isWrapped } : null; },
-      buf.length, term.cols, bufferRow, col
-    ) || oscUrlAtCell(term, bufferRow, col);
-  }, []);
-
   // Enroll this device's platform authenticator (Touch ID / Face ID) as a
   // passkey. Requires the authenticated cookie this page already has; the
   // credential is bound to the current hostname (rpID).
@@ -5102,6 +5083,8 @@ const App = () => {
   const feedTabNow = sessionTabs && !placePage && !viewsPage && (sideTab === "briefing" || sideTab === "pulse") ? sideTab : null;
   // A session's Answers: its turns' replies, as the Answers page has them.
   const answersTabNow = sessionTabs && !placePage && !viewsPage && sideTab === "answers";
+  // A session's structured Chat / GUI view over its live agent transcript.
+  const chatTabNow = sessionTabs && !placePage && !viewsPage && sideTab === "chat";
   useEffect(() => { if (viewsPage) setSideTab(null); }, [viewsPage]);
   const focusTerminalSoon = () => window.setTimeout(() => termRef.current?.focus(), 0);
   // A place is about every session: none is selected there.
@@ -5125,7 +5108,7 @@ const App = () => {
   const openPicked = (next: SessionInfo) => {
     // From a place or Views, a session in the sidebar is that session on
     // the same kind of tab.
-    if (place === "settings" || place === "messages" || place === "app" || (place === "answers" && !placePage)) setPlace(null);
+    if (place === "settings" || place === "messages" || place === "app" || place === "partners" || (place === "answers" && !placePage)) setPlace(null);
     else if (placePage && place) { openSessionTab(next.internalName || next.name, place); return; }
     if (viewsPage) { openSessionTab(next.internalName || next.name, "views"); return; }
     // Side by side, the column follows: switch, and show the new
@@ -5152,6 +5135,12 @@ const App = () => {
   // phone, no sidebar) a pill in its header, there however much it has done
   // since.
   const answersHere = currentInfo?.answersUnread || 0;
+  const chatPill = session && !sessionTabs && isEmbeddedInHop() ? (
+    <button type="button" className="chat-toggle-pill" title="Open structured Chat view"
+            onClick={() => setChatSheetOpen(true)}>
+      Chat
+    </button>
+  ) : null;
   const answerPill = session && !sessionTabs && answersHere > 0 ? (
     <button type="button" className="answer-pill" title="Its reply to your question, kept until you read it"
             onClick={() => openAnswers(currentInfo!.internalName || currentInfo!.name)}>
@@ -5196,7 +5185,7 @@ const App = () => {
     sideUpRef.current = sideNow;
     if (toPageRef.current) { toPageRef.current = false; return; }
     if (!railDocked || !(wasUp || sideNow)) return;
-    const feedPlace = place === "settings" || place === "messages" || place === "app" ? null : place;
+    const feedPlace = place === "settings" || place === "messages" || place === "app" || place === "partners" ? null : place;
     const kind = feedPlace ?? sideTab;
     if (kind) {
       setSideFeed({ kind, session: feedPlace ? null : (currentKey ?? null) });
@@ -5228,6 +5217,7 @@ const App = () => {
   const feedToPage = (f: SideFeed) => {
     toPageRef.current = true;
     setSideFeed(null);
+    if (f.kind === "chat") { setSideTab("chat"); return; }
     if (f.session && sessionTabs && sessionKeyOf(f.session) === currentKey) setSideTab(f.kind);
     else { if (f.kind === "answers") setAnswersScope(f.session); setPlace(f.kind); }
   };
@@ -5634,6 +5624,11 @@ const App = () => {
       key: `app:${a.name}`, label: a.label, icon: <RailIcon name="app" />, active: place === "app" && appOpen === a.name,
       onClick: () => (place === "app" && appOpen === a.name ? closeApp() : openApp(a.name))
     })),
+    { key: "partners", label: "Hops", icon: <RailIcon name="partners" />, active: place === "partners",
+      onClick: () => {
+        if (place === "partners") { setPlace(null); return; }
+        openPartners(null);
+      } },
     { key: "codex", label: "Codex app", icon: <RailIcon name="codex" />, onClick: () => setCodexAppOpen(true) },
     ...(desktopEnabled ? [{ key: "desktop", label: "Desktop", icon: <RailIcon name="desktop" />, onClick: () => setDesktopOpen(true) }] : []),
     (() => {
@@ -5762,8 +5757,11 @@ const App = () => {
           {answerPill}
           {sessionTabs && (
             <nav className="session-tabs" role="tablist" aria-label="Session">
-              <button type="button" role="tab" aria-selected={!viewsPage && !schedTabNow && !feedTabNow && !answersTabNow}
-                      onClick={() => { setSchedTab(false); if (viewsPage) setViewsOpen(null); focusTerminalSoon(); }}>Terminal</button>
+              <button type="button" role="tab" aria-selected={!viewsPage && !schedTabNow && !feedTabNow && !answersTabNow && !chatTabNow}
+                      onClick={() => { setSideTab(null); if (viewsPage) setViewsOpen(null); focusTerminalSoon(); }}>Terminal</button>
+              <button type="button" role="tab" aria-selected={chatTabNow || sideFeedNow?.kind === "chat"}
+                      title="Structured Chat / GUI view of this session's conversation"
+                      onClick={() => { setSideTab("chat"); if (viewsPage) setViewsOpen(null); }}>Chat</button>
               <button type="button" role="tab" aria-selected={viewsPage || viewsSideNow}
                       title={`This session's results (${isMacPlatform ? "⌘⇧V" : "Views"})`}
                       onClick={() => {
@@ -5964,6 +5962,7 @@ const App = () => {
             messagesFresh={messagesAt > messagesSeen}
             onOpenAnswers={() => openAnswers(null)}
             answersUnread={answersUnreadTotal}
+            onOpenPartners={() => openPartners(null)}
           />
           {toast && <div className="terminal-toast" role="status" aria-live="polite">{toast}</div>}
         </main>
@@ -6073,8 +6072,10 @@ const App = () => {
                       onClick={() => { if (isEmbeddedInHop()) setRailOpen(true); }}>
                 <span className={`phone-term-dot ${visibleStatus}`} aria-hidden="true" />
                 <span className="phone-term-name">{sessionLabel || session.room}</span>
+                {currentInfo && <SessionActivity session={currentInfo} className="phone-term-time" compact />}
                 {isEmbeddedInHop() && <span className="phone-term-caret" aria-hidden="true">▾</span>}
               </button>
+              {chatPill}
               {answerPill}
               <span className="phone-term-divider" aria-hidden="true" />
               <button type="button" className="phone-term-btn" aria-label="Open menu" onClick={() => setDrawerOpen(true)}>
@@ -6445,6 +6446,7 @@ const App = () => {
                 </div>
                 <div className="terminal-footer">
                   <span className="footer-chip">{sessionLabel || session.room}</span>
+                  {currentInfo && <SessionActivity session={currentInfo} className="footer-time" />}
                   {liveCwd ? <span className="footer-cwd">{liveCwd}</span> : null}
                   <span className="footer-spacer" />
                   {!!currentInfo?.queued?.length && (
@@ -6563,6 +6565,7 @@ const App = () => {
                   const paneProc = paneInfo?.agent || (/^\d+\.\d+\.\d+$/.test(paneProcRaw) ? "claude" : paneProcRaw);
                   return (
                     <SecondaryPane
+                      onOpenView={openView}
                       sessionName={leaf.session as string}
                       procLabel={paneProc === "zsh" || paneProc === "bash" ? "" : paneProc}
                       wsUrl={resolveTunnelWsUrl()}
@@ -6631,6 +6634,7 @@ const App = () => {
             messagesFresh={messagesAt > messagesSeen}
             onOpenAnswers={() => openAnswers(null)}
             answersUnread={answersUnreadTotal}
+            onOpenPartners={() => openPartners(null)}
             onToggleKeyboard={
               isMobile
                 ? () => {
@@ -6678,7 +6682,7 @@ const App = () => {
                 role="menuitem"
                 className="context-menu-item"
                 onClick={() => {
-                  window.open(linkPrompt.url, "_blank", "noopener");
+                  openTerminalLink(linkPrompt.url, openView);
                   setLinkPrompt(null);
                 }}
               >
@@ -6740,6 +6744,8 @@ const App = () => {
           }}
           sessions={sessions}
           folders={folders}
+          partners={partnersSummary}
+          onOpenPartner={(name) => { setRailOpen(false); openPartners({ kind: "partner", name }); }}
           currentRoom={sessionKeyOf(selectedRoom)}
           onWall={railOnWall}
           inSessions={!viewsPage && !placePage && !schedTabNow && !feedTabNow}
@@ -6778,7 +6784,7 @@ const App = () => {
             // From Views: back to where you were, on the selected session.
             if (viewsPage || placePage) { backToSessions(); return; }
             // On a session's other tab: its terminal, as from its Views.
-            if (schedTabNow || feedTabNow || answersTabNow) { setSideTab(null); focusTerminalSoon(); return; }
+            if (schedTabNow || feedTabNow || answersTabNow || chatTabNow) { setSideTab(null); focusTerminalSoon(); return; }
             // Full screen: out to the wall (a column beside stays). On the
             // wall already: nothing to do.
             if (session && !switcherOpen) setSwitcherOpen(true);
@@ -6800,6 +6806,23 @@ const App = () => {
                    onFollowUp={pulseFollowUp} markSeen={pulse.markSeen}
                    onToggleSide={() => feedToSide("pulse", currentKey)}
                    onClose={() => { setSideTab(null); focusTerminalSoon(); }} />
+      )}
+      {chatTabNow && currentKey && (
+        <ChatView key={"chat-" + currentKey} session={currentKey} sessionLabel={sessionLabel} placement="tab"
+                  queued={currentInfo?.queued} queuedCount={currentInfo?.queuedCount} onQueueOp={queueOp}
+                  onToggleSide={() => feedToSide("chat", currentKey)}
+                  onOpenTerminal={() => { setSideTab(null); focusTerminalSoon(); }}
+                  onClose={() => { setSideTab(null); focusTerminalSoon(); }}
+                  onOpenView={(s, item) => { setSideTab(null); setViewsOpen({ session: s, item, page: !viewsSide }); }}
+                  onSent={() => { void fetchSessions({ showLoading: false }); }} />
+      )}
+      {chatSheetOpen && currentKey && !sessionTabs && (
+        <ChatView key={"chat-sheet-" + currentKey} session={currentKey} sessionLabel={sessionLabel} placement="sheet"
+                  queued={currentInfo?.queued} queuedCount={currentInfo?.queuedCount} onQueueOp={queueOp}
+                  onOpenTerminal={() => { setChatSheetOpen(false); focusTerminalSoon(); }}
+                  onClose={() => { setChatSheetOpen(false); focusTerminalSoon(); }}
+                  onOpenView={(s, item) => { setChatSheetOpen(false); setViewsOpen({ session: s, item }); }}
+                  onSent={() => { void fetchSessions({ showLoading: false }); }} />
       )}
       {answersTabNow && currentKey && (
         <AnswersPage key={"answers-" + currentKey} placement="tab" sessions={sessions} scope={currentKey}
@@ -6880,6 +6903,19 @@ const App = () => {
                      existing={new Set(sessions.flatMap((x) => [x.name, x.displayName].filter(Boolean) as string[]))}
                      onFollowUp={pulseFollowUp} markSeen={pulse.markSeen} />
         );
+        if (f.kind === "chat") {
+          const chatKey = f.session || sel;
+          const chatInfo = chatKey ? sessions.find((x) => (x.internalName || x.name) === chatKey) : undefined;
+          const chatName = chatInfo?.displayName || chatKey || sessionLabel;
+          return chatKey ? (
+            <ChatView key={"side-chat-" + chatKey} session={chatKey} sessionLabel={chatName} placement="side"
+                      queued={chatInfo?.queued} queuedCount={chatInfo?.queuedCount} onQueueOp={queueOp}
+                      onToggleSide={common.onToggleSide} onResizeSide={resizeViewsSide}
+                      onOpenTerminal={close} onClose={close}
+                      onOpenView={(s, item) => setViewsOpen({ session: s, item, side: true })}
+                      onSent={() => { void fetchSessions({ showLoading: false }); }} />
+          ) : null;
+        }
         if (f.kind === "answers") return (
           <AnswersPage key="side-answers" placement="side" sessions={sessions} scope={f.session}
                        scopeLabel={scopeLabel} onSideScope={onScope}
@@ -6896,6 +6932,17 @@ const App = () => {
                            onOpenSession={goToSession} />
         );
       })()}
+      {place === "partners" && (
+        <PartnersPage
+          placement={railDocked ? "page" : "sheet"}
+          sessions={sessions}
+          initialSelected={partnersInitial}
+          onClose={() => { setPlace(null); if (session && !switcherOpen) focusTerminalSoon(); }}
+          onOpenSettings={() => setPlace("settings")}
+          onOpenSession={(key) => { setPlace(null); goToSession(key); }}
+          onChanged={() => { void fetchSessions({ showLoading: false }); void loadPartnersSummary(); }}
+        />
+      )}
       {place === "answers" && (
         <AnswersPage
           placement={railDocked ? "page" : "sheet"}
@@ -6975,7 +7022,7 @@ const App = () => {
       )}
       {viewsOpen && (
         <ViewsPanel key={viewsOpen.item || viewsOpen.found ? `${viewsOpen.session}/${viewsOpen.item || viewsOpen.found}` : "views"}
-                    session={viewsOpen.session} item={viewsOpen.item} found={viewsOpen.found} sessions={sessions}
+                    onOpenView={openView} session={viewsOpen.session} item={viewsOpen.item} found={viewsOpen.found} sessions={sessions}
                     // Docked sidebar: Views is a place beside it, like the
                     // wall; elsewhere the centred window.
                     placement={!railDocked ? "modal" : viewsSideNow ? "side" : "page"}

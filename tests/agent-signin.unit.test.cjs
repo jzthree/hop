@@ -37,6 +37,28 @@ test('claude and codex: the link on their own host, a code for claude, success w
   assert.equal(si.readSignIn('codex', claude).url, null);
 });
 
+test('Codex status distinguishes a real sign-out from CLI failures and warnings', () => {
+  const status = si.codexLoginStatus;
+  assert.equal(status('', 'Logged in using ChatGPT\n', null), true);
+  assert.equal(status('Logged in with ChatGPT', 'WARNING: startup delay', null), true);
+  assert.equal(status('', 'Logged in using an API key - example', null), true);
+  assert.equal(status('', 'WARNING: PATH aliases unavailable\n\x1b[31mNot logged in\x1b[0m\n', { code: 1 }), false);
+  assert.equal(status('Not logged in.', '', null), false);
+  assert.equal(status('', 'Error: missing optional dependency @openai/codex-darwin-arm64', { code: 1 }), null);
+  assert.equal(status('', 'Warning: another service is not logged in', null), null);
+  assert.equal(status('', 'Logged in using ChatGPT', { killed: true, signal: 'SIGTERM' }), null);
+  assert.equal(status('', '', { code: 'ENOENT' }), null);
+});
+
+test('Claude reports a Keychain save failure without logging the prompt or code', () => {
+  const raw = "Paste code here if prompted > private-code Couldn't log in: \x1b[31mCouldn't save your login. If your Mac's keychain is locked, unlock it and log in again.\x1b[0m";
+  const message = si.loginFailure('claude', raw, 1);
+  assert.match(message, /Keychain/);
+  assert.doesNotMatch(message, /private-code|Paste code/);
+  assert.equal(si.loginFailure('codex', raw, 1), 'codex login stopped (exit 1)');
+  assert.equal(si.loginFailure('claude', 'Something else', 2), 'claude login stopped (exit 2)');
+});
+
 test('what the person types for a CLI is one printable line', () => {
   assert.equal(si.cleanInput('  4/0AbCd-xyz\n'), '4/0AbCd-xyz');
   assert.equal(si.cleanInput('a\x1b[2Jb'), 'a[2Jb');

@@ -1,6 +1,6 @@
 import AppKit
 
-// The usage mark: every agent account's usage as a circle of water, as hop's
+// The usage mark: each account in rotation as a circle of water, as hop's
 // menu-bar icon draws it. Kept in its own file with nothing of hop's in it, so
 // another menu-bar app can build this same file and draw the same pies from
 // hop's GET /api/accounts (a job monitor's icon can show its count beside
@@ -49,7 +49,9 @@ struct UsageMark {
         // A folder out on a limit of its own (a quota its notice dated; "held")
         // is not its login's other folders: it gets its own circle.
         func held(_ a: [String: Any]) -> Bool { a["held"] is [String: Any] }
-        for a in list {
+        // Filter before grouping so an excluded folder cannot supply a
+        // shared login's name or reading. Older daemons omit this field.
+        for a in list where (a["pooled"] as? Bool) != false {
             if held(a) { groups.append([a]); continue }
             let who = login(a).lowercased()
             // The same login on another plan is another set of limits (a person's own plan, and their team's).

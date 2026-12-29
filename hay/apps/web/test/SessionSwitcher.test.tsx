@@ -57,6 +57,17 @@ afterEach(() => {
 });
 
 describe("SessionSwitcher tile zoom", () => {
+  it("shows the exact time on the wall and preserves the app label without a timestamp", () => {
+    const at = Date.now() - 130_000;
+    const session = { ...sessions[0], foregroundProcess: "node" };
+    const { rerender } = render(<SessionSwitcher {...props} open sessions={[{ ...session, lastActivityAt: at }]} />);
+    const when = document.querySelector(".switcher-card-when")!;
+    expect(when.textContent).toBe("2m ago · node");
+    expect(when.querySelector("time")?.title).toBe(`Last terminal activity · ${new Date(at).toLocaleString()}`);
+    rerender(<SessionSwitcher {...props} open sessions={[session]} />);
+    expect(when.textContent).toBe("node");
+  });
+
   it("steps the zoom ladder with +/− and persists the level", () => {
     render(<SessionSwitcher {...props} open />);
     const dialog = screen.getByRole("dialog", { name: "Sessions" });

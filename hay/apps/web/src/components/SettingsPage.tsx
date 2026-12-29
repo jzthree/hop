@@ -245,8 +245,7 @@ export const SettingsPage = (p: Props) => {
 
   // What Settings has to say ("Passkey removed", "Removed work…"), shown
   // here: the app's own notices sit under this page (and the drawer's only
-  // in the drawer), so on a desktop nothing Settings said was ever seen. On
-  // the document, so it shows over the sign-in sheet too.
+  // in the drawer), so the notice belongs on the document.
   const [note, setNote] = useState<string | null>(null);
   const noteTimer = useRef<number | undefined>(undefined);
   const say = (text: string) => {

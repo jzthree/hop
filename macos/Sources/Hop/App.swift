@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
         connect()
-        // Every account's usage in the menu bar (pellet's job, now hop's).
+        // Usage for accounts in rotation.
         UsageMenuBar.shared.start()
         // A new view, in front as it is published.
         ViewPopups.shared.start()

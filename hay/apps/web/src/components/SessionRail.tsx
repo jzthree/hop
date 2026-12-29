@@ -1,5 +1,6 @@
 import type { SessionBadge } from "../utils/switcherModel";
 import { badgesTitle } from "./SessionBadges";
+import { SessionActivity } from "./SessionActivity";
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ContextMenu, menuIsOpen, type MenuItem, type MenuRequest } from "./ContextMenu";
@@ -28,6 +29,7 @@ export type RailSession = {
   tagline?: string;
   badges?: SessionBadge[];
   lastActivityAt?: number;
+  turnAt?: number;
   attentionReason?: string;
   agentPhase?: "working" | "done" | null;
   turnSeen?: boolean;
@@ -42,6 +44,16 @@ export type RailSession = {
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
   agentPermitted?: boolean;
   views?: { count?: number } | null;
+  /** Present when this session runs on another of your linked machines. */
+  machine?: string;
+};
+
+/** Summary of a paired partner hop shown in the sidebar beside your own machines. */
+export type RailPartner = {
+  name: string;
+  paired: boolean;
+  paused: boolean;
+  sharedCount?: number;
 };
 
 /** A session closed in the last two weeks (a kill, a stop, an exit). */
@@ -91,6 +103,10 @@ type Props = {
   onCreate?: (name: string) => void;
   /** Esc with the search already empty: back to whatever had the keys. */
   onSearchDone?: () => void;
+  /** Paired partner hops, listed beside your own linked machines with a Partner badge. */
+  partners?: RailPartner[];
+  /** Jump into Machines & Partners focused on a specific partner or machine. */
+  onOpenPartner?: (partnerName: string) => void;
 };
 
 /** How well a session answers a search: the name's start beats a word's
@@ -123,6 +139,7 @@ const ICON_PATHS: Record<string, string> = {
   app: "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13ZM4 9h16M7 6.5h.01M9.5 6.5h.01",
   answers: "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
   messages: "M4 5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM16 9h4a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-1v3l-4-3h-4a1 1 0 0 1-1-1v-1",
+  partners: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
   desktop: "M3 4h18v12H3zM8 20h8M12 16v4",
   light: "M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4 7 17M17 7l1.4-1.4M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   dark: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z",
@@ -162,7 +179,7 @@ const wantsYou = (s: RailSession) => !!s.attentionReason || !!s.bellUnseen;
 const dotClass = (s: RailSession) =>
   wantsYou(s) ? "wants" : s.agentPhase === "working" ? "working" : s.agentPhase === "done" && !s.turnSeen ? "done" : s.active === false ? "off" : "live";
 
-export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone }: Props) => {
+export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone, partners = [], onOpenPartner }: Props) => {
   const [ownFilter, setFilter] = useState("");
   const filter = searchSlot ? (externalFilter ?? "") : ownFilter;
   const [ownScope, setScope] = useState<Scope>(() => (load(SCOPE_KEY) as Scope) || "user");
@@ -271,19 +288,31 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
   const shelved = (s: RailSession) => s.parked || s.archived;
   const groups = useMemo(() => {
     const live = visible.filter((s) => searching || !shelved(s));
-    if (searching) return [{ id: "", title: "Matches", rows: live }];
+    if (searching) return [{ id: "", title: "Matches", rows: live, machine: undefined as string | undefined }];
     if (order === "recent") {
       const rows = [...live].sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
-      return rows.length ? [{ id: "recent:", title: "Recent", rows }] : [];
+      return rows.length ? [{ id: "recent:", title: "Recent", rows, machine: undefined as string | undefined }] : [];
     }
     const known = new Set(folders.map((f) => f.id));
-    const out: Array<{ id: string; title: string; rows: RailSession[] }> = [];
+    const out: Array<{ id: string; title: string; rows: RailSession[]; machine?: string }> = [];
+    const localLive = live.filter((s) => !s.machine);
+    const remoteLive = live.filter((s) => !!s.machine);
     for (const f of folders) {
-      const rows = live.filter((s) => s.folderId === f.id);
+      const rows = localLive.filter((s) => s.folderId === f.id);
       if (rows.length) out.push({ id: f.id, title: f.name, rows });
     }
-    const unfiled = live.filter((s) => !s.folderId || !known.has(s.folderId));
+    const unfiled = localLive.filter((s) => !s.folderId || !known.has(s.folderId));
     if (unfiled.length) out.push({ id: "", title: folders.length ? "Unfiled" : "Sessions", rows: unfiled });
+    const byMachine = new Map<string, RailSession[]>();
+    for (const s of remoteLive) {
+      const m = s.machine!;
+      const arr = byMachine.get(m) || [];
+      arr.push(s);
+      byMachine.set(m, arr);
+    }
+    for (const [m, rows] of [...byMachine.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      out.push({ id: `machine:${m}`, title: m, rows, machine: m });
+    }
     return out;
   }, [visible, folders, searching, order]);
   const parked = searching ? [] : visible.filter(shelved);
@@ -362,8 +391,12 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     if (await actions.renameSession(actionContext, renaming.s, renaming.draft)) setRenaming(null);
   };
 
-  const row = (s: RailSession) => {
+  const row = (s: RailSession, inMachineGroup?: string) => {
     const current = keyOf(s) === currentRoom || s.name === currentRoom;
+    const rawName = s.displayName || s.name;
+    const shownName = inMachineGroup && rawName.endsWith(` (${inMachineGroup})`)
+      ? rawName.slice(0, -(` (${inMachineGroup})`.length))
+      : rawName;
     if (renaming && keyOf(renaming.s) === keyOf(s)) {
       return (
         <form key={keyOf(s)} className={"rail-row rail-renaming" + (current ? " current" : "")}
@@ -394,21 +427,27 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
               } : undefined}
               title={[s.tagline || s.displayName || s.name, badgesTitle(s.badges)].filter(Boolean).join("\n")}>
         <span className={`rail-dot ${dotClass(s)}`} aria-hidden="true" />
-        <span className={"rail-name" + (wantsYou(s) || s.unread ? " strong" : "")}>{s.displayName || s.name}</span>
-        {scope === "all" && s.createdBy === "agent" && <span className="rail-mark rail-agent" title="Started by an agent">agent</span>}
-        {(s.parked || s.archived) && <span className="rail-mark" aria-label="parked" title="Parked">☾</span>}
-        {!!s.checkbacks && (
-          <span className="rail-mark rail-sched" title={`${s.checkbacks} check-back${s.checkbacks === 1 ? "" : "s"} scheduled`}>
-            <RailIcon name="scheduled" />{s.checkbacks}
+        <span className="rail-info">
+          <span className={"rail-name" + (wantsYou(s) || s.unread ? " strong" : "")}>{shownName}</span>
+          <span className="rail-marks">
+            {s.machine && !inMachineGroup && <span className="rail-mark rail-machine" title={`Your linked machine: ${s.machine}`}>{s.machine}</span>}
+            {scope === "all" && s.createdBy === "agent" && <span className="rail-mark rail-agent" title="Started by an agent">agent</span>}
+            {(s.parked || s.archived) && <span className="rail-mark" aria-label="parked" title="Parked">☾</span>}
+            {!!s.checkbacks && (
+              <span className="rail-mark rail-sched" title={`${s.checkbacks} check-back${s.checkbacks === 1 ? "" : "s"} scheduled`}>
+                <RailIcon name="scheduled" />{s.checkbacks}
+              </span>
+            )}
+            {!!s.queued?.length && (
+              <span className="rail-mark rail-queued" title={`${s.queuedCount ?? s.queued.length} message${s.queued.length === 1 ? "" : "s"} queued for when the turn ends`}>
+                ⧗{s.queuedCount ?? s.queued.length}
+              </span>
+            )}
+            {/* News, not an error: a spark, never a warning sign. */}
+            {wantsYou(s) && <span className="rail-spark" aria-label="has news for you" title={s.attentionReason || "Has news for you"}>✦</span>}
           </span>
-        )}
-        {!!s.queued?.length && (
-          <span className="rail-mark rail-queued" title={`${s.queuedCount ?? s.queued.length} message${s.queued.length === 1 ? "" : "s"} queued for when the turn ends`}>
-            ⧗{s.queuedCount ?? s.queued.length}
-          </span>
-        )}
-        {/* News, not an error: a spark, never a warning sign. */}
-        {wantsYou(s) && <span className="rail-spark" aria-label="has news for you" title={s.attentionReason || "Has news for you"}>✦</span>}
+        </span>
+        <SessionActivity session={s} className="rail-time" compact />
         {/* Right-click is a shortcut, never the only way (and touch has none). */}
         {actionContext && (
           <span className="rail-more" role="button" aria-label={`Actions for ${s.displayName || s.name}`} title="Actions"
@@ -467,14 +506,44 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
                     onContextMenu={(e) => openFolderMenu(e, g)}>
               <span className="rail-chev" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
               <span className="rail-folder-name">{g.title}</span>
+              {g.machine && <span className="rail-owner-tag own" title={`Your linked machine: ${g.machine}`}>Yours</span>}
               {isFolded && wanting > 0
                 ? <span className="rail-count wants">{wanting}</span>
                 : <span className="rail-count">{g.rows.length}</span>}
             </button>
-            {!isFolded && g.rows.map(row)}
+            {!isFolded && g.rows.map((s) => row(s, g.machine))}
           </section>
         );
       })}
+      {!searching && partners.length > 0 && onOpenPartner && (() => {
+        const isFolded = folded.has("partners:");
+        return (
+          <section className="rail-partners">
+            <button type="button" className="rail-folder" aria-expanded={!isFolded} onClick={() => toggle("partners:")}>
+              <span className="rail-chev" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
+              <span className="rail-folder-name">Partner hops</span>
+              <span className="rail-owner-tag partner" title="Collaborators’ hops (sealed boundary)">Partner</span>
+              <span className="rail-count">{partners.length}</span>
+            </button>
+            {!isFolded && partners.map((p) => (
+              <button key={p.name} type="button" className="rail-row rail-partner-row"
+                      title={`Partner hop: ${p.name}`}
+                      onClick={() => onOpenPartner(p.name)}>
+                <span className={"rail-dot " + (p.paused ? "off" : p.paired ? "live" : "off")} aria-hidden="true" />
+                <span className="rail-info">
+                  <span className="rail-name">{p.name}</span>
+                  <span className="rail-marks">
+                    <span className="rail-mark rail-partner-mark">partner</span>
+                  </span>
+                </span>
+                <span className="rail-time">
+                  {p.paused ? "paused" : p.paired ? (p.sharedCount ? `${p.sharedCount} shared` : "paired") : "pending"}
+                </span>
+              </button>
+            ))}
+          </section>
+        );
+      })()}
       {parked.length > 0 && (
         <section>
           <button type="button" className="rail-folder" aria-expanded={parkedOpen} onClick={() => setParkedOpen((o) => !o)}>
@@ -482,7 +551,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
             <span className="rail-folder-name">Parked</span>
             <span className="rail-count">{parked.length}</span>
           </button>
-          {parkedOpen && parked.map(row)}
+          {parkedOpen && parked.map((s) => row(s))}
         </section>
       )}
       {!searching && closed && closed.length > 0 && onBringBack && (

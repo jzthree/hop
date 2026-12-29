@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { accountLine, actionText, meterNote, modelLabel, paidLine, RESET_GAPS, resetGapLabel, resetsLine, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { accountLine, actionText, creditInfo, meterNote, modelLabel, paidLine, RESET_GAPS, resetGapLabel, resetsLine, sameLogins, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { STALE_MS } from "../utils/usage";
 import { RemoveAccountAsk, RemoveAccountButton } from "./AccountRemove";
-import { AccountSetup } from "./AccountSetup";
+import { useAccountSetup } from "./AccountSetup";
 
 // Settings → Agent accounts: every login the agents have on this machine
 // (one per folder: Claude Code's and Codex's own setting, and hop's for
 // Antigravity), how much of each one's limits is used — read from the
 // agents' own CLIs, which costs nothing — and the rotation: a session that
 // stops at its account's limit is moved to one with room and told to
-// continue. Signing in, and adding accounts, happen in Sign in to accounts
-// (AccountSetup); an account other than the default is removed here, or there.
+// continue. Each folder has its own sign-in controls.
 
 type Props = {
   onNotice: (text: string) => void;
@@ -30,16 +30,69 @@ const post = (url: string, body: unknown) =>
     .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) as Record<string, unknown> }))
     .catch(() => ({ ok: false, data: {} as Record<string, unknown> }));
 
+function AccountCredits({ account: a, now, reload, onNotice }: {
+  account: Account; now: number; reload: () => void; onNotice: Props["onNotice"];
+}) {
+  const [editing, setEditing] = useState<{ unit: string; value: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const info = creditInfo(a.usage);
+  if (!info) return null;
+  const s = a.usage?.spend;
+  const used = s?.used;
+  const canEstimate = used && s.enabled && s.canPay && !s.balance && !s.empty && a.login?.org && a.login.email;
+  const changed = editing && (editing.value !== used?.value || editing.unit !== used?.unit);
+  const save = async (creditBalance: number | null) => {
+    setSaving(true);
+    const r = await post("/api/accounts/settings", {
+      dir: a.dir, email: a.login?.email, org: a.login?.org, creditBalance, unit: used?.unit, used: used?.value
+    });
+    setSaving(false);
+    if (r.ok) setEditing(null);
+    else onNotice(String(r.data.error || "Could not save the balance"));
+    reload();
+  };
+  return (
+    <div className="acct-none">
+      {info.detail}
+      {a.usageAt && now - a.usageAt > STALE_MS ? ` · Last read ${relativeTime(a.usageAt, now)}` : null}
+      {canEstimate && !editing && (
+        <button type="button" className="set-btn quiet" onClick={() => setEditing(used)}>
+          {s.estimate ? "Update balance" : "Estimate balance"}
+        </button>
+      )}
+      {canEstimate && editing && (
+        <form className="acct-setup-add" onSubmit={(e) => {
+          e.preventDefault();
+          if (changed) setEditing(used);
+          else void save(Number(new FormData(e.currentTarget).get("balance")));
+        }}>
+          <label><span>Current credit balance ({used.unit})</span>
+            <input name="balance" type="number" min="0.000000001" step="any" inputMode="decimal" required autoFocus />
+          </label>
+          <div className="acct-setup-folder">
+            {changed ? "Spending changed. Recheck this login’s balance in " : "Enter this login’s balance from "}
+            <a href="https://claude.ai/settings/usage" target="_blank" rel="noreferrer">Claude Settings → Usage</a>.
+            Hop subtracts new spending this month. Update after a top-up or expiry.
+          </div>
+          <div className="acct-setup-add-actions">
+            <button className="set-btn accent" disabled={saving}>{changed ? "Confirm new spending" : "Save estimate"}</button>
+            {s.estimate && <button type="button" className="set-btn quiet" disabled={saving} onClick={() => void save(null)}>Clear estimate</button>}
+            <button type="button" className="set-btn quiet" disabled={saving} onClick={() => setEditing(null)}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export const AccountsSection = ({ onNotice, now }: Props) => {
   const [data, setData] = useState<AccountsOverview | null>(null);
-  // Sign in to accounts, open — on an account's sign-in, an agent's new account, or the whole list.
-  const [setup, setSetup] = useState<{ agent: AgentKind; dir?: string; add?: boolean } | "all" | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   // The account whose Remove is being asked about.
   const [removing, setRemoving] = useState<string | null>(null);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const load = (refresh = false) => {
     setBusy(true);
@@ -56,6 +109,8 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     const t = window.setInterval(() => { if (!document.hidden) void load(); }, 60_000);
     return () => window.clearInterval(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setup = useAccountSetup({ reload: load, onNotice });
 
   const setRotation = async (on: boolean) => {
     setData((d) => (d ? { ...d, autoSwitch: on } : d));
@@ -85,6 +140,7 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
     setData((d) => (d ? { ...d, agents: { ...d.agents, [a.agent]: d.agents[a.agent].map((x) => (x.dir === a.dir ? { ...x, pooled } : x)) } } : d));
     const r = await post("/api/accounts/settings", { dir: a.dir, pooled });
     if (!r.ok) { onNotice("That didn't work"); void load(); }
+    else (window as { hopNative?: { post?: (m: unknown) => void } }).hopNative?.post?.({ type: "usage-refresh" });
   };
   const setSpendFirst = async (a: Account, spendFirst: boolean) => {
     setData((d) => (d ? { ...d, agents: { ...d.agents, [a.agent]: d.agents[a.agent].map((x) => (x.dir === a.dir ? { ...x, spendFirst } : x)) } } : d));
@@ -101,7 +157,7 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
   const progress = data ? setupProgress(data.agents) : null;
 
   return (
-    <section className="set-section" aria-labelledby="set-accounts">
+    <section className="set-section" aria-labelledby="set-accounts" onPaste={setup.onPaste}>
       <h2 className="set-section-head" id="set-accounts">Agent accounts</h2>
       <div className="set-card">
         <div className="set-row">
@@ -140,7 +196,7 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
               </span>
             </div>
             <div className="set-control">
-              <span className="set-seg" role="radiogroup" aria-label="Spend banked resets">
+              <span className="set-seg acct-reset-gaps" role="radiogroup" aria-label="Spend banked resets">
                 {[...new Set<number>([...RESET_GAPS, data.resetGapHours || 0])].sort((x, y) => x - y).map((h) => {
                   const on = (data.resetGapHours || 0) === h;
                   return (
@@ -205,26 +261,15 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
           </div>
         )}
 
-        <div className="set-row">
-          <div className="set-label">
-            <span className="set-title">Sign in to accounts</span>
-            <span className="set-note">
-              Add an account for each login you have, Claude Code, Codex or Antigravity, and sign each one in once.
-              {progress && progress.total > 0 ? ` ${progress.signedIn} of ${progress.total} signed in.` : ""}
-            </span>
-          </div>
-          <div className="set-control">
-            <button type="button" className="set-btn accent" onClick={() => setSetup("all")}>Sign in to accounts…</button>
-          </div>
-        </div>
-
         {!data && <div className="set-row"><span className="set-note">{failed ? "The accounts could not be read." : "Reading each account's usage…"}</span></div>}
 
         {data && AGENTS.map(({ kind, title }) => {
           const list = data.agents[kind] || [];
-          if (!list.length && kind === "antigravity") return null;
+          const duplicates = sameLogins(list);
+          const job = setup.job?.agent === kind ? setup.job : null;
+          if (!list.length && kind === "antigravity" && !job) return null;
           return (
-            <div key={kind} className="set-row wide">
+            <div key={kind} className="set-row wide" role="group" aria-label={title}>
               <div className="set-label">
                 <span className="set-title">{title}</span>
               </div>
@@ -232,14 +277,19 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                 <div className="acct-list">
                   {list.map((a) => {
                     const out = a.login?.loggedIn === false;
+                    const duplicate = duplicates.get(a.dir);
+                    const signingIn = job?.dir === a.dir && setup.running;
                     return (
                       <div key={a.dir} className={"acct" + (out ? " out" : "")}>
                         <div className="acct-head">
                           <span className="acct-name" title={a.dir}>{a.isDefault ? "default" : a.label}</span>
-                          <span className="acct-who">{accountLine(a)}</span>
+                          <span className="acct-who">{accountLine(a) || (a.login ? "Signed in" : "Not checked yet")}</span>
                           <span className="acct-spacer" />
                           {a.sessions > 0 && <span className="acct-sessions">{a.sessions} {a.sessions === 1 ? "session" : "sessions"}</span>}
-                          {!out && list.length > 1 && (
+                        </div>
+                        {duplicate && <div className="acct-none acct-waiting">Same login as {duplicate}</div>}
+                        <div className="acct-head">
+                          {!out && (list.length > 1 || a.pooled === false) && (
                             <label className="acct-pool" title="Whether a stopped session may be moved to this account">
                               <input type="checkbox" checked={a.pooled !== false} onChange={(e) => { void setPooled(a, e.target.checked); }} />
                               In rotation
@@ -257,9 +307,18 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                               Use up first
                             </label>
                           )}
-                          {out && <button type="button" className="set-btn" onClick={() => setSetup({ agent: a.agent, dir: a.dir })}>Sign in</button>}
-                          {removing !== a.dir && <RemoveAccountButton account={a} onAsk={() => setRemoving(a.dir)} />}
+                          <span className="acct-spacer" />
+                          {!signingIn && removing !== a.dir && (
+                            <span className="acct-actions">
+                              <button type="button" className={"set-btn" + (out || duplicate ? " accent" : " quiet")}
+                                      disabled={setup.disabled} onClick={() => { setRemoving(null); void setup.signIn(kind, a.dir); }}>
+                                {out ? "Sign in" : duplicate ? "Sign in as someone else" : "Sign in again"}
+                              </button>
+                              <RemoveAccountButton account={a} disabled={setup.disabled} onAsk={() => setRemoving(a.dir)} />
+                            </span>
+                          )}
                         </div>
+                        {job?.dir === a.dir && setup.card}
                         {removing === a.dir && (
                           <RemoveAccountAsk account={a} onNotice={onNotice} onCancel={() => setRemoving(null)}
                                             onRemoved={() => { setRemoving(null); void load(true); }} />
@@ -288,13 +347,16 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                           </div>
                         )}
                         {!out && resetsLine(a.usage, now) && <div className="acct-none">{resetsLine(a.usage, now)}</div>}
+                        {!out && <AccountCredits key={JSON.stringify([a.login?.email, a.login?.org])}
+                          account={a} now={now} reload={load} onNotice={onNotice} />}
                         {!out && paidLine(a.usage, now) && <div className="acct-none acct-paid">{paidLine(a.usage, now)}</div>}
                       </div>
                     );
                   })}
                   {!list.length && <div className="acct-none">Not set up on this machine.</div>}
                 </div>
-                <button type="button" className="set-btn quiet acct-add" onClick={() => setSetup({ agent: kind, add: true })}>Add {kind === "antigravity" ? "an" : "a"} {title} account…</button>
+                {job && !list.some((a) => a.dir === job.dir) && setup.card}
+                {setup.addControl(kind)}
               </div>
             </div>
           );
@@ -323,7 +385,8 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
           <div className="set-row">
             <div className="set-label">
               <span className="set-note">
-                Read from each agent's own command line; reading it uses none of the limit.
+                {progress && progress.total > 0 ? `${progress.signedIn} of ${progress.total} signed in. ` : ""}
+                Checking usage doesn’t count toward your limit.
                 {checked ? ` Checked ${relativeTime(checked, now)}.` : ""}
               </span>
             </div>
@@ -333,10 +396,6 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
           </div>
         )}
       </div>
-      {setup && (
-        <AccountSetup data={data} reload={(refresh) => load(refresh)} onNotice={onNotice}
-                      start={setup === "all" ? null : setup} onClose={() => { setSetup(null); void load(); }} />
-      )}
     </section>
   );
 };

@@ -322,6 +322,43 @@ test("agy: a box taller than the scan is found by the cursor in it; a prompt ech
   assert.equal(n.state.found, false);
 });
 
+test('agy: a tall paste can end in a blank row instead of a bottom rule', async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');
+  const body = Array.from({ length: 20 }, (_, i) => i === 7 ? '' : '  line ' + i);
+  const rows = [...agyEcho, agyRule, '> first line', ...body, '', ...agyStatus];
+  const read = (lines, cursor = rows.length - 2) => composer.readComposerFromSerialized(
+    lines.join('\r\n') + '\x1b[' + cursor + ';10H', AGY_W, rows.length, AGY_OPTS);
+  const box = await read(rows);
+  assert.equal(box.state.boxTop, agyEcho.length + 1);
+  assert.equal(box.full.text, ['first line', ...body.map(l => l.trim())].join('\n'));
+  assert.equal(box.full.scrolled, false);
+  assert.equal((await read(rows, rows.length)).state.found, false);
+  assert.equal((await read([...rows.slice(0, -1), 'enter Select  esc Close'])).state.found, false);
+  assert.equal((await read([...rows.slice(0, -2), '  more text', ...agyStatus])).state.found, false);
+});
+
+test('agy: live task rows below the cursor are not part of a draft', async (t) => {
+  const composer = require('../lib/composer');
+  if (!composer.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');
+  const cron = '  \x1b[33m●\x1b[0m [21:09:04] \x1b[94mcron (every 20 minutes)\x1b[0m \x1b[33mrunning\x1b[0m';
+  const footer = '? for shortcuts     auto · Gemini Neon · xhigh · 1 task(s) · /tasks';
+  const read = (input, status = cron, last = footer) => composer.readComposerFromSerialized(
+    [agyRule, ...input, '', status, agyRule, last].join('\r\n') + '\x1b[' + (input.length + 1) + ';3H', AGY_W, 12, AGY_OPTS);
+  const empty = await read(['>']);
+  assert.equal(empty.state.isEmpty, true);
+  assert.equal(empty.full.text, '');
+  const draft = await read(['> my draft', '  continued']);
+  assert.equal(draft.full.text, 'my draft\ncontinued');
+  assert.equal(draft.state.text, 'my draft continued');
+  const tasks = [cron.replace('cron (every 20 minutes)', 'ssh ...'), cron.replace('cron (every 20 minutes)', '1m timer')];
+  const busy = await read(['>'], tasks.join('\r\n'), footer.replace('1 task', '2 task'));
+  assert.equal(busy.state.isEmpty, true);
+  assert.equal(busy.full.text, '');
+  assert.match((await read(['>'], cron.replace(/\x1b\[\d+m/g, ''))).full.text, /cron/);
+  assert.match((await read(['>'], cron, agyStatus[0])).full.text, /cron/);
+});
+
 test('agy: an indented comparison or quote inside a tall input is part of the message', async (t) => {
   const composer = require('../lib/composer');
   if (!composer.loadHeadlessTerminal()) return t.skip('xterm-headless unavailable');

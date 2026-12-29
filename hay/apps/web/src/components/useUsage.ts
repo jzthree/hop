@@ -23,7 +23,7 @@ export function useUsage({ enabled, active }: { enabled: boolean; active: boolea
   const [now, setNow] = useState(() => Date.now());
   const alive = useRef(true);
   const seq = useRef(0);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const take = (d: AccountsOverview) => {
     setData(d);

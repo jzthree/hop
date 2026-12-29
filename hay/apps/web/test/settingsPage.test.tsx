@@ -232,6 +232,7 @@ describe("Settings › Signed in, when there are many", () => {
       render(<SettingsPage {...base()} />);
       await settle();
       const s = within(section());
+      expect(s.queryByRole("button", { name: "Sign in to accounts…" })).toBeNull();
       for (const title of ["Claude Code", "Codex", "Antigravity"]) expect(s.getByText(title)).toBeTruthy();
       expect(s.getByText("fable@example.org · Max 20x")).toBeTruthy();
       expect(s.getByText("4 sessions")).toBeTruthy();
@@ -246,10 +247,33 @@ describe("Settings › Signed in, when there are many", () => {
       expect(s.getAllByRole("checkbox", { name: "In rotation" })).toHaveLength(2);
     });
 
+    it("anchors an estimate to the signed-in organization and displayed spending", async () => {
+      const a = accounts.agents.claude[0];
+      const login = { ...a.login, org: "personal" };
+      const used = { unit: "USD", value: 139.99 };
+      const spend = { enabled: true, canPay: true, used, balance: null };
+      accounts.agents.claude[0] = { ...a, login, usage: { ...a.usage!, ...{ spend } } };
+      try {
+        render(<SettingsPage {...base()} />);
+        await settle();
+        const s = within(section());
+        expect(s.getByText(/Balance unavailable · \$139.99 used this month/)).toBeTruthy();
+        fireEvent.click(s.getByRole("button", { name: "Estimate balance" }));
+        fireEvent.change(s.getByLabelText("Current credit balance (USD)"), { target: { value: "5.25" } });
+        fireEvent.click(s.getByRole("button", { name: "Save estimate" }));
+        await settle();
+        expect(calls).toContainEqual({ url: "/api/accounts/settings", body: {
+          dir: a.dir, creditBalance: 5.25, email: login.email, org: login.org, used: 139.99, unit: "USD"
+        } });
+      } finally { accounts.agents.claude[0] = a; }
+    });
+
     it("turns the rotation on, and takes an account out of it", async () => {
       render(<SettingsPage {...base()} />);
       await settle();
       const s = within(section());
+      const post = vi.fn();
+      vi.stubGlobal("hopNative", { post });
       const group = s.getByRole("radiogroup", { name: "Keep going past a limit" });
       expect(within(group).getByRole("radio", { name: "Off" }).getAttribute("aria-checked")).toBe("true");
       fireEvent.click(within(group).getByRole("radio", { name: "On" }));
@@ -258,6 +282,27 @@ describe("Settings › Signed in, when there are many", () => {
       fireEvent.click(s.getAllByRole("checkbox", { name: "In rotation" })[1]);
       await settle();
       expect(calls).toContainEqual({ url: "/api/accounts/settings", body: { dir: "/home/u/.claude_fable", pooled: false } });
+      expect(post).toHaveBeenCalledWith({ type: "usage-refresh" });
+      expect(s.getByText("fable")).toBeTruthy();
+    });
+
+    it("shows duplicate logins and their sign-in controls inline", async () => {
+      const before = accounts;
+      const claude = accounts.agents.claude.map((a, i) => i === 1 ? { ...a, login: accounts.agents.claude[0].login } : a);
+      accounts = { ...accounts, agents: { ...accounts.agents, claude } };
+      try {
+        render(<SettingsPage {...base()} />);
+        await settle();
+        const row = within(within(section()).getByText("fable").closest<HTMLElement>(".acct")!);
+        expect(row.getByText("Same login as default")).toBeTruthy();
+        fireEvent.click(row.getByRole("button", { name: "Sign in as someone else" }));
+        await settle();
+        expect(row.getByRole("link", { name: "Open sign-in page" })).toBeTruthy();
+        expect(within(section()).getByRole("button", { name: "Remove spare" })).toBeDisabled();
+        fireEvent.click(row.getByRole("button", { name: "Cancel" }));
+        await settle();
+        expect(calls).toContainEqual({ url: "/api/accounts/signin/cancel", body: { id: "j1" } });
+      } finally { accounts = before; }
     });
 
     it("marks an account to be used last", async () => {
@@ -277,15 +322,12 @@ describe("Settings › Signed in, when there are many", () => {
       fireEvent.click(within(section()).getByRole("button", { name: "Sign in" }));
       await settle();
       expect(calls).toContainEqual({ url: "/api/accounts/signin", body: { agent: "claude", dir: "/home/u/.claude_spare" } });
-      const sheet = within(screen.getByRole("dialog", { name: "Sign in to your accounts" }));
-      expect(sheet.getByRole("link", { name: "Open sign-in page" }).getAttribute("href")).toBe("https://claude.ai/oauth/authorize?code=true&state=x");
-      expect(sheet.getByText("Finish in the browser, or paste the code the page shows below")).toBeTruthy();
-      // The steps open under the account being signed in.
-      const row = sheet.getByText("spare").closest("li")!;
-      expect(row.nextElementSibling?.classList.contains("acct-setup-signin")).toBe(true);
-      expect(within(row.nextElementSibling as HTMLElement).getByRole("textbox", { name: "Code from the sign-in page" })).toBeTruthy();
-      fireEvent.change(sheet.getByRole("textbox", { name: "Code from the sign-in page" }), { target: { value: " 4/0Ab-xyz " } });
-      fireEvent.click(sheet.getByRole("button", { name: "Send" }));
+      expect(screen.queryByRole("dialog", { name: "Sign in to your accounts" })).toBeNull();
+      const row = within(within(section()).getByText("spare").closest<HTMLElement>(".acct")!);
+      expect(row.getByRole("link", { name: "Open sign-in page" }).getAttribute("href")).toBe("https://claude.ai/oauth/authorize?code=true&state=x");
+      expect(row.getByText("Finish in the browser, or paste the code the page shows below")).toBeTruthy();
+      fireEvent.change(row.getByRole("textbox", { name: "Code from the sign-in page" }), { target: { value: " 4/0Ab-xyz " } });
+      fireEvent.click(row.getByRole("button", { name: "Send" }));
       await settle();
       expect(calls).toContainEqual({ url: "/api/accounts/signin/input", body: { id: "j1", text: "4/0Ab-xyz" } });
       expect(p.onOpenNewSession).not.toHaveBeenCalled();
@@ -294,10 +336,7 @@ describe("Settings › Signed in, when there are many", () => {
     it("Antigravity's code: the box is where the cursor is, once it asks and when you come back from the page", async () => {
       render(<SettingsPage {...base()} />);
       await settle();
-      fireEvent.click(within(section()).getByRole("button", { name: "Sign in to accounts…" }));
-      await settle();
-      const sheetEl = screen.getByRole("dialog", { name: "Sign in to your accounts" });
-      const agy = within(within(sheetEl).getByRole("region", { name: "Antigravity" }));
+      const agy = within(within(section()).getByRole("group", { name: "Antigravity" }));
       fireEvent.click(agy.getByRole("button", { name: "Sign in again" }));
       await settle();
       const box = agy.getByRole("textbox", { name: "Code from the sign-in page" }) as HTMLInputElement;
@@ -310,9 +349,9 @@ describe("Settings › Signed in, when there are many", () => {
       fireEvent.blur(window);
       fireEvent.focus(window);
       expect(document.activeElement).toBe(box);
-      // A paste anywhere on the sheet is the code.
+      // Pasting in the accounts section reaches the code field.
       box.blur();
-      fireEvent.paste(sheetEl.querySelector(".acct-setup-head")!, { clipboardData: { getData: () => "  4/0AQ-code " } });
+      fireEvent.paste(section(), { clipboardData: { getData: () => "  4/0AQ-code " } });
       expect(box.value).toBe("4/0AQ-code");
       expect(document.activeElement).toBe(box);
       fireEvent.click(agy.getByRole("button", { name: "Send" }));
@@ -352,10 +391,10 @@ describe("Settings › Signed in, when there are many", () => {
       await settle();
       fireEvent.click(within(section()).getByRole("button", { name: "Add a Codex account…" }));
       await settle();
-      const sheet = within(screen.getByRole("dialog", { name: "Sign in to your accounts" }));
-      fireEvent.change(sheet.getByRole("textbox", { name: "Name" }), { target: { value: "Work" } });
-      expect(sheet.getByText("~/.codex_work")).toBeTruthy();
-      fireEvent.click(sheet.getByRole("button", { name: "Add and sign in" }));
+      const form = within(within(section()).getByRole("form", { name: "Add Codex account" }));
+      fireEvent.change(form.getByRole("textbox", { name: "Name" }), { target: { value: "Work" } });
+      expect(form.getByText("~/.codex_work")).toBeTruthy();
+      fireEvent.click(form.getByRole("button", { name: "Add and sign in" }));
       await settle(); await settle();
       expect(calls).toContainEqual({ url: "/api/accounts/add", body: { agent: "codex", name: "work" } });
       expect(calls).toContainEqual({ url: "/api/accounts/signin", body: { agent: "codex", dir: "/home/u/.codex_work" } });

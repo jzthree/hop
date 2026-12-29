@@ -13,17 +13,16 @@ import {
 import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { keepAltScreenHeight } from "hay-shared";
 import { enableMathHover } from "../utils/mathLinkProvider";
 import { getMathTip } from "../utils/mathTooltip";
 import { claimOnTileFocus, sizeIsForeign } from "../utils/sizeClaim";
-import { parseViewLink, wantsNewTab } from "../utils/viewLinks";
+import { openTerminalLink } from "../utils/viewLinks";
 import { cardPhase, phaseLabel, phaseTitle } from "../utils/agentPhase";
 import { installDragSelect } from "../utils/dragSelect";
 import { enableViewBlocks } from "../utils/viewBlocks";
-import { urlAtCell, cellAtPoint, oscUrlAtCell } from "../utils/urlAtCell";
-import { attachScrollFlywheel } from "../utils/scrollFlywheel";
+import { installTerminalLinks, terminalUrlAtPoint } from "../utils/terminalLinks";
+import { attachScrollFlywheel, batchWheelInput } from "../utils/scrollFlywheel";
 import { ContextMenu, menuIsOpen, type MenuRequest } from "./ContextMenu";
 import * as actions from "../utils/sessionActions";
 import { CwdField } from "./CwdField";
@@ -41,7 +40,8 @@ import {
   type SwitcherSession,
   type SwitcherSortMode,
   insertAfter, describeAccount, type AgentHome, type AgentHomes, shortModelName,
-  meaningfulTailIndices, shortRelativeTime, phoneAttentionLabel, fleetSummaryCompact } from "../utils/switcherModel";
+  meaningfulTailIndices, phoneAttentionLabel, fleetSummaryCompact } from "../utils/switcherModel";
+import { SessionActivity } from "./SessionActivity";
 import { SessionBadges } from "./SessionBadges";
 import { scanKeyboardProtocol } from "../utils/keyboardProtocol";
 import { IS_MAC, isAppCtrlEnter, isFullscreenChord, isQueueChord } from "../utils/fullscreenChord";
@@ -140,6 +140,8 @@ type Props = {
   /** Replies to your questions, kept until read; how many are unread. */
   onOpenAnswers?: () => void;
   answersUnread?: number;
+  /** Connected machines & partner hops workspace. */
+  onOpenPartners?: () => void;
   // The Slack-style sidebar is docked beside the wall: it carries the
   // fleet-wide entries (Views, Scheduled, Codex app, Desktop, theme,
   // settings), so the header drops them, and the wall's filter box is
@@ -407,7 +409,8 @@ const PHONE_ICONS: Record<string, string> = {
   moon: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z",
   gear: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1",
   reply: "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
-  chat: "M4 5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM16 9h4a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-1v3l-4-3h-4a1 1 0 0 1-1-1v-1"
+  chat: "M4 5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM16 9h4a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-1v3l-4-3h-4a1 1 0 0 1-1-1v-1",
+  link: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
 };
 const PhoneIcon = ({ name, size = 20 }: { name: string; size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -508,38 +511,9 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
   const fitRef = useRef<FitAddon | null>(null);
   const rescaleRef = useRef<() => void>(() => {});
   // Wired by the live effect; watch mode leaves them null so keys go nowhere.
-  const sendInputRef = useRef<((data: string) => void) | null>(null);
+  const sendInputRef = useRef<((data: string, wheel?: boolean) => void) | null>(null);
   const deliberateRef = useRef(deliberate);
   deliberateRef.current = deliberate;
-  // When the link addon last opened something from this tile — so the click
-  // that follows its mouseup does not open the same URL a second time.
-  const lastLinkOpenAtRef = useRef(0);
-  // The URL under a viewport point, reassembled across the rows it spans
-  // (utils/urlAtCell): Codex hard-breaks long URLs at the tile's edge, and
-  // the addon only joins rows the terminal itself wrapped.
-  const urlAtPoint = (clientX: number, clientY: number): string | null => {
-    const term = termRef.current;
-    const screen = boxRef.current?.querySelector(".xterm-screen") as HTMLElement | null;
-    if (!term || !screen) return null;
-    const rowsEl = boxRef.current?.querySelector(".xterm-rows") as HTMLElement | null;
-    const cell = cellAtPoint(screen, rowsEl, term.cols, term.rows, clientX, clientY);
-    const buf = term.buffer.active;
-    // A URL in the text, reassembled across rows — or the OSC 8 target a
-    // TUI hung on a title (Codex's markdown links), which has no URL text.
-    const url = cell ? (urlAtCell(
-      (i) => { const l = buf.getLine(i); return l ? { text: l.translateToString(false), wrapped: l.isWrapped } : null; },
-      buf.length, term.cols, buf.viewportY + cell.row, cell.col
-    ) || oscUrlAtCell(term, buf.viewportY + cell.row, cell.col)) : null;
-    // Diagnostics for "clicking a link in a tile does nothing" reports:
-    // localStorage.hay_debug_links=1 prints what the click resolved to.
-    try {
-      if (localStorage.getItem("hay_debug_links")) {
-        const line = cell ? buf.getLine(buf.viewportY + cell.row) : null;
-        console.log("[links]", JSON.stringify({ cell, cols: term.cols, rows: term.rows, viewportY: buf.viewportY, len: buf.length, domRows: rowsEl?.children.length ?? null, line: line ? line.translateToString(false).slice(0, 90) : null, url }));
-      }
-    } catch { /* diagnostics only */ }
-    return url;
-  };
   const kbdEnhancedRef = useRef(false);
   // Throttle gate for typing-driven size ownership (below) — same 500ms
   // budget as the full-screen terminal's fit-on-type, and for the same
@@ -567,13 +541,6 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
   codexAppRef.current = codexApp;
   const onOpenViewRef = useRef(onOpenView);
   onOpenViewRef.current = onOpenView;
-  // This hop's `hop view` links open in the Views reader; ⌘/Ctrl-click and
-  // every other link open a tab (see utils/viewLinks).
-  const openLink = (url: string, event?: { metaKey?: boolean; ctrlKey?: boolean; button?: number } | null) => {
-    const view = wantsNewTab(event) ? null : parseViewLink(url);
-    if (view && onOpenViewRef.current) onOpenViewRef.current(view.session, view.name);
-    else window.open(url, "_blank", "noopener");
-  };
   if (!voiceHoldRef.current) {
     voiceHoldRef.current = createVoiceHold({
       send: (data) => sendInputRef.current?.(data),
@@ -675,39 +642,15 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       fontFamily: monoStack,
       cursorBlink: false,
       disableStdin: true,
-      // OSC 8 hyperlinks (Codex's markdown links show a title, the URL rides
-      // underneath): without a handler xterm throws up a confirm() dialog,
-      // which read as "the link does nothing". Open it like any other link.
-      linkHandler: {
-        activate: (event, uri) => {
-          event.preventDefault();
-          lastLinkOpenAtRef.current = Date.now();
-          openLink(uri, event);
-        }
-      },
       theme: theme as never
     });
     keepAltScreenHeight(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
-    // Same as the full-screen terminal: URLs are links (line-wrapped OAuth
-    // and codex sign-in URLs included). The tile is where most reading
-    // happens now, and a URL you could click full-screen but not here read
-    // as "links don't work in hop". window.open inside the click handler
-    // keeps the popup-blocker happy; the tile's own click handler already
-    // stops the card from treating the click as a switch.
-    term.loadAddon(new WebLinksAddon((event, uri) => {
-      event.preventDefault();
-      // Prefer the whole URL when the addon saw only the first row of a
-      // hard-broken one (its match ends at the tile's right edge).
-      const joined = urlAtPoint(event.clientX, event.clientY);
-      const target = joined && joined.startsWith(uri) && joined.length > uri.length ? joined : uri;
-      lastLinkOpenAtRef.current = Date.now();
-      openLink(target, event);
-    }));
     enableMathHover(term, getMathTip()); // rendered math on hover, here too
     const uninstallViewBlocks = enableViewBlocks(term as never, (b) => onOpenViewRef.current?.(b.session, b.name));
     term.open(box);
+    const uninstallLinks = installTerminalLinks(term, (session, name) => onOpenViewRef.current?.(session, name));
     // Plain drag selects in Claude/Codex tiles even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, box, () => looksLikeClaude() || codexAppRef.current);
@@ -867,7 +810,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       }
       return true;
     });
-    const sub = term.onData((data) => sendInputRef.current?.(data));
+    const sub = term.onData(batchWheelInput((data, wheel) => sendInputRef.current?.(data, wheel)));
     // ⌥-drag pans an oversized terminal inside its tile. The modifier matters:
     // a plain drag belongs to the session (text selection, or mouse reports
     // to a tracking app like Claude), so panning must not steal it.
@@ -931,6 +874,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
 
     const detachFlywheel = attachScrollFlywheel(box, () => termRef.current as never, {
       lastOutputAt: () => lastOutputAtRef.current,
+      connection: () => sendInputRef.current,
       linesPerNotch: 4,
       lineHeightPx: () => Math.max(1, ((term as never as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { height?: number } } } } } })._core
         ?._renderService?.dimensions?.css?.cell?.height) || PREVIEW_BASE_FS * 1.3)
@@ -944,6 +888,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       detachFlywheel();
       ro?.disconnect();
       sub.dispose();
+      uninstallLinks();
       uninstallViewBlocks();
       uninstallDragSelect();
       term.dispose();
@@ -1275,7 +1220,13 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
     };
     connect();
     // Registered below, once the sender exists.
-    sendInputRef.current = (data: string) => {
+    sendInputRef.current = (data: string, wheel = false) => {
+      if (wheel) {
+        if (ws?.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "input", data, ...(document.hasFocus() ? {} : { passive: true }) }));
+        }
+        return;
+      }
       // A keystroke INTO this tile is a genuine user action on it — per the
       // size-ownership model, it should take the size and fit the tile it
       // was typed into. Until now the tile only ever declared the SESSION's
@@ -1371,18 +1322,13 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       onClick={(e) => {
         if (live) {
           e.stopPropagation();
-          // The addon opened it on mouseup. Otherwise a URL the addon could
-          // not see as one — a continuation row of a hard break — is ours.
-          if (Date.now() - lastLinkOpenAtRef.current < 600) return;
-          const url = urlAtPoint(e.clientX, e.clientY);
-          if (url) openLink(url, e);
           return;
         }
-        // Not live yet: the click bubbles and focuses the tile as before,
-        // AND a URL under it opens — the first click on a link is not a dud
-        // that merely wakes the tile.
-        const url = urlAtPoint(e.clientX, e.clientY);
-        if (url) openLink(url, e);
+        // Unfocused tiles ignore pointer events inside xterm. Open the
+        // link on this first click as well as letting it focus the tile.
+        const term = termRef.current;
+        const url = term && terminalUrlAtPoint(term, e.clientX, e.clientY);
+        if (url) openTerminalLink(url, onOpenViewRef.current, e);
       }}
       onPointerDown={live ? (e) => e.stopPropagation() : undefined}
     >
@@ -1493,6 +1439,7 @@ export const SessionSwitcher = ({
   messagesFresh,
   onOpenAnswers,
   answersUnread = 0,
+  onOpenPartners,
   themeMode,
   onThemeChange,
   onToggleKeyboard,
@@ -3179,14 +3126,10 @@ export const SessionSwitcher = ({
 
   // Compact right-side meta: time first, app demoted to last (least important).
   const meta = (s: SwitcherSession) => {
-    const parts: string[] = [];
-    const rel = relativeTime(s.lastActivityAt || 0, now);
-    if (rel) parts.push(rel);
     // The model chip already names the agent ("opus" is claude); the app
     // name only adds something where no model is known.
-    const app = appLabel(s);
-    if (app && !s.agentModel) parts.push(app);
-    return parts.join(" · ");
+    const app = s.agentModel ? "" : appLabel(s);
+    return <><SessionActivity session={s} />{app && (s.lastActivityAt || s.turnAt) ? " · " : ""}{app}</>;
   };
 
   const isCurrentSession = (s: SwitcherSession) =>
@@ -3518,7 +3461,7 @@ export const SessionSwitcher = ({
                 ◧ {s.views.count}
               </button>
             )}
-            <span className="phone-row-time">{shortRelativeTime(s.lastActivityAt || 0, now)}</span>
+            <SessionActivity session={s} className="phone-row-time" compact />
           </div>
           {wants && <div className="phone-row-why">{phoneAttentionLabel(s)}</div>}
           {s.tagline ? <div className="phone-row-tagline">{s.tagline}</div>
@@ -3639,6 +3582,7 @@ export const SessionSwitcher = ({
                 {onOpenCheckbacks && menuItem("Calendar", () => onOpenCheckbacks("*"), { icon: "clock", note: scheduledTotal > 0 ? String(scheduledTotal) : undefined })}
                 {onOpenAnswers && menuItem("Answers", onOpenAnswers, { icon: "reply", note: answersUnread > 0 ? String(answersUnread) : undefined })}
                 {onOpenMessages && menuItem("Messages", onOpenMessages, { icon: "chat", note: messagesFresh ? "new" : undefined })}
+                {onOpenPartners && menuItem("Machines & Partners", onOpenPartners, { icon: "link" })}
                 {onOpenCodexApp && menuItem("Codex app threads", onOpenCodexApp, { icon: "window" })}
                 {onOpenDesktop && menuItem("Desktop", onOpenDesktop, { icon: "display" })}
                 {onFind && menuItem("Find in terminal", onFind, { icon: "search" })}
@@ -3842,6 +3786,13 @@ export const SessionSwitcher = ({
               {unseenViewSessions > 0
                 ? <span className="views-entry-count fresh">{unseenViewSessions} new</span>
                 : (() => { const n = visibleSessions.reduce((k, s) => k + (s.views?.count || 0), 0); return n > 0 ? <span className="views-entry-count">{n}</span> : null; })()}
+            </button>
+          )}
+          {!sidebarDocked && onOpenPartners && (
+            <button type="button" className="switcher-action views-entry" aria-label="Machines and partners"
+                    title="Your linked machines and partner hops" onClick={onOpenPartners}>
+              <span className="switcher-action-icon"><PhoneIcon name="link" size={15} /></span>
+              Hops
             </button>
           )}
           {!sidebarDocked && onOpenDesktop && (

@@ -3,9 +3,8 @@ import { Prose } from "../utils/prose";
 import { relativeTime } from "../utils/switcherModel";
 import type { Proposal } from "../utils/viewBridge";
 
-// Reply to a view, from the view: a line docked under whatever is being read
-// (a figure, a PDF, a page), sent to the session that made it as its person's
-// own message, and its answer back here, under the result it is about.
+// As in the Mac pop-up, replies float over the view. Opening the view
+// alone must neither resize it nor mark a folded answer as read.
 
 export type ThreadCount = { n: number; unread: number; waiting: number };
 type ThreadItem = {
@@ -38,7 +37,12 @@ export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadK
   const key = `${session}/${name}`;
   const [items, setItems] = useState<ThreadItem[]>([]);
   const [text, setText] = useState(() => drafts.get(key) || "");
-  const [shut, setShut] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const visible = expanded || !!proposal;
+  const pillRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef(false);
+  const unread = items.filter((i) => i.unread).length;
+  const lastReload = useRef(reloadKey);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const boxRef = useRef<HTMLTextAreaElement | null>(null);
@@ -53,55 +57,64 @@ export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadK
       .then((r) => (r.ok ? r.json() : null)).catch(() => null) as { items?: ThreadItem[] } | null;
     return Array.isArray(d?.items) ? d!.items : null;
   };
-  const show = (list: ThreadItem[]) => {
-    setItems(list);
-    const unread = list.some((i) => i.unread);
-    // On screen is read.
-    if (unread && document.visibilityState !== "hidden") {
+  useEffect(() => {
+    if (!items.length) return;
+    countRef.current?.({ n: items.length, unread, waiting: items.filter((i) => i.status === "queued" || i.status === "sent").length });
+    if (!visible || !unread) return;
+    const seen = () => {
+      if (document.visibilityState === "hidden") return;
+      setItems((current) => current.map((i) => i.unread ? { ...i, unread: false } : i));
       void fetch("/api/views/threads/seen", {
         method: "POST", credentials: "same-origin", keepalive: true, headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session, name })
-      }).catch(() => { /* still marked new */ });
-    }
-    countRef.current?.({ n: list.length, unread: 0, waiting: list.filter((i) => i.status === "queued" || i.status === "sent").length });
-  };
+      }).catch(() => { /* still marked new on the server */ });
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [items, visible, unread, session, name]);
+
   useEffect(() => {
     let gone = false;
-    void load().then((l) => {
-      if (gone || !l?.length) return;
-      // A phone's screen is the view's first: an old conversation stays folded.
-      if (window.innerWidth < 600 && !l.some((i) => i.unread)) setShut(true);
-      show(l);
-    });
+    if (reloadKey !== lastReload.current) {
+      lastReload.current = reloadKey;
+      setExpanded(true);
+    }
+    void load().then((l) => { if (!gone && l) setItems(l); });
     return () => { gone = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, reloadKey]);
   useEffect(() => {
     if (!waiting) return;
     let gone = false;
     const t = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      void load().then((l) => { if (!gone && l) show(l); });
+      void load().then((l) => { if (!gone && l) setItems(l); });
     }, POLL_MS);
     return () => { gone = true; window.clearInterval(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, key]);
 
-  useEffect(() => {
-    if (!reloadKey) return;
-    setShut(false);
-    void load().then((l) => { if (l) show(l); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reloadKey]);
+  const close = () => {
+    proposal?.answer(null);
+    restoreFocus.current = true;
+    setExpanded(false);
+  };
+  useLayoutEffect(() => {
+    if (!visible && restoreFocus.current) {
+      restoreFocus.current = false;
+      pillRef.current?.focus({ preventScroll: true });
+    }
+  }, [visible]);
 
   // The newest at the foot of the list; the box as tall as what is in it.
-  useLayoutEffect(() => { const l = listRef.current; if (l) l.scrollTop = l.scrollHeight; }, [items.length, shut]);
+  useLayoutEffect(() => { const l = listRef.current; if (l) l.scrollTop = l.scrollHeight; }, [items.length, visible]);
   useLayoutEffect(() => {
     const b = boxRef.current;
     if (!b) return;
     b.style.height = "auto";
     if (b.scrollHeight) b.style.height = `${Math.min(b.scrollHeight + 2, 140)}px`;
-  }, [text]);
+  }, [text, visible]);
 
   // Resolves once hop has it; the error is on show either way.
   const post = (said: string, button: boolean): Promise<void> => {
@@ -113,8 +126,9 @@ export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadK
     }).then(async (r) => {
       const d = await r.json().catch(() => null) as { ok?: boolean; item?: ThreadItem; error?: string } | null;
       if (!r.ok || !d?.item) throw new Error(d?.error || "That didn't send. Try again.");
-      setShut(false);
-      show([...items, d.item]);
+      const sent = d.item;
+      if (button) setExpanded(true);
+      setItems((cur) => [...cur.filter((i) => i.id !== sent.id), sent]);
     }).catch((x: Error) => {
       const why = x instanceof TypeError ? `hop didn't answer. ${button ? "Press it again to try again." : "Your reply is still here; try again."}` : x.message;
       setError(why);
@@ -124,10 +138,15 @@ export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadK
   const send = () => {
     const said = text.trim();
     if (!said || sending) return;
-    post(said, false).then(() => { drafts.delete(key); setText(""); }, () => { /* said above */ });
+    post(said, false).then(() => {
+      if (drafts.get(key) === text) {
+        drafts.delete(key);
+        setText("");
+      }
+    }, () => { /* said above */ });
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Escape") { e.preventDefault(); boxRef.current?.blur(); return; }
+    if (e.key === "Escape") { e.preventDefault(); close(); return; }
     // On a touch keyboard Enter is a new line, and the button sends.
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     if (window.matchMedia?.("(pointer: coarse)").matches && !e.metaKey && !e.ctrlKey) return;
@@ -136,46 +155,53 @@ export const ViewReply = ({ session, name, to, onCount, proposal = null, reloadK
   };
 
   return (
-    <div className="views-reply" aria-label="Replies on this view" role="region">
-      {items.length > 0 && (
-        <button type="button" className="views-reply-toggle" aria-expanded={!shut} onClick={() => setShut((s) => !s)}>
-          {shut ? "Show" : "Hide"} {items.length} {items.length === 1 ? "message" : "messages"}
-        </button>
-      )}
-      {items.length > 0 && !shut && (
-        <div className="views-reply-list" ref={listRef}>
-          {items.map((i) => (
-            <div key={i.id} className={"views-reply-msg " + i.role}>
-              <div className="views-reply-who">
-                {i.role === "user" ? "You" : to} · {relativeTime(i.at, Date.now())}
-                {i.status && STATUS[i.status] && <span className={"views-reply-status " + i.status}> · {STATUS[i.status]}</span>}
-              </div>
-              {i.role === "user" ? <div className="views-reply-text">{i.text}</div>
-                : i.text ? <Prose text={i.text} />
-                  : <div className="views-reply-text">The turn ended without words. Open the session to see what it did.</div>}
+    <div className="views-reply">
+      <button ref={pillRef} type="button" className={"views-reply-pill" + (unread ? " new" : "")}
+              aria-expanded={visible} hidden={visible} onClick={() => setExpanded(true)}>
+        {unread ? (unread === 1 ? "New answer" : `${unread} new answers`) : items.length ? `Reply (${items.length})` : "Reply"}
+      </button>
+      {visible && (
+        <div className="views-reply-box" aria-label="Replies on this view" role="region">
+          <div className="views-reply-top">
+            <strong title={to}>{to}</strong>
+            <button type="button" className="views-reply-close" aria-label="Close replies" onClick={close}>Close</button>
+          </div>
+          {items.length > 0 && (
+            <div className="views-reply-list" ref={listRef}>
+              {items.map((i) => (
+                <div key={i.id} className={"views-reply-msg " + i.role}>
+                  <div className="views-reply-who">
+                    {i.role === "user" ? "You" : to} · {relativeTime(i.at, Date.now())}
+                    {i.status && STATUS[i.status] && <span className={"views-reply-status " + i.status}> · {STATUS[i.status]}</span>}
+                  </div>
+                  {i.role === "user" ? <div className="views-reply-text">{i.text}</div>
+                    : i.text ? <Prose text={i.text} />
+                      : <div className="views-reply-text">The turn ended without words. Open the session to see what it did.</div>}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      )}
-      {error && <div className="views-share-error" role="alert">{error}</div>}
-      {proposal && (
-        <div className="views-reply-ask" role="alertdialog" aria-label="Send this?">
-          <div className="views-reply-who">This page wants to send to {to}:</div>
-          <div className="views-reply-text">{proposal.text}</div>
+          )}
+          {error && <div className="views-share-error" role="alert">{error}</div>}
+          {proposal && (
+            <div className="views-reply-ask" role="alertdialog" aria-label="Send this?">
+              <div className="views-reply-who">This page wants to send a message to {to}</div>
+              <div className="views-reply-text">{proposal.text}</div>
+              <div className="views-reply-row">
+                <button type="button" className="views-share-btn primary" disabled={sending} onClick={() => proposal.answer(post(proposal.text, true))}>Send</button>
+                <button type="button" className="views-share-btn quiet" autoFocus onClick={() => proposal.answer(null)}>Don't send</button>
+              </div>
+            </div>
+          )}
           <div className="views-reply-row">
-            <button type="button" className="views-share-btn primary" disabled={sending} onClick={() => proposal.answer(post(proposal.text, true))}>Send</button>
-            <button type="button" className="views-share-btn quiet" autoFocus onClick={() => proposal.answer(null)}>Don't send</button>
+            <textarea autoFocus={!proposal} ref={boxRef} rows={1} value={text} aria-label={`Reply to ${to}`} placeholder={`Reply to ${to}`}
+                      onChange={(e) => { setText(e.target.value); if (e.target.value) drafts.set(key, e.target.value); else drafts.delete(key); }}
+                      onKeyDown={onKey} />
+            <button type="button" className="views-share-btn primary" disabled={!text.trim() || sending} onClick={send}>
+              {sending ? "Sending…" : "Send"}
+            </button>
           </div>
         </div>
       )}
-      <div className="views-reply-row">
-        <textarea ref={boxRef} rows={1} value={text} aria-label={`Reply to ${to}`} placeholder={`Reply to ${to}`}
-                  onChange={(e) => { setText(e.target.value); if (e.target.value) drafts.set(key, e.target.value); else drafts.delete(key); }}
-                  onKeyDown={onKey} />
-        <button type="button" className="views-share-btn primary" disabled={!text.trim() || sending} onClick={send}>
-          {sending ? "Sending…" : "Send"}
-        </button>
-      </div>
     </div>
   );
 };

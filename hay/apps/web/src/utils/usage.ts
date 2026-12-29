@@ -6,7 +6,7 @@
 // A window whose reset has passed is empty until something is spent in it.
 // Pure, so it is tested without the page.
 
-import { planName, type Account, type AccountsOverview, type AgentKind, type UsageMeter } from "./accounts";
+import { creditInfo, planName, type Account, type AccountsOverview, type AgentKind, type UsageMeter } from "./accounts";
 
 export type PieKind = "overall" | "scoped";
 export type Pie = { kind: PieKind; percent: number; label: string };
@@ -61,11 +61,12 @@ export function accountGroups(list: Account[]): AccountGroup[] {
   for (const a of list) {
     const login = loginOf(a).toLowerCase();
     // The same login on another plan is another set of limits (a person's own plan, and their team's).
-    const g = login ? groups.find((x) => loginOf(x[0]).toLowerCase() === login && x.every((b) => !a.plan || !b.plan || a.plan === b.plan)) : undefined;
+    const g = login ? groups.find((x) => loginOf(x[0]).toLowerCase() === login && x.every((b) =>
+      (!a.plan || !b.plan || a.plan === b.plan) && (!a.login?.org || !b.login?.org || a.login.org === b.login.org))) : undefined;
     if (g) g.push(a); else groups.push([a]);
   }
   return groups.map((folders) => {
-    const account = folders.filter((a) => a.usage && a.usage.meters.length)
+    const account = folders.filter((a) => a.usage && (a.usage.meters.length || a.usage.spend || a.usage.credits))
       .reduce<Account | null>((best, a) => (!best || (a.usageAt || 0) > (best.usageAt || 0) ? a : best), null) || folders[0];
     return { account, folders, name: accountName(folders[0]), sessions: folders.reduce((n, a) => n + (a.sessions || 0), 0) };
   });
@@ -89,6 +90,8 @@ export function accountMark(a: Account, now: number, staleMs = STALE_MS): Accoun
     : !a.usageAt || now - a.usageAt > staleMs ? "stale" : "ok";
   const plan = accountPlan(a);
   const parts = out ? ["signed out"] : meters.filter((m) => live(m, now) || m.idle).map((m) => `${m.label} ${m.idle ? "not started" : `${100 - Math.round(used(m, now))}% left`}`);
+  const credit = out ? null : creditInfo(a.usage);
+  if (credit?.show) parts.push(credit.label);
   return {
     dir: a.dir, agent: a.agent, name, pies, state,
     full: !out && pies.some((p) => p.percent >= 100),

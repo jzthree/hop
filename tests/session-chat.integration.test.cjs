@@ -1,0 +1,154 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+
+const HOP_BIN = path.join(__dirname, '..', 'hop');
+
+function requestJson(port, secret, method, reqPath, body, extraHeaders = {}) {
+    return new Promise((resolve, reject) => {
+        const payload = body ? JSON.stringify(body) : null;
+        const headers = { Authorization: `Bearer ${secret}`, ...extraHeaders };
+        if (payload) headers['Content-Type'] = 'application/json';
+        const req = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers }, (res) => {
+            let data = '';
+            res.on('data', (c) => data += c);
+            res.on('end', () => {
+                try { resolve({ status: res.statusCode, data: data ? JSON.parse(data) : null }); }
+                catch { resolve({ status: res.statusCode, data }); }
+            });
+        });
+        req.on('error', reject);
+        if (payload) req.write(payload);
+        req.end();
+    });
+}
+
+async function stopPid(pid, timeoutMs = 5000) {
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    try { process.kill(pid, 'SIGTERM'); } catch { return; }
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try { process.kill(pid, 0); } catch { return; }
+        await delay(100);
+    }
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+}
+
+test('GET /api/sessions/chat serves normalized transcript items and supports rev caching', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hop-chat-int-'));
+    const hopHome = path.join(tmp, 'hop_home');
+    const binDir = path.join(tmp, 'bin');
+    const workDir = path.join(tmp, 'work');
+    await fs.mkdir(hopHome, { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+    await fs.mkdir(workDir, { recursive: true });
+    for (const b of ['claude', 'codex', 'agy']) {
+        await fs.writeFile(path.join(binDir, b), `#!/usr/bin/env bash\necho "stub ${b}"\n`, { mode: 0o755 });
+    }
+
+    const env = {
+        ...process.env,
+        HOP_HOME: hopHome,
+        HOP_NO_TUNNEL: '1',
+        HOP_NO_UPDATE_CHECK: '1',
+        CODEX_HOME: path.join(tmp, 'codex_home'),
+        HOP_GEMINI_HOME: path.join(tmp, 'gemini_home'),
+        HOP_CLAUDE_BIN: path.join(binDir, 'claude'),
+        HOP_CODEX_BIN: path.join(binDir, 'codex'),
+        HOP_AGY_BIN: path.join(binDir, 'agy'),
+        PATH: `${binDir}:${process.env.PATH || ''}`
+    };
+    delete env.HOP_SESSION;
+
+    const output = [];
+    let exitCode = null;
+    const child = spawn(process.execPath, [HOP_BIN, '--daemon'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    child.stdout.on('data', (c) => output.push(c.toString('utf8')));
+    child.stderr.on('data', (c) => output.push(c.toString('utf8')));
+    child.once('exit', (code) => { exitCode = code; });
+    child.unref();
+
+    let daemonPid = child.pid;
+    try {
+        let state = null;
+        const deadline = Date.now() + 20000;
+        while (Date.now() < deadline) {
+            try {
+                const raw = await fs.readFile(path.join(hopHome, '.tunnel-state'), 'utf8');
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.url && parsed.port) { state = parsed; daemonPid = parsed.pid || daemonPid; break; }
+            } catch { /* wait */ }
+            if (exitCode !== null) throw new Error(`Daemon exited (${exitCode}):\n${output.join('')}`);
+            await delay(150);
+        }
+        assert.ok(state, `Timed out waiting for daemon:\n${output.join('')}`);
+        const secret = state.sessionSecret;
+
+        const created = await requestJson(state.port, secret, 'POST', '/api/sessions', {
+            name: 'chat-demo',
+            type: 'terminal',
+            cwd: workDir
+        });
+        assert.equal(created.status, 200);
+        const internalName = created.data.internalName;
+        assert.ok(internalName);
+
+        const userHeaders = { 'X-Hop-Actor': 'user' };
+        // Before any transcript exists, chat returns cleanly with transcriptFound: false
+        const emptyRes = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders);
+        assert.equal(emptyRes.status, 200);
+        assert.equal(emptyRes.data.ok, true);
+        assert.equal(emptyRes.data.transcriptFound, false);
+        assert.deepEqual(emptyRes.data.items, []);
+
+        // Plant a Claude session record + real project slug transcript under an isolated configDir
+        const claudeConfigDir = path.join(tmp, 'claude_cfg');
+        const slug = workDir.replace(/[^a-zA-Z0-9-]/g, '-');
+        const projDir = path.join(claudeConfigDir, 'projects', slug);
+        await fs.mkdir(projDir, { recursive: true });
+        const transcriptFile = path.join(projDir, 'sess-chat-1.jsonl');
+        await fs.writeFile(transcriptFile, [
+            JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-12-28T05:00:00Z', message: { role: 'user', content: 'Hello from chat test' } }),
+            JSON.stringify({ type: 'assistant', timestamp: '2026-12-28T05:00:02Z', requestedModel: 'claude-sonnet-4-6', message: { role: 'assistant', content: [{ type: 'text', text: 'Hi! Ready to help.' }] } })
+        ].join('\n') + '\n');
+
+        const claudeDir = path.join(hopHome, 'claude-sessions');
+        await fs.mkdir(claudeDir, { recursive: true });
+        await fs.writeFile(path.join(claudeDir, `${internalName}.json`), JSON.stringify({
+            sessionId: 'sess-chat-1',
+            configDir: claudeConfigDir,
+            cwd: workDir,
+            updatedAt: Date.now()
+        }));
+
+        const populated = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders);
+        assert.equal(populated.status, 200);
+        assert.equal(populated.data.transcriptFound, true);
+        assert.equal(populated.data.agent, 'claude');
+        assert.equal(populated.data.items.length, 2);
+        assert.equal(populated.data.items[0].text, 'Hello from chat test');
+        assert.equal(populated.data.items[1].markdown, 'Hi! Ready to help.');
+
+        // Polling with the same rev returns unchanged: true
+        const cached = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}&rev=${encodeURIComponent(populated.data.rev)}`, null, userHeaders);
+        assert.equal(cached.status, 200);
+        assert.equal(cached.data.unchanged, true);
+
+        // Agent actor is refused (private human UI)
+        const denied = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, { 'X-Hop-Actor': 'agent' });
+        assert.equal(denied.status, 403);
+    } finally {
+        await stopPid(daemonPid);
+        try {
+            const raw = await fs.readFile(path.join(hopHome, '.hay-host-state'), 'utf8');
+            await stopPid(Number(JSON.parse(raw)?.pid));
+        } catch { /* no hay host */ }
+        await fs.rm(tmp, { recursive: true, force: true });
+    }
+});

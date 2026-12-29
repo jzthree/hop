@@ -4,9 +4,40 @@
 // names changed), and the ones it must leave alone.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readMenus, standingStep, openElsewhere, listOnScreen } = require('../lib/standing-answers');
+const { readMenus, standingStep, openElsewhere, listOnScreen, codexLimitKey } = require('../lib/standing-answers');
 
 const UP = '\x1b[A', DOWN = '\x1b[B', ENTER = '\r';
+
+test('Codex limit questions: decline only the owner prompts at the bottom, regardless of the highlighted option', () => {
+  const choices = ['  1. Yes (y)', '› 2. No (default) (n)', '  enter select · esc back'];
+  const owner = ['  Usage limit reached', '  Your workspace is out of credits. Ask your workspace owner to add more. Notify owner?'];
+  const increase = ['  Usage limit reached', '  Request a limit increase from your owner to', '  continue using codex. Request increase?'];
+  for (const question of [owner, increase]) {
+    const screen = [...question, ...choices, ''];
+    assert.equal(codexLimitKey(screen), 'n');
+    assert.equal(codexLimitKey([...question, '› 1. Yes (y)', '  2. No (default) (n)', choices[2]]), 'n');
+    assert.equal(standingStep(screen, 'codex'), null, 'reserved for a verified limit stop');
+    assert.equal(codexLimitKey([...screen, '› my draft']), null);
+    assert.equal(codexLimitKey([...question, ...choices.slice(0, 2)]), null);
+    assert.equal(codexLimitKey([...question, '  1. Yes (y)', '  2. No (default) (n)', choices[2]]), null);
+  }
+  assert.equal(codexLimitKey(['  Approve this command?', ...choices]), null);
+  assert.equal(codexLimitKey([...owner, '  Buy more credits?', ...choices]), null);
+  assert.equal(codexLimitKey([...owner, choices[0], '› 2. Buy credits (n)', choices[2]]), null);
+});
+
+test('Codex can show the lower-credit model offer after No, with wrapped descriptions', () => {
+  const offer = ['  Approaching rate limits', '  Switch to gpt-6-luna for lower credit usage?',
+    '› 1. Switch to gpt-6-luna                   Fast and affordable model for easier',
+    '                                            tasks.', '  2. Keep current model',
+    '  3. Keep current model (never show again)  Hide future rate limit reminders',
+    '                                            about switching models', '  enter select · esc back'];
+  assert.equal(codexLimitKey(offer), '\x1b');
+  assert.equal(codexLimitKey([...offer.slice(0, 2), '› 1. Switch to gpt-6-luna', '  2. Keep current model',
+    '  3. Keep current model (never show', '     again)', offer.at(-1)]), '\x1b');
+  assert.equal(codexLimitKey(offer.slice(1)), null);
+  assert.equal(codexLimitKey([...offer, '› draft']), null);
+});
 
 const FOLDER = (sel = 1) => [
   '',

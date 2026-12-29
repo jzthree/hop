@@ -1,43 +1,15 @@
-import { Fragment, useEffect, useRef, useState, type MutableRefObject } from "react";
-import { createPortal } from "react-dom";
-import { RemoveAccountAsk, RemoveAccountButton } from "./AccountRemove";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { notifyAccountsChanged } from "../utils/accountsChanged";
 import {
-  AGENT_TITLE, accountFolder, accountLine, accountSlug, sameLogins, setupProgress, signInStatus,
-  type Account, type AccountsOverview, type AgentKind, type SignInJob
+  AGENT_TITLE, accountFolder, accountSlug, signInStatus,
+  type AgentKind, type SignInJob
 } from "../utils/accounts";
 
-// Sign in to accounts: the place to put every agent login on this host in
-// order, one after another. Each account is a folder of its own (Claude
-// Code's and Codex's own setting; for Antigravity, hop's — see
-// lib/agy-accounts.js). Signing in runs the agent's own sign-in on the host;
-// this page shows its link (open it, or copy it into a private window when
-// the browser is signed in to someone else), takes the code a sign-in page
-// may hand back, and says who the account turned out to be — and when it is
-// a login another folder already has.
-//
-// The sign-in's steps open under the account being signed in, in view, and
-// the code box is where the cursor is when the person comes back from the
-// sign-in page (a paste anywhere on the sheet lands in it too): Antigravity's
-// Google page always hands back a code, and nothing else said where it goes.
-
+// One host sign-in at a time. The agent's own form and the active job
+// live inside the account list in Settings, including after a reload.
 type Props = {
-  data: AccountsOverview | null;
-  /** Read the accounts again (after a sign-in or an added folder). */
   reload: (refresh?: boolean) => Promise<void> | void;
-  onClose: () => void;
   onNotice: (text: string) => void;
-  /** Open on this: sign an account in, or add one for an agent. */
-  start?: { agent: AgentKind; dir?: string; add?: boolean } | null;
-};
-
-const ORDER: AgentKind[] = ["claude", "codex", "antigravity"];
-
-// How each agent's sign-in goes, said once above its accounts.
-const HOW: Record<AgentKind, string> = {
-  claude: "Signs in through claude.ai. If the page hands you a code, paste it below.",
-  codex: "Signs in through ChatGPT and finishes in a browser on the Mac running hop.",
-  antigravity: "Signs in with Google, whose page then shows a code to paste here."
 };
 
 const post = (url: string, body: unknown) =>
@@ -57,28 +29,31 @@ const copyText = async (text: string): Promise<boolean> => {
   } catch { return false; }
 };
 
-export const AccountSetup = ({ data, reload, onClose, onNotice, start }: Props) => {
+export const useAccountSetup = ({ reload, onNotice }: Props) => {
   const [job, setJob] = useState<SignInJob | null>(null);
-  const [adding, setAdding] = useState<AgentKind | null>(start?.add ? start.agent : null);
+  const [adding, setAdding] = useState<AgentKind | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  // The account whose Remove is being asked about.
-  const [removing, setRemoving] = useState<string | null>(null);
   const codeRef = useRef<HTMLInputElement | null>(null);
   const alive = useRef(true);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => () => { alive.current = false; }, []);
-  useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
+  const request = useRef(0);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   // A sign-in already running on the host (from another browser, or before a reload).
-  const fetchJob = () => fetch("/api/accounts/signin", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (alive.current && d) setJob(d.job || null); })
-    .catch(() => { /* the next poll tries again */ });
-  useEffect(() => { void fetchJob(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const fetchJob = async (initial = false) => {
+    const seq = ++request.current;
+    try {
+      const r = await fetch("/api/accounts/signin", { cache: "no-store" });
+      const d = r.ok ? await r.json() : null;
+      if (!alive.current || request.current !== seq || !d) return;
+      // Do not reopen a completed sign-in on every visit to Settings.
+      if (!initial || d.job?.state === "running") setJob(d.job || null);
+    } catch { /* the next poll tries again */ }
+  };
+  useEffect(() => { void fetchJob(true); }, []);
 
   // While one runs, follow it; when it ends, read the accounts again.
   const running = job?.state === "running";
@@ -95,6 +70,7 @@ export const AccountSetup = ({ data, reload, onClose, onNotice, start }: Props) 
   }, [job]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const signIn = async (agent: AgentKind, dir: string, withEmail?: string) => {
+    ++request.current;
     setBusy(true);
     setCode(""); setCopied(false);
     const r = await post("/api/accounts/signin", { agent, dir, email: withEmail || undefined });
@@ -103,22 +79,14 @@ export const AccountSetup = ({ data, reload, onClose, onNotice, start }: Props) 
     if (made) setJob(made);
     if (!r.ok) onNotice(typeof r.data.error === "string" ? r.data.error : "Could not start the sign-in");
   };
-  // Opened on an account's Sign in: start it straight away.
-  const started = useRef(false);
-  useEffect(() => {
-    if (started.current || !start?.dir || start.add) return;
-    started.current = true;
-    void signIn(start.agent, start.dir);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
   const addAccount = async (agent: AgentKind) => {
+    if (busy || running) return;
     const slug = accountSlug(name);
     if (!slug) { onNotice("A short name is needed: letters, digits, - or _"); return; }
     setBusy(true);
     const r = await post("/api/accounts/add", { agent, name: slug });
-    setBusy(false);
     const home = r.data.home as { dir?: string } | undefined;
-    if (!r.ok || !home?.dir) { onNotice(typeof r.data.error === "string" ? r.data.error : "Could not add the account"); return; }
+    if (!r.ok || !home?.dir) { setBusy(false); onNotice(typeof r.data.error === "string" ? r.data.error : "Could not add the account"); return; }
     const mail = agent === "claude" ? email.trim() : "";
     setAdding(null); setName(""); setEmail("");
     await reload();
@@ -129,27 +97,23 @@ export const AccountSetup = ({ data, reload, onClose, onNotice, start }: Props) 
   const sendCode = async () => {
     if (!job || !code.trim()) return;
     const r = await post("/api/accounts/signin/input", { id: job.id, text: code.trim() });
-    if (r.ok) { setCode(""); if (r.data.job) setJob(r.data.job as SignInJob); }
+    if (r.ok) { setCode(""); if (r.data.job) { ++request.current; setJob(r.data.job as SignInJob); } }
     else onNotice(typeof r.data.error === "string" ? r.data.error : "That didn't go through");
   };
   const cancel = async () => {
     if (!job) return;
+    ++request.current;
     const r = await post("/api/accounts/signin/cancel", { id: job.id });
-    if (r.data.job) setJob(r.data.job as SignInJob);
+    if (r.data.job) { ++request.current; setJob(r.data.job as SignInJob); }
   };
 
-  const agents = data?.agents;
-  const progress = agents ? setupProgress(agents) : null;
-  const signingIn = (a: Account) => running && job?.dir === a.dir;
-  // The sign-in goes under its account's row; on top only when that row is not listed.
-  const jobRowShown = !!job && !!agents?.[job.agent]?.some((a) => a.dir === job.dir);
   const card = job && (
-    <SignInCard job={job} code={code} setCode={setCode} copied={copied} codeRef={codeRef}
+    <SignInCard key={job.id} job={job} code={code} setCode={setCode} copied={copied} codeRef={codeRef}
                 onCopy={async () => { if (job.url && await copyText(job.url)) { setCopied(true); window.setTimeout(() => setCopied(false), 2000); } else onNotice("Could not copy — select the link instead"); }}
                 onSend={() => { void sendCode(); }} onCancel={() => { void cancel(); }}
                 onAgain={() => { void signIn(job.agent, job.dir); }} onDismiss={() => setJob(null)} />
   );
-  // A code pasted anywhere on the sheet (not into another box) is the code.
+  // A code pasted in Agent accounts (not into another box) is the code.
   const onPaste = (e: React.ClipboardEvent) => {
     if (!job || job.state !== "running" || !codeStepFor(job) || !codeRef.current) return;
     const t = e.target as HTMLElement;
@@ -161,128 +125,36 @@ export const AccountSetup = ({ data, reload, onClose, onNotice, start }: Props) 
     codeRef.current.focus({ preventScroll: true });
   };
 
-  // On the document itself: inside Settings, whose page makes its own frame
-  // for fixed boxes, the sheet centred in that page and its left side went
-  // under the sidebar.
-  return createPortal(
-    <>
-      <div className="acct-setup-backdrop" onClick={onClose} />
-      <div className="acct-setup" role="dialog" aria-modal="true" aria-labelledby="acct-setup-title" tabIndex={-1} ref={rootRef}
-           onPaste={onPaste}
-           onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
-        <header className="acct-setup-head">
-          <div>
-            <h2 id="acct-setup-title">Sign in to your accounts</h2>
-            <p>
-              Each account gets its own folder. Sign each one in once: hop keeps them apart, shows how much of
-              each one's limits is used, and can move a session that runs out to an account with room.
-            </p>
-          </div>
-          <div className="acct-setup-head-side">
-            {progress && progress.total > 0 && (
-              <span className="acct-setup-progress" aria-label={`${progress.signedIn} of ${progress.total} accounts signed in`}>
-                <b>{progress.signedIn}</b> of {progress.total} signed in
-              </span>
-            )}
-            <button type="button" className="set-btn quiet" onClick={onClose} aria-label="Close">Done</button>
-          </div>
-        </header>
-
-        {job && !jobRowShown && card}
-
-        {!agents && <p className="acct-setup-empty">Reading the accounts on this host…</p>}
-
-        {agents && ORDER.map((agent) => {
-          const list = agents[agent] || [];
-          const dupes = sameLogins(list);
-          return (
-            <section key={agent} className="acct-setup-agent" aria-labelledby={`acct-setup-${agent}`}>
-              <div className="acct-setup-agent-head">
-                <h3 id={`acct-setup-${agent}`}>{AGENT_TITLE[agent]}</h3>
-                <span>{HOW[agent]}</span>
-              </div>
-              <ul className="acct-setup-list">
-                {list.map((a) => {
-                  const out = a.login?.loggedIn === false;
-                  const unknown = !a.login;
-                  const dupe = dupes.get(a.dir);
-                  const state = signingIn(a) ? "busy" : out ? "out" : dupe ? "dupe" : unknown ? "unknown" : "in";
-                  return (
-                    <Fragment key={a.dir}>
-                      <li className={`acct-setup-row ${state}`}>
-                        <span className="acct-setup-mark" aria-hidden="true" />
-                        <span className="acct-setup-name">
-                          <b>{a.isDefault ? "default" : a.label}</b>
-                          <code title={a.dir}>{a.dir.replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~")}</code>
-                        </span>
-                        <span className="acct-setup-who">
-                          {state === "busy" ? "Signing in…"
-                            : out ? "Not signed in"
-                            : dupe ? `${accountLine(a)} — same login as ${dupe}`
-                            : unknown ? "Not checked yet"
-                            : accountLine(a) || "Signed in"}
-                        </span>
-                        {!signingIn(a) && removing !== a.dir && (
-                          <span className="acct-setup-acts">
-                            <button type="button" className={"set-btn" + (out || dupe ? " accent" : " quiet")} disabled={busy || running}
-                                    onClick={() => { void signIn(agent, a.dir); }}>
-                              {out ? "Sign in" : dupe ? "Sign in as someone else" : "Sign in again"}
-                            </button>
-                            <RemoveAccountButton account={a} disabled={busy || running} onAsk={() => setRemoving(a.dir)} />
-                          </span>
-                        )}
-                        {removing === a.dir && (
-                          <RemoveAccountAsk account={a} onNotice={onNotice} onCancel={() => setRemoving(null)}
-                                            onRemoved={() => { setRemoving(null); void reload(true); }} />
-                        )}
-                      </li>
-                      {job && job.dir === a.dir && <li className="acct-setup-signin">{card}</li>}
-                    </Fragment>
-                  );
-                })}
-                {!list.length && <li className="acct-setup-row none">{agent === "antigravity" ? "Antigravity (agy) has not run on this host." : "None on this host yet."}</li>}
-              </ul>
-              {adding === agent ? (
-                <form className="acct-setup-add" onSubmit={(e) => { e.preventDefault(); void addAccount(agent); }}>
-                  <label>
-                    <span>Name</span>
-                    <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="work, lab, personal…" maxLength={40}
-                           aria-describedby={`acct-setup-folder-${agent}`} />
-                  </label>
-                  {agent === "claude" && (
-                    <label>
-                      <span>Email (optional)</span>
-                      <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="fills in the sign-in page" />
-                    </label>
-                  )}
-                  <span className="acct-setup-folder" id={`acct-setup-folder-${agent}`}>
-                    {accountSlug(name) ? <>Folder <code>{accountFolder(agent, accountSlug(name))}</code></> : " "}
-                  </span>
-                  <div className="acct-setup-add-actions">
-                    <button type="submit" className="set-btn accent" disabled={busy || running || !accountSlug(name)}>Add and sign in</button>
-                    <button type="button" className="set-btn quiet" onClick={() => { setAdding(null); setName(""); setEmail(""); }}>Cancel</button>
-                  </div>
-                </form>
-              ) : (
-                <button type="button" className="set-btn quiet acct-setup-addbtn" disabled={running || (agent === "antigravity" && !list.length)}
-                        onClick={() => { setAdding(agent); setName(""); setEmail(""); }}>
-                  + Add {agent === "antigravity" ? "an" : "a"} {AGENT_TITLE[agent]} account
-                </button>
-              )}
-            </section>
-          );
-        })}
-
-        <footer className="acct-setup-foot">
-          A sign-in page uses whichever account your browser is signed in to. For a different one, copy the link into a
-          private window, or another browser profile.
-          {" "}Antigravity accounts beyond the default run sandboxed: agy cannot reach the macOS keychain there, so it
-          keeps that login in the account's folder.
-        </footer>
+  const addControl = (agent: AgentKind) => adding === agent ? (
+    <form className="acct-setup-add" aria-label={`Add ${AGENT_TITLE[agent]} account`} onSubmit={(e) => { e.preventDefault(); void addAccount(agent); }}>
+      <label>
+        <span>Name</span>
+        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="work, lab, personal…" maxLength={40}
+               aria-describedby={`acct-setup-folder-${agent}`} />
+      </label>
+      {agent === "claude" && (
+        <label>
+          <span>Email (optional)</span>
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="fills in the sign-in page" />
+        </label>
+      )}
+      <span className="acct-setup-folder" id={`acct-setup-folder-${agent}`}>
+        {accountSlug(name) ? <>Folder <code>{accountFolder(agent, accountSlug(name))}</code></> : " "}
+      </span>
+      {agent === "antigravity" && <span className="acct-setup-folder">Antigravity stores this login in its own folder, separate from the Mac keychain.</span>}
+      <div className="acct-setup-add-actions">
+        <button type="submit" className="set-btn accent" disabled={busy || running || !accountSlug(name)}>Add and sign in</button>
+        <button type="button" className="set-btn quiet" disabled={busy} onClick={() => { setAdding(null); setName(""); setEmail(""); }}>Cancel</button>
       </div>
-    </>,
-    document.body
+    </form>
+  ) : (
+    <button type="button" className="set-btn quiet acct-add" disabled={busy || running || !!adding}
+            onClick={() => { setAdding(agent); setName(""); setEmail(""); }}>
+      Add {agent === "antigravity" ? "an" : "a"} {AGENT_TITLE[agent]} account…
+    </button>
   );
+
+  return { job, running, disabled: busy || running || !!adding, signIn, card, addControl, onPaste };
 };
 
 type CardProps = {
@@ -315,7 +187,7 @@ const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onCan
   const [lookHere, setLookHere] = useState(false);
   const codeNow = running && codeStep && (job.agent === "antigravity" ? job.wantsCode || lookHere : lookHere);
 
-  // A new sign-in: in view, under its account.
+  // A new sign-in comes into view under its account.
   useEffect(() => { cardRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [job.id]);
 
   const focusCode = () => {
@@ -375,7 +247,7 @@ const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onCan
                 <button type="button" className="set-btn" onClick={onCopy}>{copied ? "Copied" : "Copy link"}</button>
               </span>
             ) : <span className="set-note">Waiting for the sign-in link…</span>}
-            {job.url && <span className="set-note">A browser tab may have opened on the host already.</span>}
+            {job.url && <span className="set-note">{job.agent === "codex" && "Finish in a browser on the Mac running Hop. "}To use another login, copy the link into a private window.</span>}
           </li>
           {codeStep && (
             <li className={codeNow ? "now" : ""}>

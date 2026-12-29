@@ -139,6 +139,10 @@ Create multiple independent terminal sessions from the Session Picker (`/session
 - Share a live session between multiple devices
 - Save selected live terminal sessions into a named workspace when you want to reuse them later
 
+The sidebar, session wall and open terminal show how long ago the terminal last produced output, including screen redraws. Hover over the time for the exact local date and time. If a parked session has no live terminal, Hop shows its last completed agent turn when available.
+
+On desktop, small trackpad movements add up to one terminal row at a time. A mouse-wheel notch moves four rows in local scrollback. Spin the wheel to coast, then reverse direction, click or press a key to stop. Full-screen apps control how far their own view moves.
+
 Scratch sessions stay live-only unless you explicitly save them into a workspace. To save reusable definitions from the CLI:
 
 ```bash
@@ -154,6 +158,12 @@ Inspect or remove saved workspace definitions with:
 hop workspace show dev
 hop workspace delete dev
 ```
+
+### Read and reply in Chat
+
+Open **Chat** in a session to read the conversation. **All** includes expandable activity, **Replies** shows the conversation, and **Edits** opens file changes for review. Use the copy button beside a reply to copy its Markdown. Scroll up to pause automatic scrolling, then choose **Latest** or **New activity** to return to the live conversation.
+
+While an agent is busy, **Direct** sends to the terminal immediately and **Queue** waits for the turn to finish. On a computer, Enter uses the selected mode, Shift+Enter adds a line, and Tab queues a draft when the delivery controls are visible. On a touch keyboard, Enter adds a line. Tap **Send** or **Queue** to submit.
 
 ### Drive a Subagent Over MCP
 
@@ -264,6 +274,23 @@ own command line (Claude Code's usage request, Codex's app-server,
 Antigravity's `/quota`); reading it sends no prompt and uses none of the
 limit.
 
+If a Codex login check fails, Hop keeps the last usage reading visible
+and retries the check on the next poll after ten seconds. Only an explicit
+sign-out from Codex marks the account signed out.
+
+**Usage → Limits** and **Settings → Agent accounts** also show paid credits
+before the plan runs out. Codex balances are separate from banked resets.
+Claude can report whether credits are available and this month's spending
+while withholding the prepaid balance. Its monthly spending cap is a
+separate figure.
+
+When Claude hides the balance, choose **Estimate balance** on that login in
+Settings and enter the current balance from [Claude's Usage page](https://claude.ai/settings/usage).
+Hop subtracts subsequent spending and labels the result **Est.** Update the
+balance after a top-up or expiry. The estimate ends at the month boundary,
+when the counter resets, or when Claude reports a balance. It has no effect
+on account switching or billing.
+
 Every account is a folder: Claude Code's and Codex's own setting
 (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`: `~/.claude_work`, `~/.codex_work`, …), and
 hop's for Antigravity, whose login is otherwise one keychain entry for the
@@ -275,13 +302,19 @@ between accounts. `scripts/agy-account` runs agy as the account named in
 `HOP_AGY_HOME` (a session on that account has it set). Background usage
 checks never open a sign-in page.
 
-**Sign in to accounts…** is where they are set up: add an account by name
-and sign each one in. The agent's own sign-in runs on the host; the page
+Add accounts by name under each agent in **Settings → Agent accounts**.
+Use **Sign in** or **Sign in again** on the account itself. The agent's
+sign-in runs on the host. The page
 shows its link (open it, or copy it into a private window when the browser
 is signed in to someone else), takes the code a sign-in page hands back
 (Claude, Antigravity), and says who the account turned out to be — and when
 two folders hold the same login. A session's `⋯` menu moves it to another
 account with its conversation intact; a new session can start on any account.
+
+On macOS, start the Hop daemon from a regular terminal. A named
+Antigravity account blocks the Keychain tool that Claude needs to read
+and save logins. Hop checks for that restriction before starting a daemon.
+An existing daemon remains available to Antigravity sessions.
 
 With **Keep going past a limit** on, a session that stops at its account's
 usage limit is moved to the account in the rotation whose week resets soonest
@@ -300,12 +333,21 @@ while Codex was running. When the new login has room, hop waits for an
 empty prompt, restarts that session in place and resumes the same
 conversation. `HOP_CODEX_RESTART=0` disables this restart.
 
+With **Keep going past a limit** on, hop answers **No** when a failed
+Codex turn asks to notify the workspace owner or request a limit increase.
+It keeps the current model and waits for an empty input box before moving
+the conversation. If the terminal host is unavailable, hop keeps the
+previous account on record and retries once on the next sweep before
+applying the usual cooldown.
+
 When Antigravity shows its quota menu, hop checks whether the last request
 got a reply. If it did and the account has room again, hop closes the menu
 with Escape so queued messages can get through. If the request was blocked,
 hop looks for another eligible account even when the usage meter shows
 capacity. It never selects an upgrade or buys credits. When the conversation
 reopens, hop ignores quota warnings from before the account switch.
+In a short Agent View that hides the prompt, hop closes a recognized quota
+menu with Escape and checks the screen again before deciding what to do.
 
 ### Antigravity conversations hop keeps a copy of
 
@@ -374,9 +416,13 @@ Antigravity marks the beginning as scrolled out of view.
 Before retrying, hop checks the conversation log for the exact message
 since it started typing. If Antigravity already accepted it, hop records
 delivery without typing it again or pressing Enter a second time.
+Hop recognizes tall Antigravity messages even when the lower border is
+blank. It leaves the running task indicators below the input alone.
 In Codex, hop waits for the end of a long message to appear before sending.
-Each step waits for what the screen shows rather than a fixed time, so a
-message reaches an idle agent in about a quarter of a second.
+After a paste, Hop checks the target terminal immediately and again about
+every 16 ms for the first 100 ms. It presses Enter as soon as the check
+passes. A slow redraw gets more time. Codex slash commands still need a
+separate pause so Codex can distinguish Enter from a line break.
 
 One case has no turn end to wait for: a Codex session pursuing a goal
 (`/goal`) starts its next turn the moment the last one ends. A message that
@@ -508,6 +554,20 @@ On the web, every delivery also shows as a small inline card right where
 an Open button that lands the Views reader on that item. Plain terminals
 and the phone see the same delivery as a text box.
 
+Click a link to a view on your Hop to open it in the Views reader, even
+when the link uses the public HTTPS address and you're connected locally.
+On a phone, tap the terminal link and choose **Open link**. For a separate
+tab or window, use ⌘/Ctrl-click or **View actions (•••)**.
+
+In **Views**, select a result to read it in place. On wide screens the
+list stays beside the document. Select **Grid** to browse larger previews.
+Use the arrows to step through the filtered results or click the counter
+to see nearby thumbnails. Click the sender's name to go to their session.
+
+**Reply** opens the conversation over the document. A **New answer** stays
+unread until you open it. Esc closes the conversation first and keeps your
+draft for that view.
+
 HTML, PDF, images, video and markdown all render (markdown is converted at
 serve time — headings, GitHub tables with their alignment, fenced code,
 numbered and nested lists, task boxes, quotes). A PDF opens in hop's own
@@ -519,7 +579,7 @@ in the session's Views list, so it is worth writing properly. Published files
 are grouped **by session**: a result belongs to the conversation that
 produced it.
 
-**Sharing a view.** Press **Share** in the Views reader (or run `hop view
+**Sharing a view.** Choose **View actions (•••) → Share** in the reader (or run `hop view
 --share`) for a public link like `https://<your hop>/shared/<token>`. Anyone
 who has it can open that one view without signing in, while hop is running.
 The link names nothing (no session, no file), shows the newest copy when the

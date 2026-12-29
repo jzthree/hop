@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Account } from "../utils/accounts";
 import { notifyAccountsChanged } from "../utils/accountsChanged";
 
-// Removing an account (Settings → Agent accounts, and the sign-in sheet):
+// Removing an account (Settings → Agent accounts):
 // asked in the row itself, never in a browser dialog. The host takes it out
 // of the lists and the rotation and forgets its login; the folder, with its
 // conversations, is kept in hop's removed-accounts folder. The agent's own

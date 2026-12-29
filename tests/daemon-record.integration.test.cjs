@@ -67,6 +67,33 @@ test('a sandboxed CLI that cannot signal the daemon leaves its record alone', {
   }
 });
 
+test('the agy sandbox cannot start a daemon that loses Claude logins or displace a live one', {
+  skip: process.platform !== 'darwin' || !fs.existsSync(SANDBOX_EXEC) ? 'needs macOS sandbox-exec' : false
+}, async () => {
+  const profile = require('../lib/agy-accounts').sandboxProfile({ keychain: false });
+  const daemon = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+  const { dir, record, env } = await scratchHome(daemon.pid);
+  env.HOP_NO_UPDATE_CHECK = '1';
+  const run = (command) => spawnSync(SANDBOX_EXEC, ['-p', profile, process.execPath, HOP_BIN, command],
+    { env, encoding: 'utf8', timeout: 10000 });
+  try {
+    const before = fs.readFileSync(record, 'utf8');
+    const direct = run('--daemon');
+    assert.equal(direct.status, 1);
+    assert.match(direct.stdout + direct.stderr, /Keychain tool/);
+    assert.equal(fs.readFileSync(record, 'utf8'), before);
+    assert.equal(daemon.exitCode, null);
+    fs.unlinkSync(record);
+    const start = run('start');
+    assert.equal(start.status, 1);
+    assert.match(start.stdout + start.stderr, /Keychain tool/);
+    assert.equal(fs.existsSync(record), false);
+  } finally {
+    daemon.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a record whose daemon is gone is still cleaned up", async () => {
   const gone = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
   const pid = Number(gone.stdout.trim());

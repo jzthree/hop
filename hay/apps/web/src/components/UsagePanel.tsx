@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { actionText, meterNote, paidLine, resetsLine, waitingLine, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { actionText, creditInfo, meterNote, paidLine, resetsLine, waitingLine, type AccountsOverview, type AgentKind } from "../utils/accounts";
 import { accountGroups, accountMark, accountOf, accountPlan, AGENT_ORDER, costLine, costText, folderLabel, meterColumns, shortLabel, shortReset, tokenAccounts, tokens, usageMarks, type TokenReport } from "../utils/usage";
 import { AccountPie, UsageMark } from "./UsageMark";
 
@@ -29,7 +29,7 @@ type Tab = "limits" | "tokens";
 const TAB_KEY = "hop_usage_tab";
 const readTab = (): Tab => { try { return localStorage.getItem(TAB_KEY) === "tokens" ? "tokens" : "limits"; } catch { return "limits"; } };
 
-export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onReload, onClose, onOpenSettings, onOpenSession }: Props) => {
+export const UsagePanel = ({ page = false, data: overview, failed, busy, now, isMac, onReload, onClose, onOpenSettings, onOpenSession }: Props) => {
   const [tab, setTab] = useState<Tab>(readTab);
   const [days, setDays] = useState<1 | 7 | 30>(7);
   const [report, setReport] = useState<TokenReport | null>(null);
@@ -58,11 +58,23 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
     return () => { alive = false; window.clearInterval(t); };
   }, [tab]);
 
+  // The menu bar lists only accounts in rotation. Filter folders before
+  // combining logins so an excluded alias cannot supply a name or reading.
+  const excluded = useMemo(() => new Set(page && overview
+    ? Object.values(overview.agents).flat().filter((a) => a.pooled === false).map((a) => a.dir)
+    : []), [page, overview]);
+  const data = useMemo(() => {
+    if (!overview || !excluded.size) return overview;
+    const agents = { ...overview.agents };
+    for (const kind of AGENT_ORDER) agents[kind] = (agents[kind] || []).filter((a) => !excluded.has(a.dir));
+    return { ...overview, agents };
+  }, [overview, excluded]);
   const marks = useMemo(() => usageMarks(data, now), [data, now]);
   const checked = data ? Math.max(0, ...Object.values(data.agents).flat().map((a) => a.usageAt || 0)) : 0;
   const waiting = data ? waitingLine(data.waiting, now) : "";
   const period = report?.periods.find((p) => p.days === days) || null;
-  const spenders = useMemo(() => (period ? tokenAccounts(period.accounts, data) : []), [period, data]);
+  // Historical totals still include all sessions, even after a login leaves rotation.
+  const spenders = useMemo(() => (period ? tokenAccounts(period.accounts.filter((a) => !excluded.has(a.dir)), data) : []), [period, data, excluded]);
 
   return (
     <>
@@ -89,6 +101,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
             {data && busy && <p className="use-note use-updating">Showing the last reading{checked ? ` (${relativeTime(checked, now)})` : ""}; a new one is being read…</p>}
             {data && (
               <div className="use-grid">
+                {page && !marks.length && <p className="use-note">No accounts in rotation. Choose accounts in Settings.</p>}
                 {AGENT_ORDER.map((agent) => {
                   const list = data.agents[agent] || [];
                   if (!list.length) return null;
@@ -103,12 +116,13 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                         const mark = accountMark(a, now);
                         const out = mark.state === "out";
                         const resets = typeof a.usage?.resets === "number" ? a.usage.resets : 0;
-                        const paid = paidLine(a.usage, now);
+                        const paid = !out && paidLine(a.usage, now);
+                        const credit = !out ? creditInfo(a.usage) : null;
                         const plan = out ? "" : accountPlan(a);
                         const labels = g.folders.map(folderLabel).join(", ");
                         // hop's own names for it (the rotation's lines below use them), unless that is all there is to show.
                         const under = [labels !== g.name ? labels : "", plan].filter(Boolean).join(" · ");
-                        const who = [[g.name, plan].filter(Boolean).join(" · "), resetsLine(a.usage, now), paid,
+                        const who = [[g.name, plan].filter(Boolean).join(" · "), resetsLine(a.usage, now), credit?.detail, paid,
                           mark.state === "stale" && a.usageAt ? `last read ${relativeTime(a.usageAt, now)}` : "", ...g.folders.map((f) => f.dir)].filter(Boolean).join("\n");
                         return (
                           <div key={g.folders[0].dir} className={"use-tr" + (out ? " out" : "")}>
@@ -123,6 +137,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                                   {paid && <span className="use-chip paid" title={paid}>$</span>}
                                   {mark.state === "stale" && <span className="use-chip stale" title="The last reading: the new one has not come back">old</span>}
                                 </span>
+                                {credit?.show && <span className="use-credit" title={credit.detail}>{credit.label}</span>}
                               </span>
                             </div>
                             {out ? (
@@ -225,7 +240,7 @@ export const UsagePanel = ({ page = false, data, failed, busy, now, isMac, onRel
                       const open = s.hopSession && onOpenSession ? () => onOpenSession(s.hopSession!.internalName) : undefined;
                       return (
                         <div key={s.provider + s.id + s.dir} className={"use-table-row" + (open ? " link" : "") + (s.hopSession ? "" : " outside")} onClick={open}
-                             title={[s.cwd, s.models.join(", "), `${TITLE[s.provider]} · ${accountOf(s.dir, data)}`].filter(Boolean).join(" · ")}>
+                             title={[s.cwd, s.models.join(", "), excluded.has(s.dir) ? TITLE[s.provider] : `${TITLE[s.provider]} · ${accountOf(s.dir, data)}`].filter(Boolean).join(" · ")}>
                           <span><i className={`use-dot use-${s.provider}`} />{name}</span>
                           <span>{tokens(s.input + s.output)}</span><span>{costText(s)}</span><span>{relativeTime(s.lastActive, now)}</span>
                         </div>

@@ -107,7 +107,9 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     ${fnSource('codexAuthAt')}
     ${fnSource('reloadCodexLogin')}
     ${fnSource('restartStoppedCodex')}
-    ${fnSource('closeAnsweredAgyQuota')}
+    ${fnSource('closeAgyQuota')}
+    ${fnSource('codexSwitchReady')}
+    ${fnSource('prepareCodexSwitch')}
     const noteAgyAnswer = () => {};
     const accountSweepSoon = () => { soon.n++; };
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
@@ -131,7 +133,13 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     agentUsageCache: new Map(),
     // A reading hop already has: none unless a test gives one, so the sweep reads.
     cachedAgentUsage: (agent, dir) => cached[dir] || null,
-    readRoomComposer: async (name) => { calls.boxReads.push(name); return boxes[name] === undefined ? { state: { found: true, isEmpty: true }, working: false } : boxes[name]; },
+    sleepMs: async () => {},
+    readRoomComposer: async (name) => {
+      calls.boxReads.push(name);
+      const box = boxes[name];
+      if (typeof box === 'function') return box();
+      return box === undefined ? { state: { found: true, isEmpty: true }, working: false } : box;
+    },
     log: (m) => calls.logs.push(m),
     loadAccountsState: () => state,
     listAllSessionEntriesRuntimeFirst: async () => ({ entries }),
@@ -394,6 +402,102 @@ const codexUsage = (percent, { resets = 0, credits = false, expires = null } = {
 const cx = (name, more = {}) => live(name, { agent: 'codex', agentModel: 'gpt-6.2', agentHome: { dir: 'default' }, ...more });
 const codexAccounts = (list) => ({ claude: [], codex: list, antigravity: [] });
 
+const limitDialog = (key) => ({ codexLimitKey: key, working: false, state: { found: false, menu: true } });
+const emptyPrompt = { state: { found: true, isEmpty: true }, working: false };
+function stoppedCodex(screens, extra = {}) {
+  return sweepEnv({
+    entries: [cx('s_1')], stops: { s_1: { ...stopAt(1), text: 'Your workspace is out of credits.' } },
+    byAgent: codexAccounts([account('default', codexUsage(100)), account('other', codexUsage(2))]),
+    boxes: { s_1: () => screens.length > 1 ? screens.shift() : screens[0] }, ...extra
+  });
+}
+
+test('Codex: No, dismiss only a following model offer, move once, then continue once', async () => {
+  const owner = limitDialog('n'), model = limitDialog('\x1b');
+  for (const follow of [[], [model, model]]) {
+    const keys = follow.length ? ['n', '\x1b'] : ['n'];
+    const env = stoppedCodex([owner, owner, ...follow, emptyPrompt]);
+    await env.sweep();
+    await env.sweep();
+    assert.deepEqual(env.calls.typed, keys.map((key) => ['s_1', key]));
+    assert.deepEqual(env.calls.moves, [['s_1', 'other']]);
+    assert.equal(env.calls.continues.length, 1);
+    assert.deepEqual(env.calls.resets, []);
+  }
+});
+
+test('Codex: recheck the failed turn and screen before each key and preserve new drafts and approvals', async () => {
+  const owner = limitDialog('n'), model = limitDialog('\x1b');
+  const approval = { state: { found: false, menu: true } };
+  const draft = { ...emptyPrompt, full: { text: 'draft beyond cursor' } };
+  const stops = { s_1: stopAt(1) };
+  const changed = stoppedCodex([], { stops, boxes: { s_1: () => { delete stops.s_1; return owner; } } });
+  for (const env of [changed, stoppedCodex([owner], { autoSwitch: false }), stoppedCodex([owner], { working: ['s_1'] }),
+    stoppedCodex([owner], { pending: ['s_1'] }), stoppedCodex([approval]), stoppedCodex([owner, draft]),
+    stoppedCodex([owner, approval]), stoppedCodex([owner, { ...owner, working: true }])]) {
+    await env.sweep();
+    assert.deepEqual([env.calls.typed, env.calls.moves, env.calls.continues], [[], [], []]);
+  }
+  for (const after of [[owner], [draft], [approval], [model, approval], [null]]) {
+    const env = stoppedCodex([owner, owner, ...after]);
+    await env.sweep();
+    assert.deepEqual(env.calls.typed, [['s_1', 'n']]);
+    assert.deepEqual([env.calls.moves, env.calls.continues], [[], []]);
+  }
+});
+
+test('Codex: a host outage gets one fast retry, never a continue before a successful switch', async () => {
+  for (const recovers of [true, false]) {
+    const moveResult = { status: 503, body: { error: 'the terminal host is not answering', retryable: true, restarted: false } };
+    const env = stoppedCodex([emptyPrompt], { moveResult });
+    await env.sweep();
+    assert.equal(env.calls.continues.length, 0);
+    if (recovers) Object.assign(moveResult, { status: 200, body: { ok: true, restarted: true } });
+    await env.sweep();
+    await env.sweep();
+    assert.equal(env.calls.moves.length, 2);
+    assert.equal(env.calls.continues.length, recovers ? 1 : 0);
+    assert.equal(env.calls.actions[0].retryNextSweep, true);
+    assert.equal(env.calls.actions[1].retryNextSweep, undefined);
+  }
+});
+
+test('Codex: only commit the new account once the terminal host has accepted the relaunch', async () => {
+  for (const failure of ['preflight', 'launch', null]) {
+    let meta = { accountEnv: { CODEX_HOME: '/old' }, accountAt: 7 };
+    let config = { env: { CODEX_HOME: '/old', OTHER: 'kept' } };
+    const attempts = [];
+    const sw = run(`${fnSource('switchSessionAgentHome')}; switchSessionAgentHome`, {
+      path, os, agentHomesLib, AGENT_BIN: { codex: 'codex' }, AGENT_TITLE: {}, CYAN: '', log: () => {},
+      resolveSessionInternalName: (n) => n, sessionAgentKind: () => 'codex', accountSwitches: new Map(),
+      listAgentHomes: () => [{ dir: '/new', label: 'new' }], sessionAgentHome: () => ({ dir: '/old' }),
+      getSessionConfig: () => config, setSessionConfig: (_, next) => { config = next; },
+      readClaudeSessionMeta: () => meta, writeClaudeSessionMeta: (_, next) => { meta = next; },
+      readTurnInfo: () => ({ sessionId: 'abc' }), codexRootThreadId: (id) => id,
+      codexRolloutCopies: () => ['/old/sessions/abc.jsonl'], codexRolloutRoots: () => ['/old'], codexRolloutSegments: () => [],
+      accountMove: { newestCopy: (a) => a[0], codexForkLineage: async () => [], copyIfNewer() {}, copyCodexGoal() {}, ensureCodexHookTrust() {} },
+      restoreSavedSessions: async (opts) => {
+        assert.equal(meta.accountEnv.CODEX_HOME, '/old');
+        assert.equal(config.env.CODEX_HOME, '/old');
+        if (!opts.dryRun) {
+          attempts.push(opts.codexMove.env.CODEX_HOME);
+          assert.equal(opts.codexMove.stopAt, 123);
+        }
+        if (failure === (opts.dryRun ? 'preflight' : 'launch')) return { restored: [], skipped: [{ reason: 'the terminal host is not answering' }] };
+        return { restored: [{ command: 'codex resume abc' }] };
+      }
+    });
+    const result = await sw('s_1', '/new', { codexStopAt: 123 });
+    assert.deepEqual(attempts, failure === 'preflight' ? [] : ['/new']);
+    assert.equal(result.status, failure ? 503 : 200);
+    assert.equal(result.body.restarted, !failure);
+    assert.equal(meta.accountEnv.CODEX_HOME, failure ? '/old' : '/new');
+    assert.equal(config.env.CODEX_HOME, meta.accountEnv.CODEX_HOME);
+    assert.equal(config.env.OTHER, 'kept');
+    if (failure) assert.equal(meta.accountAt, 7);
+  }
+});
+
 test('a running Codex still on the exhausted workspace reloads the new login before continuing', async () => {
   const stop = { at: NOW - 60_000, text: 'Your workspace is out of credits.', codexPlan: 'sci' };
   const codex = { startedAt: NOW - 3600_000, authAt: NOW - 120_000 };
@@ -449,6 +553,26 @@ test('a known workspace switch on the same plan leaves the old reset time behind
   assert.equal(env.calls.restores.length, 1);
   assert.equal(env.calls.continues.length, 1);
   assert.equal(agentUsage.stopResetsAt({ text: env.calls.actions[0].why }), null);
+});
+
+test('credit estimates follow a login across aliases without changing the readings used for rotation', () => {
+  let saved = 0;
+  const show = run(`${fnSource('showCreditEstimates')}; showCreditEstimates`, { agentUsage, saveAccountsState() { saved++; } });
+  const at = Date.now();
+  const login = { email: 'test@example.org', org: 'acct', loggedIn: true };
+  const account = (value) => ({ login, usageAt: at, usage: { spend: { canPay: true, enabled: true, used: { value, unit: 'USD' } } } });
+  const state = { creditRefs: [agentUsage.creditReference(account(1), 20, at)] };
+  const a = account(5), alias = account(5), other = { ...account(5), login: { ...login, org: 'other' } };
+  const cached = a.usage;
+  show([a, alias, other], state);
+  assert.equal(a.usage.spend.estimate.value, 16);
+  assert.equal(alias.usage.spend.estimate.value, 16);
+  assert.equal(other.usage.spend.estimate, undefined);
+  assert.equal(cached.spend.estimate, undefined);
+  assert.equal(saved, 0);
+  show([account(0)], state);
+  assert.equal(state.creditRefs.length, 0);
+  assert.equal(saved, 1);
 });
 
 test('the Codex reading keeps the banked resets, when they expire, and the paid credits', () => {
@@ -866,6 +990,11 @@ const starterScreen = quotaScreen.replace('Google AI Ultra', 'Antigravity Starte
 const bestPlanScreen = quotaScreen.replace('(Google AI Ultra)', '(Google AI Ultra)\r\nYou are subscribed to the best Google AI plan.')
   .replace('Not now', 'Not now\r\n  Wait until quota resets 10:21 AM');
 
+const compactQuota = [
+  ' ◆ Agent View', '  ● Current conversation', ' ? all keys · alt+[ list', '─'.repeat(80),
+  ' ◆ Current conversation', '', quotaScreen.slice(quotaScreen.indexOf('> Add AI credits'))
+].join('\r\n');
+
 test('an Antigravity login that answered after its quota notice is in use again', () => {
   const step = (at, extra = {}) => JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', created_at: new Date(at).toISOString(), ...extra });
   const at = Math.floor(Date.now() / 1000) * 1000 - 3600_000; // the notice
@@ -938,6 +1067,12 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   assert.ok(starter?.quotaMenu && !starter.answered);
   data = '\x1b[?25l' + bestPlanScreen;
   assert.ok((await read('s_1'))?.quotaMenu, 'a line about the plan above the first offer');
+  data = '\x1b[?25l' + compactQuota;
+  assert.equal((await read('s_1')).agentViewTitle, '◆ Current conversation');
+  for (data of [compactQuota, data.replace('Agent View', 'Transcript'), data.replace('Add AI credits', 'Allow'),
+    data.replace('  Not now', '> Not now'), data.replace('esc Close', 'esc Cancel'), data + '\r\n> draft']) {
+    assert.equal(await read('s_1'), null);
+  }
   for (data of [quotaScreen, raw.replace('>', '> draft'), raw.replace('esc Close', 'esc Cancel'), raw.replace('Switch model', 'Other choice'),
     raw + '\r\n\r\n> new input', 'An article about quota limit reached', '> Allow\r\n  Deny\r\n↑/↓ Navigate  enter Select  esc Close']) {
     assert.equal(await read('s_1'), null);
@@ -945,6 +1080,20 @@ test('Antigravity quota menu: only the live picker, with an empty prompt and mat
   data = raw;
   sessionId = 'thread-b';
   assert.equal(await read('s_1'), null);
+  data = '\x1b[?25l' + compactQuota;
+  assert.equal(await read('s_1'), null);
+});
+
+test('Antigravity in compact Agent View closes the picker before deciding whether to move', async () => {
+  const stop = { ...agentUsage.agyLimitStop(compactQuota), screen: true, at: NOW - 1000, answered: false };
+  const env = agyEnv({ entries: [onGemini('s_1')], stops: { s_1: stop }, accounts: [] });
+  await env.sweep();
+  assert.deepEqual(env.calls.typed, [['s_1', '\x1b']]);
+  assert.deepEqual(env.calls.moves, []);
+  assert.deepEqual(env.calls.continues, []);
+  const notice = "⚠ You've reached your Google AI Ultra quota limit. Resets 4:59 PM.\r\nAdd AI credits:\r\n" +
+    'Error ID: 12345678-abcd-4000-8000-123456789abc-1311\r\n─'.padEnd(80, '─') + '\r\n>';
+  assert.equal(agentUsage.agyLimitStop(notice)?.errorStep, 1311);
 });
 
 test('Antigravity: a replayed error does not block the login a session moved to', async () => {
@@ -1016,17 +1165,17 @@ test('Antigravity quota menu: never press Escape if the screen or turn changed w
   const stop = { quotaMenu: true, answered: true, at: NOW };
   const keys = [], closed = [];
   let live;
-  const close = run(`${fnSource('closeAnsweredAgyQuota')}; closeAnsweredAgyQuota`, {
+  const close = run(`${fnSource('closeAgyQuota')}; closeAgyQuota`, {
     attachTerminalApiClient: async () => ({ id: 'client', adapter: {} }),
     closeTerminalApiEntry: (id) => closed.push(id),
     agySessionLimitStop: async () => live,
     sendTerminalInput: async (_, key) => keys.push(key)
   });
-  for (live of [null, { ...stop, at: NOW + 1 }, { ...stop, answered: false }]) {
+  for (live of [null, { ...stop, at: NOW + 1 }, { ...stop, answered: false }, { ...stop, agentViewTitle: '◆ Other' }]) {
     assert.equal(await close('s_1', 'test', stop), false);
   }
   assert.deepEqual(keys, []);
-  assert.equal(closed.length, 3);
+  assert.equal(closed.length, 4);
 });
 
 test('Antigravity, off unless turned on: a Gemini session with no Gemini usage on any login waits — the Claude Code setting is not it', async () => {

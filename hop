@@ -25,6 +25,7 @@ const { snapshotFromMetas, planRefiles, pruneList, snapshotFileName } = require(
 const recentlyClosed = require('./lib/recently-closed');
 const messageLog = require('./lib/message-log');
 const answers = require('./lib/answers');
+const sessionChat = require('./lib/session-chat');
 const rolloutFile = require('./lib/codex-rollout');
 const nebulaRelay = require('./lib/nebula-relay');
 const notebookView = require('./lib/notebook-view');
@@ -3135,6 +3136,18 @@ function ownAddresses(req) {
     add(getDomainConfig()?.hostname);
     add(req?.headers?.host);
     return [...set];
+}
+
+// The CLI's address can differ from the page's (especially on the Mac).
+// Include these names in the page so even the first click can use the reader.
+function viewHosts() {
+    const hosts = new Set();
+    const canonical = getCanonicalHost();
+    for (const address of [canonical && `https://${canonical}`, currentPublicUrl || isServerRunning()?.url]) {
+        if (!address) continue;
+        try { hosts.add(new URL(address).hostname); } catch { /* no public address yet */ }
+    }
+    return [...hosts];
 }
 
 /**
@@ -6917,7 +6930,7 @@ function listAgyHomes(opts) {
 // in well under a second; cached for two minutes. Two roots can hold the
 // SAME account (a copy of a config dir), and a root can be logged out —
 // the wall shows both before anyone switches a session into it.
-const agentLoginCache = new Map(); // `${agent}:${dir}` -> { at, value }
+const agentLoginCache = new Map(); // `${agent}:${dir}` -> { at, value } or { pending }
 let agentBinCache = null;
 function agentBinary(agent) {
     if (!agentBinCache) agentBinCache = {};
@@ -6977,29 +6990,38 @@ function probeAgentLogin(agent, home) {
     if (agent === 'antigravity') return Promise.resolve(agyLoginFromReading(home.dir));
     const key = `${agent}:${home.dir}`;
     const hit = agentLoginCache.get(key);
-    if (hit && Date.now() - hit.at < 120_000) return Promise.resolve(hit.value);
+    if (hit?.pending) return hit.pending;
+    if (hit && Date.now() - hit.at < (hit.value ? 120_000 : 10_000)) return Promise.resolve(hit.value);
     const bin = agentBinary(agent);
     if (!bin) return Promise.resolve(null);
-    const env = { ...process.env };
+    const env = usageProbeEnv();
     const varName = agentHomesLib.ENV_VAR[agent];
     if (home.isDefault) delete env[varName]; else env[varName] = home.dir;
     const args = agent === 'claude' ? ['auth', 'status'] : ['login', 'status'];
-    return new Promise((resolve) => {
+    const pending = new Promise((resolve) => {
         execFile(bin, args, { env, timeout: 8000, encoding: 'utf8' }, (err, stdout, stderr) => {
-            const out = `${stdout || ''}${stderr || ''}`;
             let value = null;
             if (agent === 'claude') {
                 try {
+                    const out = `${stdout || ''}${stderr || ''}`;
                     const j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
-                    value = { loggedIn: j.loggedIn === true, email: typeof j.email === 'string' ? j.email : null, plan: j.planTier || j.subscriptionType || null, org: loginOrgDigest(j.orgId) };
+                    if (typeof j.loggedIn === 'boolean') {
+                        value = { loggedIn: j.loggedIn, email: typeof j.email === 'string' ? j.email : null, plan: j.planTier || j.subscriptionType || null, org: loginOrgDigest(j.orgId) };
+                    }
                 } catch (e) { value = null; }
-            } else if (out.trim()) {
-                value = { loggedIn: /logged in/i.test(out) && !/not logged in/i.test(out), email: null, org: codexWorkspaceOf(home.dir) };
+            } else {
+                const loggedIn = agentSignin.codexLoginStatus(stdout, stderr, err);
+                if (loggedIn !== null) value = { loggedIn, email: null, org: codexWorkspaceOf(home.dir) };
             }
-            agentLoginCache.set(key, { at: Date.now(), value });
             resolve(value);
         });
+    }).catch(() => null);
+    agentLoginCache.set(key, { pending });
+    // A sign-in or removal can invalidate the check while it is running.
+    pending.then((value) => {
+        if (agentLoginCache.get(key)?.pending === pending) agentLoginCache.set(key, { at: Date.now(), value });
     });
+    return pending;
 }
 async function listAgentHomesWithLogins() {
     const all = listAgentHomes();
@@ -7036,6 +7058,7 @@ function loadAccountsState() {
         keepLast: Array.isArray(s?.keepLast) ? s.keepLast.filter((e) => e && typeof e.dir === 'string' && typeof e.agent === 'string') : [],
         // Which login each folder was last seen with, and since when.
         logins: s?.logins && typeof s.logins === 'object' && !Array.isArray(s.logins) ? s.logins : {},
+        creditRefs: Array.isArray(s?.creditRefs) ? s.creditRefs.filter((r) => r && Number.isFinite(r.at) && r.used) : [],
         // Banked resets are spent at most one every this many hours (0 = as needed).
         resetGapHours: Number.isFinite(s?.resetGapHours) && s.resetGapHours > 0 ? Math.min(168, s.resetGapHours) : 0,
         // A Claude Code session whose model has no room on any account goes
@@ -7362,8 +7385,10 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
             } else reading = await readAgentUsage(agent, h, maxAgeMs);
         }
         const usage = reading?.usage || null;
+        // Keep old meters visible, but a stale Codex reading cannot confirm a login.
+        const confirmsLogin = usage && (agent !== 'codex' || (usage.email && Date.now() - reading.at <= USAGE_MAX_AGE_MS));
         const login = reading?.signedOut ? { loggedIn: false, email: null }
-            : h.login || (usage ? { loggedIn: true, email: usage.email || null } : null);
+            : h.login || (confirmsLogin ? { loggedIn: true, email: usage.email || null } : null);
         return {
             agent, dir: h.dir, label: h.label, isDefault: h.isDefault,
             login: login ? { loggedIn: login.loggedIn === true, email: login.email || usage?.email || null, org: login.org || (agent === 'codex' ? codexWorkspaceOf(h.dir) : null) } : null,
@@ -7707,7 +7732,7 @@ function startSignIn(agent, dir, { email = null } = {}) {
         if (agent === 'antigravity') { endSignIn(job, 'failed', 'agy stopped before the sign-in finished'); return; }
         job.confirming = exitCode === 0;
         if (exitCode === 0) confirmSignIn(job, home).catch((e) => endSignIn(job, 'failed', e?.message || 'could not confirm the sign-in'));
-        else endSignIn(job, 'failed', `${agent} login stopped (exit ${exitCode})`);
+        else endSignIn(job, 'failed', agentSignin.loginFailure(agent, job.raw, exitCode));
     });
     // agy stays open once signed in (it is an agent): its log says when.
     if (agent === 'antigravity') {
@@ -7880,12 +7905,16 @@ async function agySessionLimitStop(internalName) {
             }
         }
         if (stop?.quotaMenu) {
-            // Confirm the live picker and an empty box above it. Never
-            // replace a draft, a running turn or a secondary agent's thread.
+            // A relaunch requires a visible empty prompt. In compact Agent
+            // View we can only dismiss the picker, then inspect the prompt.
             const box = await composerLib.readComposerFromSerialized(d.data, d.cols, d.rows, { cursorGhost: false, greyGhost: true });
-            if (!box?.state.menu || !box.cursorHidden || !agentUsage.agyLimitStop(box.screen.join('\n'))?.quotaMenu) return null;
-            const title = box.screen.findIndex((l) => /^\s*Antigravity CLI\s+quota limit reached/i.test(l));
-            if (title < 2 || box.screen[title - 2].trim() !== '>' || !/^\s*─+\s*$/.test(box.screen[title - 1]) || screenSaysWorking(box.screen.join('\n'))) return null;
+            if (!box?.state.menu || !box.cursorHidden || screenSaysWorking(box.screen.join('\n'))) return null;
+            const shown = agentUsage.agyLimitStop(box.screen.join('\n'));
+            if (!shown?.quotaMenu || shown.agentViewTitle !== stop.agentViewTitle) return null;
+            if (!stop.agentViewTitle) {
+                const title = box.screen.findIndex((l) => /^\s*Antigravity CLI\s+quota limit reached/i.test(l));
+                if (title < 2 || box.screen[title - 2].trim() !== '>' || !/^\s*─+\s*$/.test(box.screen[title - 1])) return null;
+            }
             const rec = readAgyRecord(internalName);
             if (!rec) return null;
             const prompt = JSON.parse(readCached(path.join(CLAUDE_SESSIONS_DIR, `${internalName}.prompt`)));
@@ -7904,17 +7933,47 @@ async function agySessionLimitStop(internalName) {
 }
 // The selected option opens billing. Only Escape closes the stale picker
 // without selecting anything. Re-read after attaching in case it changed.
-async function closeAnsweredAgyQuota(session, name, stop) {
+async function closeAgyQuota(session, name, stop) {
     const client = await attachTerminalApiClient(session, name, { actor: 'system', label: 'quota', typeOnly: true });
     try {
         if (client.adapter.ready && !await Promise.race([client.adapter.ready, sleepMs(4000)])) return false;
         const live = await agySessionLimitStop(session);
-        if (!live?.quotaMenu || !live.answered || live.at !== stop.at) return false;
+        if (!live?.quotaMenu || live.at !== stop.at || live.agentViewTitle !== stop.agentViewTitle
+            || live.answered !== stop.answered || (!live.answered && !live.agentViewTitle)) return false;
         await sendTerminalInput(client, '\x1b');
         return true;
     } finally {
         closeTerminalApiEntry(client.id);
     }
+}
+function codexSwitchReady(box, session, stopAt) {
+    return !!box?.state?.found && box.state.isEmpty && !box.working && !box.state.menu && !box.full?.text?.trim() &&
+        loadAccountsState().autoSwitch && sessionLimitStop(session, 'codex')?.at === stopAt;
+}
+// A limit can leave two successive dialogs in place of the input box.
+// Check both the failed turn and the current screen again after attaching.
+async function prepareCodexSwitch(session, name, stop) {
+    const stillStopped = () => loadAccountsState().autoSwitch && sessionLimitStop(session, 'codex')?.at === stop.at;
+    let box = await readRoomComposer(session, 'codex');
+    if (box?.codexLimitKey && !box.working && stillStopped()) {
+        const client = await attachTerminalApiClient(session, name, { actor: 'system', label: 'usage limit', typeOnly: true });
+        try {
+            if (client.adapter.ready && !await Promise.race([client.adapter.ready, sleepMs(4000)])) return false;
+            for (const key of ['n', '\x1b']) {
+                if (box?.codexLimitKey !== key) continue;
+                const live = await readRoomComposer(session, 'codex');
+                if (live?.codexLimitKey !== key || live.working || !stillStopped()) return false;
+                await sendTerminalInput(client, key);
+                await sleepMs(350);
+                box = await readRoomComposer(session, 'codex');
+                if (box?.codexLimitKey === key) return false;
+                log(`[account] ${name}: ${key === 'n' ? 'declined the Codex workspace owner request' : 'kept the current Codex model'}`, CYAN);
+            }
+        } finally {
+            closeTerminalApiEntry(client.id);
+        }
+    }
+    return codexSwitchReady(box, session, stop.at);
 }
 // An Antigravity session hop put on another model (state.bridged), whose turn
 // there ended in an error agy gave up on — a conversation that model cannot
@@ -8405,6 +8464,13 @@ async function runAccountSweep() {
             if (continuePending(entry.internalName, stop.at)) continue;
             if (acted) { waiting.push({ session: entry.internalName, name, agent: entry.agent, reason: 'next in line', until: null }); continue; }
             const agent = entry.agent;
+            if (stop.quotaMenu && stop.agentViewTitle) {
+                if (await closeAgyQuota(entry.internalName, name, stop)) {
+                    log(`[account] ${name}: closed Antigravity's quota menu in Agent View`, CYAN);
+                    acted = true;
+                }
+                continue;
+            }
             if (!accountsBy[agent]) {
                 // Readings taken after the newest stop, and no older than two minutes.
                 const newest = stopped.filter((s) => s.entry.agent === agent).reduce((m, s) => Math.max(m, s.stop.at), 0);
@@ -8415,6 +8481,10 @@ async function runAccountSweep() {
             // On another model for want of room: back on its own wherever that has room again.
             const rules = rulesFor(agent);
             const bridge = agent === 'claude' || agent === 'antigravity' ? (loadAccountsState().bridged || {})[entry.internalName] || null : null;
+            if (agent === 'codex' && !stop.notServed && !await prepareCodexSwitch(entry.internalName, name, stop)) {
+                waiting.push({ session: entry.internalName, name, agent, reason: 'waiting for Codex to be idle at an empty prompt', until: null });
+                continue;
+            }
             let plan = null, back = null;
             if (stop.error && !bridge) continue; // no longer hop's to put back
             if (bridge) {
@@ -8464,7 +8534,7 @@ async function runAccountSweep() {
             }
             if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
             if (plan.action === 'dismiss') {
-                if (await closeAnsweredAgyQuota(entry.internalName, name, stop)) {
+                if (await closeAgyQuota(entry.internalName, name, stop)) {
                     log(`[account] ${name}: closed Antigravity's quota menu after its reply finished`, CYAN);
                     acted = true;
                 }
@@ -8505,10 +8575,11 @@ async function runAccountSweep() {
                 log(`[account] ${name}: ${plan.reload ? 'Codex has the current login' : 'its account has room again'} — told to continue`, CYAN);
                 acted = true;
             } else if (plan.action === 'move') {
-                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
+                const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { codexStopAt: agent === 'codex' && !stop.notServed ? stop.at : null, why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true && r.body.restarted !== false;
-                // A move that did not happen still counts as a try: the next one waits its turn.
-                recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
+                // Give a transient host outage one retry before the usual cooldown.
+                const retry = !ok && r.body?.retryable && !history.some((h) => h.retryNextSweep && Date.now() - h.at < rules.cooldownMs);
+                recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', ...(retry ? { retryNextSweep: true } : {}), session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
                 if (ok) {
                     if (!stop.answered) queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
                         : stop.notServed ? "Continue where you left off: your last turn was refused, so act on the message before this one. (hop moved this session to another account, since its last one's plan does not run its model.)"
@@ -8805,10 +8876,31 @@ async function runCodexSignInSweep() {
     }
 }
 
+// A display-only estimate. Keep it out of the cached provider response and
+// all rotation decisions. An authoritative reading supersedes a manual one.
+function showCreditEstimates(accounts, state) {
+    const now = Date.now();
+    for (const ref of state.creditRefs) {
+        const matches = accounts.filter((a) => a.login?.loggedIn && a.login.email === ref.email && a.login.org === ref.org);
+        const latest = matches.filter((a) => a.usage?.spend).sort((a, b) => b.usageAt - a.usageAt)[0];
+        if (!latest || latest.usageAt < ref.at || now - latest.usageAt > 5 * 60_000) continue;
+        if (!agentUsage.estimatedBalance(latest, ref, now)) {
+            state.creditRefs = state.creditRefs.filter((r) => r !== ref);
+            saveAccountsState();
+            continue;
+        }
+        for (const a of matches) {
+            const estimate = agentUsage.estimatedBalance(a, ref, now);
+            if (estimate) a.usage = { ...a.usage, spend: { ...a.usage.spend, estimate } };
+        }
+    }
+}
+
 /** What the Accounts page shows. */
 async function accountsOverview({ refresh = false, cached = false } = {}) {
     const state = loadAccountsState();
     const agents = await listAccounts({ maxAgeMs: refresh ? 0 : USAGE_MAX_AGE_MS, cachedOnly: cached && !refresh });
+    showCreditEstimates(agents.claude, state);
     const label = (agent, dir) => (agents[agent] || []).find((a) => a.dir === dir)?.label || path.basename(dir || '');
     return {
         autoSwitch: state.autoSwitch,
@@ -10795,7 +10887,11 @@ async function runTrustSweep() {
                 // The dialog of a claude that is running, not one left on screen after it exited.
                 const recId = readClaudeSessionRecord(e.internalName)?.sessionId;
                 const fg = getRuntimeSessionMetadata(e.internalName)?.foregroundProcess;
-                if (!((!!recId && claudeProcessRunning(recId)) || (!!fg && !isShellProcName(fg)))) continue;
+                if (!fg || isShellProcName(fg)) {
+                    if (!recId || !await claudeProcessRunning(recId)) continue;
+                    const fresh = (await readRoomComposer(e.internalName, e.agent))?.claudeTrust;
+                    if (!fresh || fresh.asked !== trust.asked || fresh.input !== trust.input || fresh.ours !== trust.ours) continue;
+                }
             }
             const name = e.displayName || e.internalName;
             if (!trust.ours) {
@@ -11069,10 +11165,19 @@ async function replaceFlaggedSession(internalName, name, count) {
     log(`[safeguard] ${display}: flagged ${count} times — replaced by a fresh Claude session on the condensed conversation (${fresh}${named ? `, named ${display}` : `, named ${r.body.name}`}); the flagged one is killed (bring back: hop closed back ${aside})${moved ? `; ${moved} waiting message(s) moved to it` : ''}`, CYAN);
     return { replaced: true, count, internalName: fresh, name: named ? display : r.body.name, killedAs: aside };
 }
+// A delivery reads the same box several times. Ask the live host for just
+// that screen. Rediscover hosts and enumerate rooms only if necessary.
+async function readComposerScreen(internalName) {
+    if (isExternalTerminalBackend() && hayHostState && isProcessAlive(hayHostState.pid)) {
+        const screen = await fetchHayRoomSerializedScreen(internalName, 2000);
+        if (screen) return screen;
+    }
+    const res = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
+    return res?.data;
+}
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
-        const hostRes = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
-        const d = hostRes?.data;
+        const d = await readComposerScreen(internalName);
         if (!d || typeof d.data !== 'string') return null;
         // agy shows no ghost suggestions, and its cursor is no boundary: 1.5
         // parked it ON the last character typed (1.5.9 shows the insertion
@@ -11107,6 +11212,14 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // suggestion in an empty box), so a first-run screen is never a box to type in.
         const claudeFirstRun = agent === 'claude' && !!r ? claudeFirstRunLib.firstRunStep(now, { theme: claudeThemePreference() }) : null;
         if (r && claudeFirstRun) return { ...r, state: { ...r.state, found: false }, working: false, agyWelcome, claudeFirstRun };
+        // Reserve the owner question for rotation. The ordinary model offer
+        // still has its usual handler when no turn has failed at a limit.
+        if (agent === 'codex' && r?.cursorHidden) {
+            const key = standingAnswers.codexLimitKey(r.screen);
+            if (key === 'n' || (key && loadAccountsState().autoSwitch && sessionLimitStop(internalName, 'codex'))) {
+                return { ...r, state: { ...r.state, found: false, menu: true }, working: screenSaysWorking(r.screen.join('\n')), codexLimitKey: key };
+            }
+        }
         // A question with a standard answer (lib/standing-answers.js): Claude
         // Code's usage-limit question, Codex's which-folder and paused-goal
         // questions. Read by column: Codex draws some over its transcript.
@@ -11341,6 +11454,7 @@ function ownBoxSent(cb, ownBox, entry) {
 }
 async function clearOwnText(entry, internalName, message) {
     let last = null;
+    let triedBackspace = false;
     for (let round = 0; round < 40; round++) {
         const r = await readRoomComposer(internalName);
         if (!r || !r.full.found) return false;
@@ -11349,8 +11463,13 @@ async function clearOwnText(entry, internalName, message) {
         if (box && !solid(message).includes(box) && !r.full.collapsed) return false;
         // One key per write, well apart: keys that arrive together can be read
         // by an app as one pasted string instead of keys.
-        if (last !== null && last === r.full.text) {
-            for (let i = 0; i < Math.min(800, r.full.text.length + 4); i++) { sendTerminalInput(entry, '\x7f'); await sleepMs(30); }
+        if (triedBackspace || (last !== null && last === r.full.text)) {
+            // A status line mistaken for input used to cost 40 rounds of
+            // backspaces, delaying every other session in this sweep.
+            if (triedBackspace && last === r.full.text) return false;
+            const count = Math.min(triedBackspace ? 80 : 12, r.full.text.length + 4);
+            for (let i = 0; i < count; i++) { sendTerminalInput(entry, '\x7f'); await sleepMs(30); }
+            triedBackspace = true;
         } else {
             sendTerminalInput(entry, '\x05');
             await sleepMs(150);
@@ -11615,8 +11734,9 @@ async function whenAllTypedIn(session, agent, typed, first) {
     let r = first;
     const t0 = Date.now(), until = t0 + AGY_TYPED_IN_WAIT_MS;
     while (!whole(r) && Date.now() < until) {
-        // Often while a short message lands; less once it is a long one.
-        await sleepMs(Date.now() - t0 < 1500 ? BOX_POLL_MS : 300);
+        // Catch the first repaint after a paste, then back off on slow screens.
+        const elapsed = Date.now() - t0;
+        await sleepMs(elapsed < 100 ? 16 : elapsed < 1500 ? BOX_POLL_MS : 300);
         r = await readRoomComposer(session, agent) || r;
     }
     return r;
@@ -12549,7 +12669,7 @@ function accountEnvForLaunch(launchCmd, homeDir) {
  * the session's env are re-pinned, and the session restarts through
  * restore. Nothing changes while the agent is mid-turn.
  */
-async function switchSessionAgentHome(name, homeDir, { why = null, prepare = null } = {}) {
+async function switchSessionAgentHome(name, homeDir, { why = null, prepare = null, codexStopAt = null } = {}) {
     const internalName = resolveSessionInternalName(name, name);
     if (!internalName) return { status: 404, body: { error: 'No such session' } };
     const agent = sessionAgentKind(internalName);
@@ -12570,6 +12690,13 @@ async function switchSessionAgentHome(name, homeDir, { why = null, prepare = nul
         if (isBusy(probe)) probe = await look();
     }
     if (isBusy(probe)) return { status: 409, body: { error: `${getSessionDisplayName(internalName) || internalName} is mid-turn — switch accounts when it is idle` } };
+    const codexFailure = (result) => {
+        const error = result?.skipped?.[0]?.reason || result?.restored?.[0]?.warning || 'Codex could not resume its conversation';
+        const retryable = /^(the terminal host is not answering|Hay host request timeout|connect ECONNREFUSED\b|socket hang up)/.test(error);
+        return { status: retryable ? 503 : 409, body: { error, retryable, restarted: false } };
+    };
+    const target = probe?.restored?.[0];
+    if (agent === 'codex' && (!target?.command?.startsWith(`${AGENT_BIN.codex} resume `) || target.warning)) return codexFailure(probe);
 
     // The copy as the session last wrote it (the largest: a conversation only
     // grows), over any older one an earlier stay left in the target.
@@ -12645,20 +12772,28 @@ async function switchSessionAgentHome(name, homeDir, { why = null, prepare = nul
     // …and its durable meta, which outlives the daemon (withDurableAccountEnv).
     const accountEnv = { [varName]: home.isDefault ? null : home.dir };
     if (agent === 'antigravity') accountEnv.HOP_AGY_LAUNCHER = home.isDefault ? null : AGY_LAUNCHER;
-    writeClaudeSessionMeta(internalName, { ...(readClaudeSessionMeta(internalName) || {}), accountEnv, accountAt: Date.now() });
-    const base = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName);
-    if (base) setSessionConfig(internalName, { ...base, env: Object.keys(env).length ? env : undefined, updatedAt: new Date().toISOString() });
+    const saveAccount = () => {
+        writeClaudeSessionMeta(internalName, { ...(readClaudeSessionMeta(internalName) || {}), accountEnv, accountAt: Date.now() });
+        const base = getSessionConfig(internalName) || getEffectiveSessionConfig(internalName);
+        if (base) setSessionConfig(internalName, { ...base, env: Object.keys(env).length ? env : undefined, updatedAt: new Date().toISOString() });
+    };
+    // Codex resumes from argv. Supply the new environment just for that
+    // launch, and remember the account only once the host has accepted it.
+    const codexMove = agent === 'codex' ? { session: internalName, env, command: target.command, stopAt: codexStopAt } : null;
+    if (!codexMove) saveAccount();
 
     const since = Date.now();
     accountSwitches.set(internalName, { to: home.isDefault ? 'default' : home.label, agent: AGENT_TITLE[agent] || agent, why, since });
     let result;
     try {
-        result = await restoreSavedSessions({ includeAgents: true, only: [internalName], replaceIdleAgent: true });
+        result = await restoreSavedSessions({ includeAgents: true, only: [internalName], replaceIdleAgent: true, codexMove });
     } finally {
         // A moment more, for a page that asks just as the new terminal opens.
         setTimeout(() => { if (accountSwitches.get(internalName)?.since === since) accountSwitches.delete(internalName); }, 2000).unref?.();
     }
     const restarted = (result?.restored || []).length > 0;
+    if (codexMove && !restarted) return codexFailure(result);
+    if (codexMove) saveAccount();
     log(`[account] ${internalName} (${agent}) → ${home.label} (${home.dir})${restarted ? ', relaunched' : ''}`, CYAN);
     return { status: 200, body: { ok: true, home, moved, restarted, skipped: result?.skipped || [] } };
 }
@@ -13180,22 +13315,9 @@ function recordRestoreExpectations(planned) {
 // session is up — no matter what the screen or foreground name say. This is
 // what stops the reconciler from nagging (or, guarded elsewhere, re-driving)
 // a claude that has been running fine for an hour (angler, lightscope).
-let claudeProcListCache = { at: 0, text: '' };
-/** The claude processes holding conversation `sessionId` ([{ pid, tty }]); a fork of it is not one (lib/claude-procs.js). */
-function claudeProcessesFor(sessionId) {
-    if (!sessionId) return [];
-    const now = Date.now();
-    if (now - claudeProcListCache.at > 3000) {
-        try {
-            // One cheap snapshot of every claude argv, cached for a few
-            // seconds so a whole sweep costs one ps, not one per session.
-            claudeProcListCache = { at: now, text: execFileSync('ps', ['-axo', 'pid=,tty=,command='], { encoding: 'utf8', timeout: 4000 }) };
-        } catch (e) { claudeProcListCache = { at: now, text: '' }; }
-    }
-    return claudeProcs.resumeProcesses(claudeProcListCache.text, sessionId);
-}
-function claudeProcessRunning(sessionId) {
-    return claudeProcessesFor(sessionId).length > 0;
+const claudeProcessesFor = claudeProcs.createResumeLookup();
+async function claudeProcessRunning(sessionId) {
+    return (await claudeProcessesFor(sessionId)).length > 0;
 }
 
 let restoreReconcileBusy = false;
@@ -13218,16 +13340,14 @@ async function sweepRestoreReconcile() {
             const entry = byName.get(name);
             // Gone from the fleet entirely (deleted/killed): stop tracking.
             if (!entry) { delete state.sessions[name]; changed = true; continue; }
+            // Check liveness before reading the screen, which may change during ps.
+            const running = !isShellProcName(entry.foregroundProcess);
+            const alive = running || await claudeProcessRunning(exp.sessionId);
             let text = '';
             try {
                 const grid = await getRoomGridPreviewShared(name);
                 text = String(grid?.text || '');
             } catch (e) { continue; } // host busy — retry next tick
-            // Ground truth first: is THIS conversation's claude process alive?
-            // The screen and foreground name lie for argv-launched sessions.
-            const procUp = claudeProcessRunning(exp.sessionId);
-            const running = !isShellProcName(entry.foregroundProcess);
-            const alive = procUp || running;
             // A trust dialog is only a dialog while claude is up to show it.
             // Checked BEFORE "converged": a live claude parked at the dialog
             // used to be declared running and left there forever, while the
@@ -13411,7 +13531,7 @@ function resolveRestoreTargets(names, snapshot) {
     }
     return { resolved, unknown };
 }
-async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = false, only = null, replaceIdleAgent = false } = {}) {
+async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = false, only = null, replaceIdleAgent = false, codexMove = null } = {}) {
     // Folders first: a session whose meta lost its folder (records deleted,
     // meta rebuilt) is put back where the newest identity snapshot says it
     // was, so the restored wall is filed the way the user left it.
@@ -13595,7 +13715,24 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
     }
     // Sessions whose relaunch still has to be typed and verified.
     const pending = [];
+    const startedCodex = new Set();
     for (const p of planned) {
+        if (codexMove) {
+            if (p.internalName !== codexMove.session || p.command !== codexMove.command || p.warning) {
+                skipped.push({ name: p.displayName, reason: 'the Codex conversation changed during the switch' });
+                continue;
+            }
+            // Copying a large rollout or waiting on the lifecycle lock can
+            // take time. Preserve any new draft, question, or turn.
+            if (codexMove.stopAt != null) {
+                const box = await readRoomComposer(p.internalName, 'codex');
+                if (!codexSwitchReady(box, p.internalName, codexMove.stopAt)) {
+                    skipped.push({ name: p.displayName, reason: 'Codex is no longer waiting at the same empty prompt' });
+                    continue;
+                }
+            }
+            p.env = codexMove.env;
+        }
         // Plain-shell restore: replay the saved buffer + a separator ahead of the
         // fresh shell's prompt. Reading consumes (deletes) the buffer file.
         let seedOutput;
@@ -13613,10 +13750,14 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
             const banner = move
                 ? `\r\n\x1b[2m──── hop moved this session to the ${move.to} ${move.agent} account${move.why ? ` (${move.why})` : ''} — ${move.agent} restarts here with the same conversation ────\x1b[0m\r\n`
                 : `\r\n\x1b[2m──── hop is restarting ${agentTitle} here — the same conversation carries on ────\x1b[0m\r\n`;
-            const r = await relaunchExternalRoomInPlace(p.internalName, { command: p.command || undefined, cwd: p.cwd, shell: p.shell, env: p.env, banner });
+            const r = await relaunchExternalRoomInPlace(p.internalName, { command: p.command || undefined, cwd: p.cwd, shell: p.shell, env: p.env, banner, codexMove });
             if (r.ok) {
+                if (p.agent === 'codex') startedCodex.add(p.internalName);
                 relaunchedAt.set(p.internalName, Date.now());
                 log(`  ${p.displayName}: relaunched in its own terminal`, DIM);
+            } else if (codexMove && !r.unsupported) {
+                skipped.push({ name: p.displayName, reason: r.error || 'the terminal host is not answering' });
+                continue;
             } else {
                 // Not in place (a host that predates it, or the old program
                 // would not end): close and open it again, as before.
@@ -13640,7 +13781,9 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 // typed at a prompt that may not exist yet.
                 saveDefinition: true, seedOutput, command: p.command || undefined
             });
+            if (p.agent === 'codex') startedCodex.add(p.internalName);
         } catch (e) {
+            if (p.agent === 'codex' && !startedCodex.has(p.internalName)) skipped.push({ name: p.displayName, reason: e.message });
             continue;
         }
         if (p.command && entry && p.agent !== 'claude') {
@@ -13804,11 +13947,17 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 // first seconds after launch, and an answer sent then reaches
                 // a claude that has not asked yet (the Enter lands on whatever
                 // it shows next — for this dialog, the default "No, exit").
-                const dialogLive = claudeTrustDialogOn(screen) && Date.now() - job.since >= 6000 && (() => {
+                let dialogLive = claudeTrustDialogOn(screen) && Date.now() - job.since >= 6000;
+                if (dialogLive) {
                     const recId = readClaudeSessionRecord(job.plan.internalName)?.sessionId;
                     const fg = getRuntimeSessionMetadata(job.plan.internalName)?.foregroundProcess;
-                    return (!!recId && claudeProcessRunning(recId)) || (!!fg && !isShellProcName(fg));
-                })();
+                    if (!fg || isShellProcName(fg)) {
+                        if (!recId || !await claudeProcessRunning(recId)) continue;
+                        try { screen = String((await getRoomGridPreviewShared(job.plan.internalName))?.text || ''); }
+                        catch (e) { continue; }
+                        dialogLive = claudeTrustDialogOn(screen);
+                    }
+                }
                 if (dialogLive && !job.trustAnswered) {
                     // Answer only for the workspace this session was launched
                     // in. A dialog naming any other directory is not ours to
@@ -13831,7 +13980,7 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 // say so now rather than when this watch runs out (~45s).
                 if (replaceIdleAgent && Date.now() - job.since >= 8000 && claudeInputReady(screen)) {
                     const recId = readClaudeSessionRecord(job.plan.internalName)?.sessionId;
-                    if (recId && claudeProcessRunning(recId)) { finish('resumed'); continue; }
+                    if (recId && await claudeProcessRunning(recId)) { finish('resumed'); continue; }
                 }
                 if (!RESUME_PROMPT_RE.test(screen)) continue;
                 const key = resumeChoiceKey(getResumeMode());
@@ -13855,11 +14004,12 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
     // Hand the claude sessions to the reconciler: verifying they STAY up
     // (and re-driving the ones that don't) is its job, not this one-shot's.
     recordRestoreExpectations(planned);
+    const restored = planned.filter((p) => p.agent !== 'codex' || startedCodex.has(p.internalName));
     return {
         outcomes: Object.fromEntries(outcomes),
-        restored: planned.map((p) => ({ name: p.displayName, command: p.command, cwd: p.cwd, replay: p.replay, warning: p.warning })),
+        restored: restored.map((p) => ({ name: p.displayName, command: p.command, cwd: p.cwd, replay: p.replay, warning: p.warning })),
         skipped,
-        count: planned.length,
+        count: restored.length,
         skippedAgents,
         dryRun: false
     };
@@ -15378,7 +15528,7 @@ setInterval(() => {
 // with the output cursor it reflects. Seeds a daemon preview grid without the
 // mid-frame holes a raw tail carries. null: host unreachable, room gone, or
 // an old host without the endpoint — callers fall back to the tail.
-function fetchHayRoomSerializedScreen(internalName) {
+function fetchHayRoomSerializedScreen(internalName, timeoutMs = 6000) {
     const host = hayHostState || readHayHostStateFile();
     if (!host || !Number.isInteger(host.port) || host.port > 0 === false) return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -15402,7 +15552,7 @@ function fetchHayRoomSerializedScreen(internalName) {
             });
         });
         req.on('error', () => done(null));
-        req.setTimeout(6000, () => { req.destroy(); done(null); });
+        req.setTimeout(timeoutMs, () => { req.destroy(); done(null); });
         req.end();
     });
 }
@@ -17198,11 +17348,11 @@ async function waitForExternalHaySessionClosed(sessionName, hostPort = null, tim
  * Everyone watching stays attached. { ok } or { ok: false, unsupported }
  * from a host that predates it, or { ok: false, error }.
  */
-async function relaunchExternalRoomInPlace(sessionName, { command, cwd, shell, env, banner } = {}) {
+async function relaunchExternalRoomInPlace(sessionName, { command, cwd, shell, env, banner, codexMove } = {}) {
     if (!isExternalTerminalBackend()) return { ok: false, unsupported: true };
     const existing = getEffectiveSessionConfig(sessionName) || {};
     // The account the session was just moved to wins over any env read before the move.
-    const accountEnv = withDurableAccountEnv(sessionName, { env: env || existing.env }).env;
+    const accountEnv = codexMove ? codexMove.env : withDurableAccountEnv(sessionName, { env: env || existing.env }).env;
     const config = { ...existing, cwd: cwd || existing.cwd, shell: shell || existing.shell, env: accountEnv };
     const ptyRuntime = buildSessionPtyEnv(sessionName, config, resolveSessionWorkspaceName(existing, {}));
     const body = {
@@ -18058,7 +18208,7 @@ function startAuthProxy(authEmitter) {
                 // Every name this hop's own `hop view` links may carry (the
                 // CLI prints the tunnel's): the page opens those in its Views
                 // reader whichever of the names it was itself loaded from.
-                viewHosts: Array.from(new Set([canonicalHost, (() => { try { return new URL(isServerRunning()?.url || '').hostname.toLowerCase(); } catch (e) { return null; } })()].filter(Boolean))),
+                viewHosts: viewHosts(),
                 // False means "you are pointed at a hostname that is no longer
                 // this instance's front door" — the client's cue to migrate.
                 isCanonical: !canonicalHost || host === canonicalHost,
@@ -20240,6 +20390,87 @@ happens until someone clicks it.
             }
             return;
         }
+        // API: Structured transcript chat view for a live PTY session (local or linked machine).
+        if (parsedUrl.pathname === '/api/sessions/chat' && req.method === 'GET') {
+            if (resolveActor(req) === 'agent') {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Chat view is for your person to read.' }));
+                return;
+            }
+            const rawName = typeof parsedUrl.query.name === 'string' ? parsedUrl.query.name.trim() : '';
+            const sinceRev = typeof parsedUrl.query.rev === 'string' ? parsedUrl.query.rev : null;
+            const limit = Number(parsedUrl.query.limit) || 200;
+            const remote = machines.parseRemote(rawName);
+            if (remote) {
+                try {
+                    const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
+                    if (sinceRev) qs.set('rev', sinceRev);
+                    const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
+                    const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
+                    res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify(body ?? { error: 'Remote chat failed' }));
+                } catch (e) {
+                    res.writeHead(e.status || 502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: e.message }));
+                }
+                return;
+            }
+            const resolved = resolveSessionInternalName(rawName, rawName) || (SESSION_NAME_RE.test(rawName) ? rawName : null);
+            if (!resolved) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Invalid session name' }));
+                return;
+            }
+            try {
+                const snap = await listAllSessionEntriesRuntimeFirst();
+                const entry = snap.entries.find((e) => e.internalName === resolved) || null;
+                const cfg = getEffectiveSessionConfig(resolved);
+                const probe = entry || (cfg ? { internalName: resolved, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
+                const tPath = probe ? resolveSessionTranscriptPathForSearch(resolved, probe) : null;
+                const activity = readSessionActivity(resolved);
+                const phaseInfo = entry ? agentPhaseFields(entry, null, activity) : { agentPhase: null };
+                const ask = askOf(resolved);
+                const qInfo = queuedForList(resolved, loadCheckbacks().items);
+                const qList = Array.isArray(qInfo.queued) ? qInfo.queued : [];
+                const qSig = qList.map((q) => `${q.id}:${q.sending ? 1 : 0}:${q.failed ? 1 : 0}:${q.paused || ''}:${(q.message || '').length}`).join(',');
+                const data = sessionChat.readSessionChat(tPath, {
+                    agent: entry?.agent || undefined,
+                    sinceRev,
+                    limit
+                });
+                const stateSig = `${data.rev}|${phaseInfo.agentPhase || ''}|${ask?.at || 0}|${qSig}`;
+                if (sinceRev && sinceRev === stateSig) {
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify({ ok: true, rev: stateSig, unchanged: true }));
+                    return;
+                }
+                const fullData = data.unchanged
+                    ? sessionChat.readSessionChat(tPath, { agent: entry?.agent || undefined, limit })
+                    : data;
+                res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify({
+                    ok: true,
+                    session: resolved,
+                    displayName: getSessionDisplayName(resolved) || entry?.displayName || resolved,
+                    agent: fullData.agent || entry?.agent || null,
+                    model: fullData.model || entry?.agentModel || null,
+                    phase: phaseInfo.agentPhase || null,
+                    rev: stateSig,
+                    transcriptFound: fullData.transcriptFound,
+                    items: fullData.items || [],
+                    totalItems: fullData.totalItems || 0,
+                    hasMore: !!fullData.hasMore,
+                    pendingAsk: ask ? { reason: ask.reason || 'Waiting for input', at: ask.at || Date.now() } : null,
+                    queued: qList,
+                    ...(qInfo.queuedCount ? { queuedCount: qInfo.queuedCount } : {})
+                }));
+            } catch (e) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Chat load failed' }));
+            }
+            return;
+        }
+
         if (parsedUrl.pathname === '/api/sessions/screen' && req.method === 'GET' && machines.parseRemote(parsedUrl.query.name)) {
             const remote = machines.parseRemote(parsedUrl.query.name);
             try {
@@ -21099,6 +21330,18 @@ happens until someone clicks it.
                         return reply(r.status, r.body);
                     }
                     const state = loadAccountsState();
+                    if ('creditBalance' in input) {
+                        const a = (await listAccounts({ agents: ['claude'], cachedOnly: true })).claude.find((x) => x.dir === input.dir);
+                        if (!a?.login?.loggedIn || !a.login.email || !a.login.org || a.login.email !== input.email || a.login.org !== input.org)
+                            return reply(409, { error: 'Account changed. Refresh and try again.' });
+                        const ref = agentUsage.creditReference(a, input.creditBalance);
+                        if (input.creditBalance !== null && (!ref || ref.used.unit !== input.unit || ref.used.value !== input.used))
+                            return reply(409, { error: 'Check the latest spending and balance, then try again.' });
+                        state.creditRefs = state.creditRefs.filter((r) => r.email !== a.login.email || r.org !== a.login.org);
+                        if (ref) state.creditRefs.push(ref);
+                        saveAccountsState();
+                        return reply(200, { ok: true });
+                    }
                     if (typeof input.autoSwitch === 'boolean' && input.autoSwitch !== state.autoSwitch) {
                         state.autoSwitch = input.autoSwitch;
                         log(`[account] rotation turned ${state.autoSwitch ? 'on' : 'off'}`, CYAN);
@@ -22754,7 +22997,7 @@ happens until someone clicks it.
             let hubContent = fs.readFileSync(resolvedHub);
             if (hubExt === '.html') {
                 // Room-less config: marks the page as hop-served (hub mode).
-                const hubConfig = { wsUrl: '/ws' };
+                const hubConfig = { wsUrl: '/ws', viewHosts: viewHosts() };
                 // A session on another machine (/s/<machine>~<name>/): its page names it.
                 const remotePage = (parsedUrl.pathname || '').match(/^\/s\/([^/]+)\/?$/);
                 if (remotePage) {
@@ -22932,7 +23175,8 @@ happens until someone clicks it.
             // falls back to its own default otherwise.
             const hopSessionConfig = {
                 room: displayName,
-                wsUrl: '/ws'
+                wsUrl: '/ws',
+                viewHosts: viewHosts()
             };
             const requestUsername = resolveRequestUsername(req);
             if (requestUsername) {
@@ -24100,7 +24344,22 @@ async function maybeOfferFirstRunPassword() {
     log(`${GREEN}✓ Password set.${RESET}`, GREEN);
 }
 
+// A detached daemon inherits its launcher's sandbox. A named agy account
+// denies this tool, making every Claude account look signed out. Test only
+// execution permission, without opening the Keychain or reading credentials.
+function checkDaemonKeychainTool() {
+    if (process.platform !== 'darwin') return;
+    try {
+        execFileSync('/usr/bin/security', ['help'], { stdio: 'ignore', timeout: 2500 });
+    } catch (err) {
+        if (err.code === 'EPERM' || err.code === 'EACCES') {
+            throw new Error("This session blocks the Mac Keychain tool. Run 'hop start' in a regular Mac terminal so Claude can read and save logins.");
+        }
+    }
+}
+
 function startDaemon() {
+    checkDaemonKeychainTool();
     const node = process.execPath;
     const script = __filename;
     // Capture the daemon's stdout/stderr to a log file instead of discarding it,
@@ -26086,7 +26345,7 @@ async function main() {
         const cfg = getSessionConfig(target);
         const cwd = meta?.cwd || cfg?.cwd || process.cwd();
         const rec = readClaudeSessionRecord(target);
-        const holders = rec?.sessionId ? claudeProcessesFor(rec.sessionId) : [];
+        const holders = rec?.sessionId ? await claudeProcessesFor(rec.sessionId) : [];
         if (holders.length) {
             // Say where: this terminal, or another one (two claudes writing
             // one conversation would interleave it).
@@ -29660,6 +29919,9 @@ async function main() {
         await attachToExistingTunnel(state, { forceNew: true });
         return;
     }
+
+    // Direct --daemon launches must fail before retiring a healthy daemon.
+    if (DAEMON_FLAG) checkDaemonKeychainTool();
 
     // SERVER MODE: Start new tunnel
 

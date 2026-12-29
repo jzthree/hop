@@ -309,6 +309,26 @@ test("what may be hop's own unsent text: a message still waiting, or one with it
   assert.equal(strandedOwnBox({ session: 's_b' }, { found: false, text: '', collapsed: false }), null);
 });
 
+test('every input check reads a fresh screen without listing rooms on a healthy host', async () => {
+  const host = { pid: 200 };
+  const calls = [];
+  let screen = 'partial';
+  const read = vm.runInNewContext(`${fnSource('readComposerScreen')}; readComposerScreen`, {
+    isExternalTerminalBackend: () => true, hayHostState: host, isProcessAlive: (pid) => pid === 200,
+    fetchHayRoomSerializedScreen: async (name) => { calls.push(name); return screen && { data: screen }; },
+    callExternalHayHostApi: async (url) => { calls.push(url); return { data: { data: 'recovered' } }; }
+  });
+  assert.equal((await read('s_a')).data, 'partial');
+  screen = 'complete';
+  assert.equal((await read('s_a')).data, 'complete');
+  assert.deepEqual(calls, ['s_a', 's_a']);
+  screen = null;
+  assert.equal((await read('s_a')).data, 'recovered');
+  host.pid = 201;
+  assert.equal((await read('s_a')).data, 'recovered');
+  assert.deepEqual(calls.slice(2), ['s_a', '/rooms/s_a/serialized', '/rooms/s_a/serialized']);
+});
+
 // ---- agy: Enter waits for the whole message --------------------------------
 // agy takes a long message in slowly and reads keys that arrive together as
 // a paste, where Enter is a line break. An Enter sent while part of the
@@ -335,18 +355,18 @@ test("agy: hop's Enter waits until the whole message shows in the box", async ()
   // Arriving in parts: the read that shows all of it is the one returned.
   const parts = await run([box(message.slice(0, 300)), box(message.slice(0, 700)), box(message.slice(0, 900)), box(message)]);
   assert.equal(parts.last.full.text, message);
-  assert.equal(parts.clock.slept, 120, 'three more reads, 40 ms apart');
+  assert.equal(parts.clock.slept, 48, 'three more reads, one frame apart');
   // Already whole (or re-flowed by the app's wrapping): no wait.
   const whole = await run([box(message.replace(/ /g, '\n  '))]);
   assert.equal(whole.clock.slept, 0);
   // A clipped message has the correct tail, even when most of it survived.
   const tail = message.slice(160);
   const clipped = await run([box(tail), box('x' + message.slice(1)), box(tail, { scrolled: true })]);
-  assert.equal(clipped.clock.slept, 80);
+  assert.equal(clipped.clock.slept, 32);
   assert.equal(clipped.last.full.scrolled, true);
   const collapsed = await run([box('[Pasted text #1 +12 lines]', { collapsed: true }),
     box(`[Pasted text #1 ${message.length} chars]`, { collapsed: true })]);
-  assert.equal(collapsed.clock.slept, 40);
+  assert.equal(collapsed.clock.slept, 16);
   // Never whole (a box that scrolls its text): the wait ends, and the last read is returned.
   const never = await run([box(message.slice(0, 300))]);
   assert.equal(never.last.full.text, message.slice(0, 300));
@@ -446,7 +466,7 @@ test("Codex: hop's Enter waits for the end of a long message to show, then Codex
   });
   const last = await whenAllTypedIn('s_x', 'codex', message, reads[0]);
   assert.equal(last, reads[2], 'the read that shows its end');
-  assert.equal(clock.slept, 80);
+  assert.equal(clock.slept, 32);
   const body = SRC.slice(SRC.indexOf('async function deliverIntoAgent('), SRC.indexOf('function applyDelivery('));
   // A typed slash command's pause counts from when the end of the text shows.
   assert.match(body, /traceDelivery\(cb, 'shown'\);\s+\/\/[^\n]*\n\s+\/\/[^\n]*\n\s+if \(agent === 'codex' && !termInput\.framed\(agent, typed\)\) \{\s+await sleepMs\(CODEX_KEY_AFTER_TEXT_MS\);/);

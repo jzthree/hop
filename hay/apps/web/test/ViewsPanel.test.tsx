@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ViewsPanel, hasUnseenViews, loadViewsSeen, reconcileViews } from "../src/components/ViewsPanel";
+import { installViewLinkClicks } from "../src/utils/viewLinks";
 import { SessionSwitcher } from "../src/components/SessionSwitcher";
 import type { SwitcherSession } from "../src/utils/switcherModel";
 
@@ -23,11 +24,15 @@ beforeEach(() => {
     removeItem: (key: string) => { delete store[key]; },
     clear: () => { store = {}; }
   });
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items }) })));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+    ok: true, json: async () => ({ items: url === "/api/views" ? items : [] })
+  })));
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe("ViewsPanel", () => {
+  const actions = () => fireEvent.click(screen.getByRole("button", { name: "View actions" }));
+  const reply = () => fireEvent.click(screen.getByRole("button", { name: /^Reply(?: |$)/ }));
   const title = (text: string) => screen.getAllByText(text).find((el) => el.closest(".vg-caption"))!;
   const openCard = async (text: string) => {
     await waitFor(() => expect(screen.getAllByText(text).length).toBeGreaterThan(0));
@@ -78,6 +83,8 @@ describe("ViewsPanel", () => {
     expect(screen.getByText("3 / 3")).toBeTruthy();
     expect(document.querySelector(".views-media img")).toBeTruthy();
     // The filmstrip marks where you are, and a click there turns the page.
+    expect(document.querySelector(".vg-strip")).toBeNull();
+    fireEvent.click(screen.getByText("3 / 3"));
     fireEvent.click(document.querySelectorAll(".vg-strip-item")[0]);
     expect(screen.getByText("1 / 3")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
@@ -93,6 +100,11 @@ describe("ViewsPanel", () => {
     await waitFor(() => expect((document.querySelector("iframe.views-frame") as HTMLIFrameElement)?.getAttribute("src")).toBe("/view/Orion/views-test.html/inline"));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("opens a file published under a display name even when that name resolves to another folder", async () => {
+    render(<ViewsPanel session="Orion" item="views-test.html" sessions={[{ name: "Orion", internalName: "s_abc" }]} onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelector("iframe.views-frame")?.getAttribute("src")).toBe("/view/Orion/views-test.html/inline"));
   });
 
   it("says who sent a view, on its card and in the reader: session and agent, a closed session by its last name", async () => {
@@ -122,6 +134,7 @@ describe("ViewsPanel", () => {
     render(<ViewsPanel onClose={onClose} />);
     await waitFor(() => expect(title("views-test.html").closest("a")!.querySelector(".vg-thread.new")?.textContent).toBe("New answer"));
     await openCard("Views end-to-end");
+    reply();
     const box = () => screen.getByRole("textbox", { name: "Reply to Orion" }) as HTMLTextAreaElement;
     box().focus();
     fireEvent.change(box(), { target: { value: "why the dip?" } });
@@ -129,10 +142,12 @@ describe("ViewsPanel", () => {
     fireEvent.keyDown(box(), { key: "ArrowRight" });
     expect(screen.getByText("1 / 3")).toBeTruthy();
     fireEvent.keyDown(box(), { key: "Escape" });
-    expect(document.activeElement).not.toBe(box());
+    expect(screen.queryByRole("textbox", { name: "Reply to Orion" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Next view" }));
+    reply();
     expect(box().value).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Previous view" }));
+    reply();
     expect(box().value).toBe("why the dip?");
     // Refused: said why, and nothing lost.
     fireEvent.keyDown(box(), { key: "Enter" });
@@ -142,7 +157,8 @@ describe("ViewsPanel", () => {
     await waitFor(() => expect(document.querySelector(".views-reply-msg.user")?.textContent).toMatch(/why the dip\?/));
     expect(posts.filter(([u]) => u === "/api/views/reply")[1]).toEqual(["/api/views/reply", { session: "Orion", name: "agent-result.md", text: "why the dip?" }]);
     expect(box().value).toBe("");
-    thread[0].status = "answered";
+    // Change the server response without mutating the object already in React state.
+    thread[0] = { ...thread[0], status: "answered" };
     thread.push({ id: "v2", role: "agent", text: "Batch 3 was small.", at: Date.now(), agent: "claude", unread: true });
     await waitFor(() => expect(document.querySelector(".views-reply-msg.agent")?.textContent).toMatch(/Batch 3 was small/), { timeout: 5000 });
     await waitFor(() => expect(posts.some(([u]) => u === "/api/views/threads/seen")).toBe(true));
@@ -169,6 +185,7 @@ describe("ViewsPanel", () => {
     await openCard("Views end-to-end");
     await waitFor(() => expect(posts[0]).toMatchObject({ session: "Orion", name: "agent-result.md", mtime: 1786303213, opened: true }));
     // Read now, and still in the list it was opened from.
+    actions();
     await waitFor(() => expect(screen.getByRole("button", { name: "Mark read" })).toBeTruthy());
     expect(screen.getByText("1 / 1")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
@@ -216,6 +233,7 @@ describe("ViewsPanel", () => {
     try {
       render(<ViewsPanel onClose={() => {}} />);
       await openCard("Views end-to-end");
+      actions();
       fireEvent.click(screen.getByRole("button", { name: "Download agent-result.md" }));
       expect(clicked).toEqual([{ href: "/view/Orion/agent-result.md/download", download: "agent-result.md" }]);
     } finally {
@@ -289,7 +307,7 @@ describe("ViewsPanel", () => {
       render(<ViewsPanel placement="page" onClose={onClose} />);
       await waitFor(() => expect(src()).toBe("/view/Orion/agent-result.md/inline"));
       expect(document.querySelectorAll(".vg-row").length).toBe(3);
-      expect(document.querySelector(".views-reply-row textarea")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Next view" }));
       expect(onRow()).toBe("views-test.html");
       fireEvent.keyDown(window, { key: "ArrowUp" });
@@ -298,6 +316,60 @@ describe("ViewsPanel", () => {
       expect(onRow()).toBe("shot.png");
       fireEvent.keyDown(window, { key: "Escape" });
       expect(onClose).toHaveBeenCalled();
+    });
+
+    it("keeps the global index and filter intact with App's capture handler installed", async () => {
+      const reopen = vi.fn();
+      const remove = installViewLinkClicks(document, reopen);
+      try {
+        render(<ViewsPanel placement="page" onOpenView={reopen} onClose={() => {}} />);
+        await waitFor(() => expect(onRow()).toBe("Views end-to-end"));
+        const list = document.querySelector(".vg-scroll")!;
+        const search = screen.getByLabelText("Search views");
+        fireEvent.change(search, { target: { value: "views" } });
+        expect(document.querySelectorAll(".vg-row")).toHaveLength(2);
+        fireEvent.click(document.querySelectorAll(".vg-row .views-title")[1]);
+        expect(reopen).not.toHaveBeenCalled();
+        expect(onRow()).toBe("views-test.html");
+        expect(screen.getByText("2 / 2")).toBeTruthy();
+        expect(search).toHaveValue("views");
+        expect(document.querySelector(".vg-scroll")).toBe(list);
+        fireEvent.change(search, { target: { value: "" } });
+        fireEvent.click(document.querySelectorAll(".vg-row .vg-row-thumb")[2]);
+        expect(reopen).not.toHaveBeenCalled();
+        expect(onRow()).toBe("shot.png");
+        expect(screen.getByText("3 / 3")).toBeTruthy();
+      } finally { remove(); }
+    });
+
+    it.each(["page", "modal"] as const)("uses the same index and reader in a wide session %s", async (placement) => {
+      render(<ViewsPanel placement={placement} inSession={placement === "page"} session="Orion" onClose={() => {}} />);
+      await waitFor(() => expect(onRow()).toBe("Views end-to-end"));
+      expect(document.querySelectorAll(".vg-row")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: "Reply" })).toBeTruthy();
+      actions();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.getByRole("button", { name: "View actions" })).toHaveAttribute("aria-expanded", "false");
+      expect(document.querySelector(".vg-reader")).toBeTruthy();
+    });
+
+    it("leaves a new answer unread until the conversation is opened", async () => {
+      const seen = vi.fn();
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        if (url === "/api/views/threads/seen") seen();
+        const data = url.startsWith("/api/views/threads?")
+          ? { items: [{ id: "1", role: "agent", text: "A new answer", at: Date.now(), unread: true }] }
+          : { items };
+        return { ok: true, json: async () => data };
+      }));
+      render(<ViewsPanel placement="page" onClose={() => {}} />);
+      const show = await screen.findByRole("button", { name: "New answer" });
+      expect(seen).not.toHaveBeenCalled();
+      fireEvent.click(show);
+      expect(screen.getByText("A new answer")).toBeTruthy();
+      expect(seen).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.getByRole("button", { name: "Reply (1)" })).toBeTruthy();
     });
 
     it("the grid is one click away, and stays chosen", async () => {
@@ -330,6 +402,7 @@ describe("ViewsPanel", () => {
     await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(120));
     expect(document.querySelector(".vg-day-count")!.textContent).not.toBe("120"); // the day's own number
     fireEvent.click(document.querySelectorAll(".vg-card")[100]);
+    fireEvent.click(screen.getByText("101 / 1000"));
     expect(document.querySelectorAll(".vg-strip-item").length).toBe(61);
     expect(document.querySelector(".vg-strip-item.on")!.getAttribute("title")).toContain("v100.html");
   });
@@ -415,6 +488,7 @@ describe("ViewsPanel", () => {
   it("delete is two-step from the reader, and only the second click calls the API", async () => {
     render(<ViewsPanel onClose={() => {}} />);
     await openCard("Views end-to-end");
+    actions();
     fireEvent.click(screen.getByLabelText("Delete"));
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[1]?.method === "DELETE").length).toBe(0);
     fireEvent.click(screen.getByLabelText("Click again to delete"));
@@ -551,6 +625,7 @@ describe("ViewsPanel › Files from this session", () => {
     expect(document.querySelector(".views-nav-meta")!.textContent).toMatch(/~\/Code\/p\/results\/loss\.png/);
     // Not a published copy: no delete — Pin instead.
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
     fireEvent.click(screen.getByRole("button", { name: "Pin as a view" }));
     await waitFor(() => expect(calls.find((c) => c.url === "/api/sessions/files/pin")?.body).toEqual({ name: "Orion", id: "aaaaaaaaaaaaaaaa" }));
   });
@@ -580,7 +655,7 @@ describe("ViewsPanel › Sharing", () => {
     const calls: Array<{ url: string; body?: unknown }> = [];
     vi.stubGlobal("fetch", routed(items, calls));
     render(<ViewsPanel session="Orion" item="views-test.html" sessions={[{ name: "Orion", internalName: "Orion" }]} onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: "View actions" }));
     fireEvent.click(screen.getByRole("button", { name: "Share" }));
     // Nothing public yet: the bar explains, and only Create makes the link.
     expect(calls.some((c) => c.url === "/api/views/share")).toBe(false);
@@ -589,6 +664,7 @@ describe("ViewsPanel › Sharing", () => {
     await waitFor(() => expect((screen.getByLabelText("Public link", { selector: "input" }) as HTMLInputElement).value)
       .toBe("https://hop.example.io/shared/T0kenT0kenT0kenT0kenT0ke"));
     expect(calls.find((c) => c.url === "/api/views/share")!.body).toEqual({ session: "Orion", name: "views-test.html", share: true });
+    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
     expect(screen.getByRole("button", { name: "Shared" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Stop sharing" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Create public link" })).toBeTruthy());
@@ -605,6 +681,7 @@ describe("ViewsPanel › Sharing", () => {
     expect(cards[0].querySelector(".vg-shared")?.textContent).toBe("Shared");
     expect(cards[1].querySelector(".vg-shared")).toBeNull();
     fireEvent.click(cards[0]);
+    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
     fireEvent.click(screen.getByRole("button", { name: "Shared" }));
     expect((screen.getByLabelText("Public link", { selector: "input" }) as HTMLInputElement).value)
       .toBe("https://hop.example.io/shared/S1S1S1S1S1S1S1S1S1S1S1S1");

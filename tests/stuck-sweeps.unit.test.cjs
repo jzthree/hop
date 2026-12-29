@@ -62,6 +62,27 @@ test('a shared screen read that never settles is not handed to later callers', a
   assert.equal(calls.length, 2, 'the next caller reads afresh');
 });
 
+test('a fixed status line cannot hold the sweep in a backspace loop', async () => {
+  let text = 'unchanging status line', editable = false;
+  const keys = [];
+  const clear = run(fnSource('clearOwnText') + '; clearOwnText', {
+    solid: s => s.replace(/\s/g, ''), PLACEHOLDER_RE: /$^/,
+    readRoomComposer: async () => ({ full: { found: true, text }, state: { isEmpty: !text } }),
+    sendTerminalInput: (_, key) => {
+      keys.push(key);
+      if (editable && key === '\x7f') text = text.slice(0, -1);
+    },
+    sleepMs: async () => {}
+  });
+  assert.equal(await clear({}, 's_x', text), false);
+  assert.deepEqual(keys.slice(0, 2), ['\x05', '\x15']);
+  assert.equal(keys.length, 14);
+  editable = true;
+  text = 'a'.repeat(900);
+  assert.equal(await clear({}, 's_x', text), true);
+  assert.equal(text, '');
+});
+
 test('a check-back probe past its time limit leaves nothing running', { skip: process.platform === 'win32' }, async () => {
   const runShellProbe = run(`const SHELL_PROBE_TIMEOUT_MS = 1500; const HOME_DIR = ${JSON.stringify(process.cwd())};
     ${fnSource('runShellProbe')}; runShellProbe`, { spawn, process });

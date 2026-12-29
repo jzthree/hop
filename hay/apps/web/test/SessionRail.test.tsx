@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionRail, type RailSession } from "../src/components/SessionRail";
 
@@ -12,7 +12,7 @@ beforeEach(() => {
   });
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const sessions: RailSession[] = [
   { name: "alpha", displayName: "alpha", folderId: "f1", lastActivityAt: 100 },
@@ -23,6 +23,34 @@ const folders = [{ id: "f1", name: "Work" }];
 const names = () => [...document.querySelectorAll(".rail-row:not(.all) .rail-name")].map((n) => n.textContent);
 
 describe("SessionRail", () => {
+  it("keeps activity times current on one clock and distinguishes a parked turn from output", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-26T17:00:00Z");
+    vi.setSystemTime(now);
+    const output = now - 55_000;
+    const turn = now - 7_200_000;
+    const fleet = [
+      { name: "live", displayName: "Live", lastActivityAt: output, turnAt: turn },
+      { name: "old", displayName: "Old", parked: true, turnAt: turn },
+      { name: "unknown", displayName: "Unknown" }
+    ];
+    const base = { folders: [], currentRoom: "live", onPick: vi.fn(), onAllSessions: vi.fn(), onClose: vi.fn() };
+    const { rerender, unmount } = render(<SessionRail {...base} sessions={fleet} docked />);
+    const time = screen.getByText("55s");
+    expect(time.getAttribute("datetime")).toBe(new Date(output).toISOString());
+    expect(time.title).toBe(`Last terminal activity · ${new Date(output).toLocaleString()}`);
+    expect(document.querySelectorAll(".rail-time")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Parked"));
+    expect(screen.getByText("2h").title).toContain("Last completed turn");
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(time.textContent).toBe("1m");
+    rerender(<SessionRail {...base} sessions={[{ ...fleet[0], lastActivityAt: Date.now() }]} docked />);
+    expect(time.textContent).toBe("now");
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("docked, it has no backdrop, leaves Escape to the terminal, and hides from its options menu", () => {
     const onClose = vi.fn();
     const onDockChange = vi.fn();

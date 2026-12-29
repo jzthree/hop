@@ -93,16 +93,20 @@ const trimUrlEnd = (url: string) => {
  * token too long for a word. "Then the agent continued." after a URL that
  * ends at the edge is prose, and stays separate.
  */
-const hardContinues = (prev: CellLine | null, next: CellLine | null, cols: number) => {
-  if (!prev || !next) return false;
-  const prevText = prev.text.replace(/\s+$/, "");
-  if (prevText.length < cols - 1) return false;
-  let endsInUrl = false;
+const hardContinues = (prev: CellLine, next: CellLine, cols: number, text: string) => {
+  if (prev.text.trimEnd().length < cols - 1) return false;
+  const prevText = text.trimEnd();
+  let url = "";
   URL_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = URL_RE.exec(prevText)) !== null) endsInUrl = m.index + m[0].length >= prevText.length;
-  if (!endsInUrl) return false;
+  while ((m = URL_RE.exec(prevText)) !== null) {
+    if (m.index + m[0].length === prevText.length) url = m[0];
+  }
+  if (!url || /\/view\/[^/]+\/[^/]+\/inline$/.test(url)) return false;
   const token = next.text.replace(/^\s+/, "").split(/\s/)[0] || "";
+  if (/^https?:\/\//i.test(token)) return false;
+  // Even "ne" can be the last row of a view link ending in /inline.
+  if (/\/view\/[^/]+\/[^/]+\/inline$/.test(url + token) && token) return true;
   return token.length > 0 && URL_CHAR.test(token) && (/[/?=&%#._-]/.test(token) || token.length > 12);
 };
 
@@ -121,33 +125,32 @@ export const urlAtCell = (
 ): string | null => {
   const at = (r: number) => (r >= 0 && r < length ? getLine(r) : null);
   if (!at(bufferRow)) return null;
-  // Walk up to the logical start: soft wraps, or hard continuations.
-  let start = bufferRow;
-  let hops = 0;
-  while (start > 0 && hops < 6) {
-    const cur = at(start);
-    const prev = at(start - 1);
-    if (!cur || !prev) break;
-    if (cur.wrapped || hardContinues(prev, cur, cols)) { start--; hops++; } else break;
-  }
-  // Walk down, joining; hard continuations drop their indentation.
+  // Work forward from a bounded lookback. A third row continues the URL
+  // on the assembled line even though the second row has no scheme.
   let text = "";
   let offset = -1;
-  let r = start;
-  let joined = 0;
-  while (r < length && joined < 8) {
+  let prev: CellLine | null = null;
+  for (let r = Math.max(0, bufferRow - 7); r < Math.min(length, bufferRow + 8); r++) {
     const line = at(r);
-    if (!line) break;
-    if (r > start) {
-      const prev = at(r - 1);
-      if (!(line.wrapped || hardContinues(prev, line, cols))) break;
+    if (!line) {
+      if (r >= bufferRow) break;
+      text = "";
+      prev = null;
+      continue;
     }
-    const lead = line.wrapped || r === start ? 0 : line.text.length - line.text.replace(/^\s+/, "").length;
-    const piece = line.text.slice(lead);
+    let lead = 0;
+    if (prev && !line.wrapped) {
+      if (hardContinues(prev, line, cols, text)) {
+        text = text.trimEnd();
+        lead = line.text.length - line.text.trimStart().length;
+      } else {
+        if (r > bufferRow) break;
+        text = "";
+      }
+    }
     if (r === bufferRow) offset = text.length + Math.max(0, Math.min(col, cols - 1) - lead);
-    text += piece;
-    r++;
-    joined++;
+    text += line.text.slice(lead);
+    prev = line;
   }
   if (offset < 0) return null;
   let m: RegExpExecArray | null;

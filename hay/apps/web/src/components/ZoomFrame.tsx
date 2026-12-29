@@ -3,6 +3,7 @@ import { attachZoomGestures, clampWithin, stepWithin, typingIn, zoomKey, type Zo
 import { ZoomTools } from "./ZoomTools";
 import { useFrameHistory } from "../utils/frameHistory";
 import { useFrameFind } from "./FrameFind";
+import { installViewLinkClicks, type OpenView } from "../utils/viewLinks";
 
 /**
  * A document in Views (a write-up, a page, a notebook, a live server),
@@ -33,6 +34,7 @@ type Props = {
   src: string;
   title: string;
   sandbox?: string;
+  onOpenView?: OpenView;
   /** Documents share one zoom, remembered (a reader who wants it bigger wants it bigger everywhere); a live app starts at 100%. */
   remember?: boolean;
   /** Bare + − 0 inside the page zoom it (a document); an app keeps its own keys and gets only ⌘/Ctrl ones. */
@@ -42,7 +44,7 @@ type Props = {
   nav?: "always" | "auto";
 };
 
-export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = true, commandRef, nav = "auto" }: Props) => {
+export const ZoomFrame = ({ src, title, sandbox, onOpenView, remember = true, bareKeys = true, commandRef, nav = "auto" }: Props) => {
   const [zoom, setZoom] = useState(() => (remember ? loadDocZoom() : 1));
   const zoomRef = useRef(zoom);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -130,6 +132,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
     detachRef.current = null;
     const w = frameWindow();
     if (!w) return;
+    const offLinks = onOpenView && installViewLinkClicks(w.document, onOpenView);
     const off = attachZoomGestures(w, { get: () => zoomRef.current, zoomTo });
     const onKey = (e: KeyboardEvent) => {
       const c = zoomKey(e.key);
@@ -140,7 +143,7 @@ export const ZoomFrame = ({ src, title, sandbox, remember = true, bareKeys = tru
       command(c);
     };
     w.addEventListener("keydown", onKey, true);
-    detachRef.current = () => { off(); try { w.removeEventListener("keydown", onKey, true); } catch { /* gone */ } };
+    detachRef.current = () => { offLinks?.(); off(); try { w.removeEventListener("keydown", onKey, true); } catch { /* gone */ } };
   };
   useEffect(() => () => { detachRef.current?.(); detachRef.current = null; }, []);
 

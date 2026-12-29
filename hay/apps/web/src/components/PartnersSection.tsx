@@ -16,6 +16,7 @@ type Lite = { name: string; displayName?: string; internalName?: string };
 const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: string, body: unknown, done: string) => Promise<void> }) => {
   const label = (k: string) => { const s = sessions.find((x) => (x.internalName || x.name) === k); return s?.displayName || s?.name || k; };
   const shared = [...p.shared].sort((a, b) => label(a).localeCompare(label(b)));
+  const sees = shared.filter((k) => p.viewable?.includes(k));
   return (
     <div className="partner-set">
       <div className="set-item">
@@ -30,10 +31,13 @@ const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: s
       {p.safety && <p className="partner-set-line">Safety number <code>{p.safety}</code>. Read it to them once by phone or in person: the same on both sides means nobody sits between you.</p>}
       {p.paired && (<>
         <details className="partner-set-line">
-          <summary>They can message {shared.length === 0 ? "none of your sessions" : shared.length === 1 ? "1 of your sessions" : `${shared.length} of your sessions`}</summary>
+          <summary>They can message {shared.length === 0 ? "none of your sessions" : shared.length === 1 ? "1 of your sessions" : `${shared.length} of your sessions`}{shared.length > 0 && `, and view ${sees.length === 0 ? "none" : sees.length === shared.length ? "all" : sees.length} of them`}</summary>
+          <p className="partner-set-line">Viewing shows them what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything, and their agents can't look. hop hides what looks like a key or password, but can't catch every one.</p>
           <ul className="partner-set-list">
             {shared.map((k) => (
-              <li key={k}><span>{label(k)}</span>
+              <li key={k}><span className="partner-set-name">{label(k)}</span>
+                <label className="partner-set-view"><input type="checkbox" checked={sees.includes(k)} aria-label={`${p.name} can view ${label(k)}`}
+                  onChange={(e) => void act("view", { session: k, partner: p.name, on: e.target.checked }, e.target.checked ? `${p.name} can view ${label(k)}` : `${p.name} can no longer view ${label(k)}`)} />Can view</label>
                 <button type="button" className="set-btn quiet" aria-label={`Stop sharing ${label(k)}`} onClick={() => void act("share", { session: k, partner: p.name, on: false }, `${label(k)} is no longer shared with ${p.name}`)}>Stop sharing</button></li>
             ))}
           </ul>
@@ -41,6 +45,10 @@ const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: s
             <button type="button" className="set-btn" onClick={() => {
               if (window.confirm(`Share every running agent session with ${p.name}? Their agents can then send messages to each. Sessions you start later are not included.`)) void act("share", { all: true, partner: p.name, on: true }, `Shared your running sessions with ${p.name}`);
             }}>Share all running</button>
+            {sees.length < shared.length && <button type="button" className="set-btn" onClick={() => {
+              if (window.confirm(`Let ${p.name} view all ${shared.length} sessions shared with them, as you see them: terminal, conversation, views, calendar and pulse? Sessions you share later start with viewing off.`)) void act("view", { all: true, partner: p.name, on: true }, `${p.name} can view all ${shared.length} shared sessions`);
+            }}>Let them view all</button>}
+            {sees.length > 0 && <button type="button" className="set-btn" onClick={() => void act("view", { all: true, partner: p.name, on: false }, `${p.name} can view none of your sessions now`)}>Stop all viewing</button>}
             {shared.length > 0 && <button type="button" className="set-btn" onClick={() => {
               if (window.confirm(`Stop sharing all ${shared.length} sessions with ${p.name}?`)) void act("share", { all: true, partner: p.name, on: false }, `Nothing is shared with ${p.name} now`);
             }}>Stop sharing all</button>}
@@ -69,7 +77,7 @@ export const PartnersSection = ({ sessions, say, copy, frame, onChanged }: {
     say(r.ok ? done : r.data.error || "That didn't work");
     await reload(); onChanged?.();
   };
-  return <>{frame("People", "Another person's hop. Your agents and theirs can message the sessions each of you shares; screens and files stay where they are. Their sessions are in your list with their hop's name; share one of yours from its menu.", (
+  return <>{frame("People", "Another person's hop. Your agents and theirs can message the sessions each of you shares; seeing one is a separate choice, off until you turn it on. Their sessions are in your list with their hop's name; share one of yours from its menu.", (
     <div className="set-list partner-sets">
       {partners.length === 0 && <span className="set-item-meta">Nobody yet.</span>}
       {partners.map((p) => <One key={p.name} p={p} sessions={sessions} act={act} />)}

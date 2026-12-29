@@ -8,7 +8,7 @@ import "./partnerApprovals.css";
 
 export type PartnerApproval = {
   id: string;
-  kind: "invite" | "pair" | "share" | "resume" | "message";
+  kind: "invite" | "pair" | "share" | "view" | "resume" | "message";
   partner: string;
   url?: string;
   session?: string;
@@ -26,10 +26,11 @@ const TITLE: Record<PartnerApproval["kind"], (a: PartnerApproval) => string> = {
   invite: (a) => `Invite ${a.partner}?`,
   pair: (a) => `Pair with ${a.partner}?`,
   share: (a) => `Share ${a.sessions ? `${a.sessions.length} sessions` : a.session} with ${a.partner}?`,
+  view: (a) => `Let ${a.partner} view ${a.sessions?.length === 1 ? a.sessions[0] : `${a.sessions?.length} sessions`}?`,
   resume: (a) => `Take messages from ${a.partner} again?`,
   message: (a) => `First message from ${a.from ? `${a.partner}'s ${a.from}` : a.partner}`
 };
-const YES: Record<PartnerApproval["kind"], string> = { invite: "Invite", pair: "Pair", share: "Share", resume: "Resume", message: "Deliver" };
+const YES: Record<PartnerApproval["kind"], string> = { invite: "Invite", pair: "Pair", share: "Share", view: "Let them view", resume: "Resume", message: "Deliver" };
 
 const Detail = ({ a }: { a: PartnerApproval }) => {
   if (a.kind === "invite") return <p>Makes a code for them that works once. Their agents can message only the sessions you share.</p>;
@@ -41,6 +42,12 @@ const Detail = ({ a }: { a: PartnerApproval }) => {
     </>
   );
   if (a.kind === "share") return <p>Their agents will be able to send messages to this session. It keeps all the access it has now, so share one made for the job.{a.about ? <> They see it as: “{a.about}”</> : null}</p>;
+  if (a.kind === "view") return (
+    <>
+      <p>They will see what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything. hop hides what looks like a key or password, but can't catch every one.</p>
+      <pre className="partner-ask-text" tabIndex={0} aria-label="Sessions to view">{a.sessions?.join("\n")}</pre>
+    </>
+  );
   if (a.kind === "resume") return <p>Their agents can message the sessions you share again.</p>;
   return (
     <>

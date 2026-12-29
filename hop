@@ -887,8 +887,9 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         if (!cfg) return null;
         const { entry, phase } = await sessionEntryAndPhase(x.internalName).catch(() => ({}));
         const running = !!(entry && entry.live === true);
-        return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
+        return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, ...(x.view ? { view: true } : {}), agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
     }))).filter(Boolean),
+    view: (partner, input) => partnerView.answer(partnerViewSources, partner, input),
     // Its message: into a session shared with it, and a new sender's first one
     // only once this hop's person has seen it.
     deliver: async (partner, input) => {
@@ -904,6 +905,40 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         return { status: 200, body: { ok: true, status: 'held' } };
     }
 });
+// What a partner may see of a session opened to it (lib/partner-view.js).
+const partnerView = require('./lib/partner-view');
+const roomOf = async (id, rest) => { try { return (await callExternalHayHostApi(`/rooms/${encodeURIComponent(id)}/${rest}`))?.data || null; } catch (e) { return null; } };
+const partnerViewSources = {
+    find: (partner, name) => partners.sharedFor(partner).filter((x) => x.view).map((x) => x.internalName).find((n) => n === name || getSessionDisplayName(n) === name) || null,
+    screen: (id) => roomOf(id, 'serialized'),
+    output: (id, since) => roomOf(id, `output?since=${Math.floor(since)}`),
+    chat: async (id, limit) => {
+        const entry = (await listAllSessionEntriesRuntimeFirst()).entries.find((e) => e.internalName === id) || null;
+        const cfg = getEffectiveSessionConfig(id);
+        const probe = entry || (cfg ? { internalName: id, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
+        const d = sessionChat.readSessionChat(probe ? resolveSessionTranscriptPathForSearch(id, probe) : null, { agent: entry?.agent || undefined, limit });
+        return { ...d, agent: d.agent || entry?.agent || null, model: d.model || entry?.agentModel || null, phase: entry ? agentPhaseFields(entry, null, readSessionActivity(id)).agentPhase || null : null, asking: !!askOf(id) };
+    },
+    // Published files only: not a link, nor a live server's page.
+    views: (id) => {
+        const root = path.join(path.resolve(VIEWS_DIR), path.basename(id)), meta = readViewMeta(id), say = namesNow();
+        let names = [];
+        try { names = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith('.')).map((e) => e.name); } catch (e) { /* none */ }
+        return names.filter((n) => !(meta[n]?.kind && meta[n].kind !== 'file')).flatMap((name) => {
+            const file = path.join(root, name);
+            try { const st = fs.statSync(file); return [{ name, title: say.text(meta[name]?.title) || name, mtime: Math.round(st.mtimeMs), bytes: st.size, file }]; } catch (e) { return []; }
+        }).sort((a, b) => b.mtime - a.mtime);
+    },
+    calendar: (id) => partnerView.calendarFor(loadCheckbacks().items, id, codexAutomationsForSession(id)),
+    pulse: (id) => {
+        for (const d of [path.join(HAY_WEB_DIR, 'assets'), path.join(__dirname, 'hay/apps/web/dist/assets')]) {
+            try { return partnerView.pulseFor(JSON.parse(fs.readFileSync(path.join(d, 'pulse.json'), 'utf8')), id); } catch (e) { /* the other one */ }
+        }
+        return [];
+    },
+    log: (m) => log(m, CYAN)
+};
+const partnerReader = partnerView.createReader({ call: (partner, body) => partnerLink.call(partner, '/view', body), dir: path.join(HOME_DIR, 'partner-pages') });
 // Their sessions as last heard, for the session list (lib/partner-roster.js).
 const PARTNER_ROSTER_FILE = path.join(HOME_DIR, 'partner-roster.json');
 const partnerRoster = require('./lib/partner-roster').createRoster({
@@ -5194,6 +5229,8 @@ function describeError(value) {
     if (value instanceof Error) return `${value.name}: ${value.message}`;
     return String(value);
 }
+// (A failed log write must not become an error that is logged in turn.)
+if (DAEMON_FLAG) for (const s of [process.stdout, process.stderr]) s.on('error', () => { /* nobody to tell */ });
 process.on('uncaughtException', (err) => {
     try { log(`[uncaughtException] ${describeError(err)}`); } catch (e) { }
     if (!DAEMON_FLAG) process.exit(1);
@@ -22038,6 +22075,25 @@ happens until someone clicks it.
             return;
         }
         // Every partner and its sessions as last heard: never waits on their hop.
+        // A session of theirs, seen from here: for this hop's person, never an agent.
+        if ((parsedUrl.pathname === '/api/partners/look' || parsedUrl.pathname === '/api/partners/page') && req.method === 'GET') {
+            const reply = (code, obj) => { if (res.headersSent) return; res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+            if (resolveActor(req) === 'agent') return reply(403, { error: "A partner's session is for your person to view" });
+            const q = parsedUrl.query, partner = String(q.partner || ''), session = String(q.session || '').slice(0, 100);
+            if (!partners.get(partner) || !session) return reply(404, { error: 'No such partner session' });
+            try {
+                if (parsedUrl.pathname === '/api/partners/look') {
+                    const n = (v) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
+                    return sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify(await partnerReader.read(partner, session, String(q.what || ''),
+                        q.what === 'screen' ? { since: n(q.since), cols: n(q.cols), rows: n(q.rows) } : { rev: q.rev ? String(q.rev).slice(0, 40) : undefined, limit: n(q.limit) })));
+                }
+                // Another person's page: drawn walled off from this hop.
+                const name = String(q.name || '').slice(0, 300);
+                const file = await partnerReader.page(partner, session, name);
+                serveViewerFile(req, res, file, { sandbox: true, fileName: name, caption: name, theme: q.theme, rawDownload: q.download === '1', inlineUrl: req.url });
+            } catch (e) { reply(e.status || 502, { error: e.message || 'Their hop did not answer' }); }
+            return;
+        }
         if (parsedUrl.pathname === '/api/partners/roster' && req.method === 'GET') {
             sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, partners: partnerRoster.list() }));
             return;
@@ -22054,7 +22110,7 @@ happens until someone clicks it.
             res.end(JSON.stringify({ ok: true, approvals: [...partnerLink.waiting(), ...held] }));
             return;
         }
-        if (/^\/api\/partners\/(invite|accept|remove|pause|share|answer|file)$/.test(parsedUrl.pathname) && req.method === 'POST') {
+        if (/^\/api\/partners\/(invite|accept|remove|pause|share|view|answer|file)$/.test(parsedUrl.pathname) && req.method === 'POST') {
             let body = '';
             req.on('data', (c) => { body += c; if (body.length > 16 * 1024) req.destroy(); });
             req.on('end', async () => {
@@ -22100,7 +22156,7 @@ happens until someone clicks it.
                         const inv = partners.readInvite(input.code, input.name);
                         return await decide('pair', { partner: inv.name, url: inv.url }, () => partnerLink.accept(input.code, input.name));
                     }
-                    if (op === 'remove') { const gone = partners.remove(name); if (gone) partnerRoster.forget(name); return reply(gone ? 200 : 404, { ok: true }); }
+                    if (op === 'remove') { const gone = partners.remove(name); if (gone) { partnerRoster.forget(name); partnerReader.forget(name); } return reply(gone ? 200 : 404, { ok: true }); }
                     // Where one of their sessions sits in this hop's list.
                     if (op === 'file') {
                         const folderId = input.folderId || null;
@@ -22113,6 +22169,24 @@ happens until someone clicks it.
                         if (!partners.get(name)) return reply(404, { error: `No partner named ${name}` });
                         if (input.paused !== false) { partners.setPaused(name, true); return reply(200, { ok: true }); }
                         return await decide('resume', { partner: name }, async () => { partners.setPaused(name, false); return {}; });
+                    }
+                    // Seeing sessions already shared, on top of messaging them.
+                    // Off at once; on is a yes that names every one of them.
+                    if (op === 'view') {
+                        const partner = String(input.partner || ''), on = input.on === true;
+                        if (!partners.get(partner)) return reply(404, { error: `No partner named ${partner}` });
+                        const shared = partners.sharedFor(partner);
+                        const one = input.all === true ? null : resolveSessionInternalName(input.session, input.session);
+                        const which = input.all === true ? shared.filter((x) => x.view !== on).map((x) => x.internalName) : shared.map((x) => x.internalName).filter((n) => n === one);
+                        if (input.all !== true && !which.length) return reply(404, { error: `Share it with ${partner} first` });
+                        const names = which.map((n) => getSessionDisplayName(n) || n).sort((a, b) => a.localeCompare(b));
+                        const run = async () => {
+                            const count = partners.setView(which, partner, on);
+                            log(`[partner] ${partner} ${on ? 'can now view' : 'can no longer view'} ${count} session${count === 1 ? '' : 's'}`, CYAN);
+                            return { count };
+                        };
+                        if (!on || !which.length) return reply(200, { ok: true, ...(await run()) });
+                        return await decide('view', { partner, sessions: names }, run);
                     }
                     if (op === 'share' && input.all === true) {
                         // Every agent running now, by one yes that names them all:

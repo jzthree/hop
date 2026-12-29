@@ -76,6 +76,8 @@ type Props = {
   /** Tests: inject initial data without fetching. */
   initial?: ChatSnapshot;
   pollMs?: number;
+  /** Read from here instead: someone else's session, shown and never written to. */
+  readFrom?: string;
 };
 
 type GroupedEntry =
@@ -501,7 +503,8 @@ export const ChatView = ({
   queuedCount: queuedCountProp,
   onQueueOp,
   initial,
-  pollMs = 1800
+  pollMs = 1800,
+  readFrom
 }: Props) => {
   const [snap, setSnap] = useState<ChatSnapshot | null>(initial ?? null);
   const [failed, setFailed] = useState(false);
@@ -549,9 +552,9 @@ export const ChatView = ({
   }, [placement]);
 
   const load = useCallback((force = false) => {
-    const qs = new URLSearchParams({ name: session, limit: String(limit) });
+    const qs = new URLSearchParams({ ...(readFrom ? {} : { name: session }), limit: String(limit) });
     if (!force && revRef.current) qs.set("rev", revRef.current);
-    return fetch(`/api/sessions/chat?${qs.toString()}`, { cache: "no-store" })
+    return fetch(readFrom ? `${readFrom}&${qs.toString()}` : `/api/sessions/chat?${qs.toString()}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d: ChatSnapshot) => {
         if (!d) return;
@@ -576,7 +579,7 @@ export const ChatView = ({
         setFailed(false);
       })
       .catch(() => { setFailed(true); });
-  }, [session, limit]);
+  }, [session, limit, readFrom]);
 
   const serverQueued = useMemo(() => {
     if (Array.isArray(snap?.queued)) return normalizeQueued(snap.queued) ?? [];
@@ -600,7 +603,7 @@ export const ChatView = ({
   const isWorking = snap?.phase === "working";
   const hasQueued = queuedList.length > 0;
   const canChooseDelivery = !!snap?.agent && (isWorking || hasQueued);
-  const effectivePollMs = isWorking || hasQueued ? Math.min(pollMs, 750) : pollMs;
+  const effectivePollMs = !readFrom && (isWorking || hasQueued) ? Math.min(pollMs, 750) : pollMs;
 
   useEffect(() => {
     if (initial) return;
@@ -794,7 +797,7 @@ export const ChatView = ({
   return (
     <div
       ref={viewRef}
-      className={"place-page chat-view" + (inSession ? " in-session" : "") + (side ? " side" : "") + (sheet ? " sheet" : "")}
+      className={"place-page chat-view" + (inSession ? " in-session" : "") + (side ? " side" : "") + (sheet ? " sheet" : "") + (readFrom ? " read-only" : "")}
       data-agent={snap?.agent}
       role="region"
       aria-label={`Chat view for ${sessionLabel}`}
@@ -846,7 +849,7 @@ export const ChatView = ({
           <div className="chat-empty">
             <p>Couldn’t load this conversation.</p>
             <button type="button" className="chat-term-btn" onClick={() => void load(true)}>Try again</button>
-            <button type="button" className="chat-term-btn" onClick={onOpenTerminal}>Open Terminal</button>
+            {!readFrom && <button type="button" className="chat-term-btn" onClick={onOpenTerminal}>Open Terminal</button>}
           </div>
         )}
 
@@ -854,13 +857,13 @@ export const ChatView = ({
 
         {snap && items.length === 0 && !snap.transcriptFound && (
           <div className="chat-empty">
-            <p>Waiting for a conversation</p>
-            <p className="chat-empty-sub">Start Claude Code, Codex, or Antigravity in Terminal. Messages will appear here automatically.</p>
-            <button type="button" className="chat-term-btn" onClick={onOpenTerminal}>Open Terminal</button>
+            <p>{readFrom ? "No conversation yet" : "Waiting for a conversation"}</p>
+            {!readFrom && <p className="chat-empty-sub">Start Claude Code, Codex, or Antigravity in Terminal. Messages will appear here automatically.</p>}
+            {!readFrom && <button type="button" className="chat-term-btn" onClick={onOpenTerminal}>Open Terminal</button>}
           </div>
         )}
 
-        {snap?.transcriptFound && items.length === 0 && filter === "all" && !isWorking && (
+        {snap?.transcriptFound && items.length === 0 && filter === "all" && !isWorking && !readFrom && (
           <div className="chat-empty">
             <p>Start a conversation with {sessionLabel}</p>
             <p>Send a message below or switch to Terminal.</p>
@@ -924,17 +927,24 @@ export const ChatView = ({
         {snap?.pendingAsk && (
           <div className="chat-ask-banner" role="status">
             <div>
-              <strong>Waiting for your input</strong>
+              <strong>{readFrom ? "Waiting for its person" : "Waiting for your input"}</strong>
               <p>{snap.pendingAsk.reason}</p>
             </div>
-            <button type="button" className="chat-ask-btn" onClick={onOpenTerminal}>
+            {!readFrom && <button type="button" className="chat-ask-btn" onClick={onOpenTerminal}>
               Answer in Terminal
-            </button>
+            </button>}
           </div>
         )}
       </div>
 
-      <footer className="chat-composer-wrap">
+      {readFrom && pausedAt !== null && (
+        <div className="chat-read-foot">
+          <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">
+            <ChatIcon name="latest" />{pausedAt !== tailId && tailId ? "New activity" : "Latest"}
+          </button>
+        </div>
+      )}
+      {!readFrom && <footer className="chat-composer-wrap">
         {pausedAt !== null && (
           <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">
             <ChatIcon name="latest" />{pausedAt !== tailId && tailId ? "New activity" : "Latest"}
@@ -1075,7 +1085,7 @@ export const ChatView = ({
             </button>
           </div>
         </div>
-      </footer>
+      </footer>}
     </div>
   );
 };

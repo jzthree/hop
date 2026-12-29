@@ -6938,6 +6938,8 @@ const App = () => {
           onClose={() => { setPlace(null); if (session && !switcherOpen) focusTerminalSoon(); }}
           onOpenSession={(key) => { setPlace(null); goToSession(key); }}
           onOpenSettings={openPartnerSetup}
+          terminalTheme={resolveTerminalTheme(themeMode)}
+          dark={resolveTerminalTheme(themeMode) === darkTerminalTheme}
         />
       )}
       {place === "answers" && (

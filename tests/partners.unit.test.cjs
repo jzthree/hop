@@ -166,7 +166,7 @@ test('a hop that moved tells its partners; paused and removed partners are refus
 test("a sender's first message waits for its person; yes lets that sender in, for that session", pq, async () => {
   const { a } = await pairedWorld();
   a.partners.share('s_1', 'bea', true, 'runs the sims');
-  assert.deepEqual(a.partners.sharedFor('bea'), [{ internalName: 's_1', about: 'runs the sims' }]);
+  assert.deepEqual(a.partners.sharedFor('bea'), [{ internalName: 's_1', about: 'runs the sims', view: false }]);
   assert.equal(a.partners.knows('s_1', 'bea', 'sim'), false);
   const m = a.partners.hold({ partner: 'bea', target: 's_1', from: 'sim', text: 'one' });
   a.partners.hold({ partner: 'bea', target: 's_1', from: 'sim', text: 'two' });

@@ -4,10 +4,14 @@ import { MessageText, fmtTime } from "./MessagesPage";
 import { partnerKey, partnerNote, type Partner } from "../utils/partnerRoster";
 import type { AgentMessage } from "../utils/messageThreads";
 import { relativeTime } from "../utils/switcherModel";
+import { ChatView } from "./ChatView";
+import { PartnerCalendar, PartnerPulse, PartnerScreen, PartnerViews, lookUrl } from "./PartnerLook";
+import type { ITheme } from "@xterm/xterm";
 
 // A partner's session, opened from the list: what your agents and theirs
-// said to each other, and a box to write to it. There is no terminal here —
-// it runs on their hop, and only messages cross.
+// said to each other, and a box to write to it. Where its person lets you see
+// it, also what they see — terminal, conversation, views, calendar, pulse —
+// and nothing here can act on it (PartnerLook.tsx).
 //
 // An agent there can answer a session, not a person, so what you write goes
 // as one of your shared sessions and the answer arrives in that one.
@@ -24,9 +28,13 @@ type Props = {
   /** Where partners are set up. */
   onOpenSettings: () => void;
   initial?: AgentMessage[];
+  terminalTheme?: ITheme;
+  dark?: boolean;
   now?: number;
 };
 const AGENT: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+type Tab = "terminal" | "chat" | "messages" | "views" | "calendar" | "pulse";
+const TABS: [Tab, string][] = [["terminal", "Terminal"], ["chat", "Chat"], ["views", "Views"], ["calendar", "Calendar"], ["pulse", "Pulse"], ["messages", "Messages"]];
 const drafts = new Map<string, string>();
 const POLL_MS = 5000;
 
@@ -36,7 +44,7 @@ const statusOf = (m: AgentMessage, partner: string, mine: boolean): string => {
   return m.status === "delivered" ? `Reached ${partner}'s hop` : m.reason || "";
 };
 
-export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenSession, onOpenSettings, initial, now: fixedNow }: Props) => {
+export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenSession, onOpenSettings, initial, terminalTheme, dark, now: fixedNow }: Props) => {
   const [partnerName, name] = [id.slice(0, id.indexOf("/")), id.slice(id.indexOf("/") + 1)];
   const [messages, setMessages] = useState<AgentMessage[] | null>(initial ?? null);
   const [failed, setFailed] = useState(false);
@@ -48,6 +56,11 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
   const endRef = useRef<HTMLDivElement | null>(null);
   const now = fixedNow ?? Date.now();
   const them = partner?.sessions.find((s) => partnerKey(partnerName, s.name) === id);
+
+  const [chosen, setTab] = useState<Tab>("terminal");
+  const [page, setPage] = useState<string | null>(null);
+  const canView = them?.view === true;
+  const tab: Tab = canView ? chosen : "messages";
 
   const load = async () => {
     try {
@@ -65,7 +78,7 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
     const t = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, POLL_MS);
     return () => window.clearInterval(t);
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { endRef.current?.scrollIntoView?.({ block: "end" }); }, [messages?.length]);
+  useEffect(() => { endRef.current?.scrollIntoView?.({ block: "end" }); }, [messages?.length, tab]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || !rootRef.current?.contains(document.activeElement)) return;
@@ -115,13 +128,25 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
         <button type="button" className="views-close" aria-label="Close conversation" onClick={onClose}>×</button>
       </header>
       {them?.about && <p className="partner-chat-about">{them.about}</p>}
+      {canView && (
+        <div className="partner-tabs" role="tablist" aria-label={`What to see of ${name}`}>
+          {TABS.map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => { setTab(k); if (k === "views") setPage(null); }}>{label}</button>)}
+        </div>
+      )}
+      {tab === "terminal" && <PartnerScreen key={id} id={id} theme={terminalTheme} />}
+      {tab === "chat" && <ChatView session={id} sessionLabel={name} placement="tab" readFrom={lookUrl(id, "chat")} pollMs={3000}
+        onClose={onClose} onOpenTerminal={() => setTab("terminal")} onOpenView={(_s, n) => { setPage(n); setTab("views"); }} />}
+      {tab === "views" && <div className="partner-look"><PartnerViews id={id} dark={!!dark} open={page} onOpen={setPage} /></div>}
+      {tab === "calendar" && <div className="partner-look"><PartnerCalendar id={id} /></div>}
+      {tab === "pulse" && <div className="partner-look"><PartnerPulse id={id} /></div>}
+      {tab === "messages" && (<>
       <div className="partner-chat-body">
         {messages === null && !failed && <p className="msg-empty">Loading…</p>}
         {messages === null && failed && <p className="msg-empty">Couldn't load the messages. hop tries again in a few seconds.</p>}
         {messages?.length === 0 && (
           <div className="msg-empty">
             <p>No messages with {name} yet.</p>
-            <p>It runs on {partnerName}'s hop. You can write to it; its screen and files stay there.</p>
+            <p>It runs on {partnerName}'s hop. {canView ? "You can see it and write to it." : "You can write to it; its screen and files stay there."}</p>
           </div>
         )}
         <ol className="msg-items">
@@ -174,6 +199,7 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
             </label>
           </>)}
       </footer>
+      </>)}
     </div>
   );
 };

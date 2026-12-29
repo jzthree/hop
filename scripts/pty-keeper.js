@@ -255,6 +255,9 @@ function main() {
 
 // The keeper's whole job is to outlive everything else: never die on a stray
 // error, never on a hangup from the terminal that launched it.
+// Whoever read this output may be gone. A failed write must not become an
+// uncaught error, which is itself logged, and so on at a whole core.
+for (const s of [process.stdout, process.stderr]) s.on('error', () => { /* nobody to tell */ });
 process.on('uncaughtException', (e) => log(`uncaughtException (kept alive): ${e && e.stack || e}`));
 process.on('unhandledRejection', (e) => log(`unhandledRejection (kept alive): ${e}`));
 process.on('SIGHUP', () => log('SIGHUP ignored'));

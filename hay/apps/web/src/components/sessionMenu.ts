@@ -90,9 +90,14 @@ export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[]
   // Its agent and theirs can then message each other. Not one on another machine: that is its own hop's to share.
   const people = (sharing?.partners || []).filter((p) => p.paired);
   if (people.length && terminal && !s.machine) {
-    items.push({ label: "Share with", items: people.map((p): MenuItem => {
-      const on = p.shared.includes(s.internalName || s.name);
-      return { label: p.name, checked: on, onSelect: () => { void actions.shareWithPartner(ctx, s, p.name, !on).then((ok) => { if (ok) sharing!.changed(); }); } };
+    items.push({ label: "Share with", items: people.flatMap((p, i): MenuItem[] => {
+      const key = s.internalName || s.name, on = p.shared.includes(key), sees = !!p.viewable?.includes(key);
+      const then = (done: Promise<boolean>) => { void done.then((ok) => { if (ok) sharing!.changed(); }); };
+      return [
+        ...(i ? [sep] : []),
+        { label: `${p.name}: can message`, checked: on, onSelect: () => then(actions.shareWithPartner(ctx, s, p.name, !on)) },
+        { label: `${p.name}: can view`, checked: sees, onSelect: () => then(actions.letPartnerView(ctx, s, p.name, !sees, on)) }
+      ];
     }) });
   }
   items.push({ label: "Copy", items: [

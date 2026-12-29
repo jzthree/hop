@@ -725,6 +725,9 @@ async function main() {
     });
 }
 
+// Whoever read this output may be gone. A failed write must not become an
+// uncaught error, which is itself logged, and so on at a whole core.
+for (const s of [process.stdout, process.stderr]) s.on('error', () => { /* nobody to tell */ });
 process.on('uncaughtException', (err) => {
     console.error('[hay-host] uncaughtException (kept alive):', err);
 });

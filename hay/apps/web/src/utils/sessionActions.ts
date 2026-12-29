@@ -206,7 +206,20 @@ export const shareWithPartner = async ({ notice }: ActionContext, s: ActionTarge
     const res = await post("/api/partners/share", { session: keyOf(s), partner, on });
     const data = await res.json().catch(() => ({} as { error?: string }));
     if (!res.ok) { notice(data.error || "Could not change the sharing"); return false; }
-    notice(on ? `Shared ${labelOf(s)}: ${partner}'s agents can message it. Its screen and files stay here` : `${labelOf(s)} is no longer shared with ${partner}`);
+    notice(on ? `Shared ${labelOf(s)}: ${partner}'s agents can message it. They don't see it` : `${labelOf(s)} is no longer shared with ${partner}`);
+    return true;
+  } catch { notice("Could not change the sharing"); return false; }
+};
+/** Let someone also see a session shared with them (sharing it first), or no longer. */
+export const letPartnerView = async ({ notice }: ActionContext, s: ActionTarget, partner: string, on: boolean, shared: boolean): Promise<boolean> => {
+  if (on && !window.confirm(`Let ${partner} see ${labelOf(s)} as you do: its terminal, conversation, views, calendar and pulse? They can't type in it or change anything. hop hides what looks like a key or password, but can't catch every one.`)) return false;
+  try {
+    for (const [path, body] of [...(on && !shared ? [["share", { session: keyOf(s), partner, on: true }] as const] : []), ["view", { session: keyOf(s), partner, on }] as const]) {
+      const res = await post(`/api/partners/${path}`, body);
+      const data = await res.json().catch(() => ({} as { error?: string }));
+      if (!res.ok) { notice(data.error || "Could not change the sharing"); return path === "view" && !shared; }
+    }
+    notice(on ? `${partner} can now see ${labelOf(s)}, and message it` : `${partner} can no longer see ${labelOf(s)}, only message it`);
     return true;
   } catch { notice("Could not change the sharing"); return false; }
 };

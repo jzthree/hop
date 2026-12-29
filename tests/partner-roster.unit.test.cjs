@@ -52,5 +52,5 @@ test('a folder given here stays with the session, and goes with the partner', as
 
 test('what a partner says is cut to size and kind', () => {
     const out = clean([{ name: 'a\nb', about: 'y'.repeat(900), agent: 'evil', running: 'yes', presence: '<b>' }, { name: 'a b' }, null, { name: 5 }]);
-    assert.deepEqual(out, [{ name: 'a b', about: 'y'.repeat(200), agent: null, running: false, presence: 'offline' }]);
+    assert.deepEqual(out, [{ name: 'a b', about: 'y'.repeat(200), agent: null, running: false, view: false, presence: 'offline' }]);
 });

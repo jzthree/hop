@@ -25,7 +25,7 @@ beforeEach(() => {
   calls = [];
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { values.set(k, v); }, removeItem: (k: string) => { values.delete(k); }, clear: () => values.clear() });
-  vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
     return Promise.resolve({ ok: true, status: 200, json: async () => (url.startsWith("/api/partners/roster") ? { partners: [ada] } : url.startsWith("/api/messages") ? { messages: [] } : { ok: true }) });
@@ -82,9 +82,16 @@ describe("a partner's sessions in the one list", () => {
     const label = (i: any) => i.label;
     const own = sessionMenuItems(mine[1] as never, { ctx, folders, homes: { claude: [], codex: [] }, isCurrent: () => false, onOpen: () => {}, onStartRename: () => {}, sharing: { partners: [ada], changed: vi.fn() } } as never);
     const share = own.find((i) => label(i) === "Share with") as any;
-    expect(share.items[0]).toMatchObject({ label: "ada", checked: false });
+    expect(share.items[0]).toMatchObject({ label: "ada: can message", checked: false });
     share.items[0].onSelect();
     expect(calls[0]).toEqual({ url: "/api/partners/share", body: { session: "s_2", partner: "ada", on: true } });
+    // Seeing it is a second choice, confirmed, and shares it first.
+    const asked = vi.fn(() => false);
+    vi.stubGlobal("confirm", asked);
+    share.items[1].onSelect();
+    expect(share.items[1]).toMatchObject({ label: "ada: can view", checked: false });
+    expect(asked).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(1);
     const theirs = partnerSessionMenuItems({ name: "ada/tooling", partner: "ada" } as never, { ctx, folders, onOpen: () => {} }).map(label).filter(Boolean);
     expect(theirs).toEqual(["Open conversation", "Move to folder", "Copy address"]);
   });
@@ -118,12 +125,32 @@ describe("the conversation with a partner's session", () => {
   });
 });
 
+describe("seeing a partner's session", () => {
+  const look = (view: boolean) => render(<PartnerChat id="ada/tooling" partner={{ ...ada, sessions: [{ ...ada.sessions[0], view }] }} sessions={mine} placement="page" onClose={() => {}} onOpenSession={() => {}} onOpenSettings={() => {}} initial={[]} />);
+  it("offers only messages until its person opens it", () => {
+    look(false);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getByText("No messages with tooling yet.")).toBeInTheDocument();
+  });
+  it("then shows its conversation with nothing to write in", async () => {
+    look(true);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Terminal", "Chat", "Views", "Calendar", "Pulse", "Messages"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
+    expect(screen.getByRole("region", { name: "Chat view for tooling" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await waitFor(() => expect(calls.some((c) => c.url.startsWith("/api/partners/look?partner=ada&session=tooling&what=chat"))).toBe(true));
+    expect(calls.some((c) => c.url.startsWith("/api/sessions/chat"))).toBe(false);
+  });
+});
+
 describe("partners in Settings", () => {
   it("says what each side can reach, and stops sharing one", async () => {
     render(<PartnersSection sessions={mine} say={() => {}} copy={() => {}} frame={(_t, _n, c) => <div>{c}</div>} />);
-    expect(await screen.findByText("They can message 1 of your sessions")).toBeInTheDocument();
+    expect(await screen.findByText("They can message 1 of your sessions, and view none of them")).toBeInTheDocument();
     expect(screen.getByText("You can message 2 of theirs: tooling, poster")).toBeInTheDocument();
     expect(screen.getByText("11111 22222")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("ada can view alpha"));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/partners/view" && c.body.session === "s_1" && c.body.on === true)).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "Stop sharing alpha" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/partners/share" && c.body.session === "s_1" && c.body.on === false)).toBe(true));
   });

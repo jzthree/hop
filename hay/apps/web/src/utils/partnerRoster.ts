@@ -7,7 +7,7 @@ import type { RailSession } from "../components/SessionRail";
 
 export type PartnerSession = {
   name: string; about: string; agent: "claude" | "codex" | "antigravity" | null;
-  running: boolean; presence: "free" | "busy" | "offline"; folderId?: string | null;
+  running: boolean; presence: "free" | "busy" | "offline"; view?: boolean; folderId?: string | null;
 };
 export type Partner = {
   name: string; paired: boolean; paused: boolean;
@@ -16,6 +16,8 @@ export type Partner = {
   safety?: string | null;
   /** Your sessions (internal names) they can message. */
   shared: string[];
+  /** Those of them they can also see. */
+  viewable?: string[];
   sessions: PartnerSession[];
 };
 

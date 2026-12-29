@@ -31,6 +31,7 @@ const rolloutFile = require('./lib/codex-rollout');
 const nebulaRelay = require('./lib/nebula-relay');
 const notebookView = require('./lib/notebook-view');
 const markdownHtml = require('./lib/markdown-html');
+const portProxy = require('./lib/port-proxy');
 const { withCodexIdentity } = require('./lib/codex-identity');
 const agentHomesLib = require('./lib/agent-homes');
 const agentUsage = require('./lib/agent-usage');
@@ -674,7 +675,7 @@ function rebuildViewManifest() {
                     // 'link' points somewhere else entirely — a Nebula
                     // notebook on its own server — and `app` says what opens it.
                     kind: m.kind === 'server' ? 'server' : m.kind === 'link' ? 'link' : 'file',
-                    target: m.kind === 'server' || m.kind === 'link' ? (m.target || '') : undefined,
+                    target: (m.kind === 'server' || m.kind === 'link') && typeof m.target === 'string' && (/^https?:\/\//i.test(m.target) || /^\/s\/[^/]/.test(m.target)) ? m.target : undefined,
                     app: m.kind === 'link' && m.app ? String(m.app) : undefined,
                     port: m.kind === 'server' ? m.port : undefined,
                     // Whether the proxied session behind a server row still
@@ -3196,8 +3197,13 @@ function sessionFilesList(internalName) {
 function sessionFileById(internalName, id) {
     let p = sessionFileIds.get(internalName)?.get(id);
     if (!p) { sessionFilesList(internalName); p = sessionFileIds.get(internalName)?.get(id); }
-    if (!p || !sessionFiles.allowedPath(p, os.homedir())) return null;
-    try { return fs.statSync(p).isFile() ? p : null; } catch (e) { return null; }
+    const home = os.homedir();
+    if (!p || !sessionFiles.allowedPath(p, home)) return null;
+    try {
+        const real = fs.realpathSync(p);
+        if (!sessionFiles.allowedRealPath(real, home, [HOME_DIR])) return null;
+        return fs.statSync(real).isFile() ? p : null; // (its own name: pins and lists know it by that)
+    } catch (e) { return null; }
 }
 // Copy a found file into the session's views, captioned, remembering where
 // it came from (so the shelf stops offering it).
@@ -3283,7 +3289,9 @@ function viewHosts() {
 function serveViewerFile(req, res, target, o = {}) {
     const viewExt = path.extname(target).toLowerCase();
     const wantDownload = o.wantDownload === true;
-    const sandboxed = (type) => (o.sandbox && /^(text\/html|image\/svg\+xml|text\/xml)/.test(String(type || '')) ? viewPage.WALLED : {});
+    const sandboxed = (type) => (o.sandbox && /^(text\/html|image\/svg\+xml|text\/xml|application\/xml|application\/xhtml\+xml)/i.test(String(type || '')) ? viewPage.WALLED : {});
+    const NOSNIFF = { 'X-Content-Type-Options': 'nosniff' };
+    const RENDER_MAX_BYTES = 16 * 1024 * 1024;
     // /thumb: a small JPEG for the Views list. The list used to load
     // every image whole as its own thumbnail — 39 MB through the
     // tunnel to draw one screen of rows, with the view you picked
@@ -3326,7 +3334,8 @@ function serveViewerFile(req, res, target, o = {}) {
     // RESULT, and handing over a wall of raw asterisks is the "just
     // text" outcome this feature exists to avoid. The stored file
     // stays the markdown the agent wrote.
-    if (VIEW_RENDERED.has(viewExt) && !wantDownload) {
+    const targetSize = fs.statSync(target).size;
+    if (VIEW_RENDERED.has(viewExt) && !wantDownload && targetSize <= RENDER_MAX_BYTES) {
         const file = o.fileName || path.basename(target);
         const caption = o.caption || file;
         const raw = fs.readFileSync(target, 'utf8');
@@ -3334,9 +3343,11 @@ function serveViewerFile(req, res, target, o = {}) {
         // explicit ?theme= wins; absent, prefers-color-scheme decides.
         const viewTheme = o.theme === 'light' ? 'light'
             : o.theme === 'dark' ? 'dark' : null;
+        const nonce = crypto.randomBytes(12).toString('base64');
         let html;
+        let isNotebook = false;
         if (viewExt === '.ipynb') {
-            try { html = renderNotebook(JSON.parse(raw), caption, file, null); }
+            try { html = renderNotebook(JSON.parse(raw), caption, file, null, { nonce }); isNotebook = true; }
             catch (e) { html = renderMarkdown(`# ${caption}\n\nThis notebook could not be read: ${e.message}`, caption, viewTheme); }
         } else if (viewExt === '.csv') html = renderDelimited(raw, caption, ',', viewTheme);
         else if (viewExt === '.tsv') html = renderDelimited(raw, caption, '\t', viewTheme);
@@ -3347,9 +3358,13 @@ function serveViewerFile(req, res, target, o = {}) {
             try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
             html = renderMarkdown(`# ${caption}\n\n\`\`\`json\n${pretty}\n\`\`\``, caption, viewTheme);
         } else html = renderMarkdown(raw, caption, viewTheme);
-        // (hop drew it, every word escaped: no page of an agent's own making.)
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...(o.published ? {} : sandboxed('text/html')) });
-        res.end((o.view ? namesNow().html(html) : html) + (o.view ? viewPage.tail(o.view) : ''));
+        const csp = o.published
+            ? { 'Content-Security-Policy': isNotebook ? viewPage.notebookPolicy(nonce) : viewPage.stillPolicy(nonce) }
+            : sandboxed('text/html');
+        const end = o.view ? viewPage.tail(o.view).replace('<script ', `<script nonce="${nonce}" `) : '';
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...NOSNIFF, ...csp });
+        const drawn = o.view ? namesNow().html(html) : html;
+        res.end((o.bare && csp['Content-Security-Policy'] ? viewPage.inBytes(drawn, o.published ? csp['Content-Security-Policy'] : viewPage.stillPolicy(null)) : drawn) + end);
         return;
     }
     // Streamed, with Range support. iOS media playback (AVPlayer, and
@@ -3371,6 +3386,7 @@ function serveViewerFile(req, res, target, o = {}) {
         const body = Buffer.from(got.body, 'utf8');
         res.writeHead(200, {
             ...got.headers,
+            ...NOSNIFF,
             'Content-Type': viewType,
             'Content-Length': body.length,
             'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`,
@@ -3398,6 +3414,7 @@ function serveViewerFile(req, res, target, o = {}) {
             const body = Buffer.from(ownAddressesRelative(raw.toString('utf8'), o.ownHosts), 'utf8');
             res.writeHead(200, {
                 ...sandboxed(viewType),
+                ...NOSNIFF,
                 'Content-Type': viewType,
                 'Content-Length': body.length,
                 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`
@@ -3424,6 +3441,7 @@ function serveViewerFile(req, res, target, o = {}) {
         }
         res.writeHead(206, {
             ...sandboxed(viewType),
+            ...NOSNIFF,
             'Content-Type': viewType,
             'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`,
             'Content-Length': end - start + 1,
@@ -3445,6 +3463,7 @@ function serveViewerFile(req, res, target, o = {}) {
     res.writeHead(200, {
         ...disposition,
         ...sandboxed(viewType),
+        ...NOSNIFF,
         'Content-Type': viewType,
         'Content-Length': viewSize,
         'Accept-Ranges': 'bytes'
@@ -17839,6 +17858,19 @@ function passkeyRpInfo(req) {
 // Only for a signed-in viewer, only to ports the configured Nebula or a
 // Nebula link names, and never with hop's cookies or tokens; Nebula's own
 // sign-in still applies (the relay always sends an Origin).
+function hopInternalPorts() {
+    const ports = new Set();
+    if (Number.isInteger(PROXY_PORT) && PROXY_PORT > 0) ports.add(PROXY_PORT);
+    try {
+        const hp = Number(readHayHostStateFile()?.port);
+        if (Number.isInteger(hp) && hp > 0) ports.add(hp);
+    } catch (e) { /* none */ }
+    return ports;
+}
+function configuredNebulaOrigin() {
+    const raw = getHopConfig().nebula_url || process.env.HOP_NEBULA_URL || 'http://localhost:3000';
+    try { return new URL(raw).origin; } catch (e) { return 'http://localhost:3000'; }
+}
 let nebulaPortsCache = { at: 0, ports: new Set() };
 function nebulaRelayPorts() {
     const now = Date.now();
@@ -17850,7 +17882,7 @@ function nebulaRelayPorts() {
             for (const m of Object.values(meta)) if (m && m.app === 'nebula' && m.target) targets.push(m.target);
         }
     } catch (e) { /* no views yet */ }
-    nebulaPortsCache = { at: now, ports: nebulaRelay.allowedPorts(getHopConfig().nebula_url || process.env.HOP_NEBULA_URL, targets) };
+    nebulaPortsCache = { at: now, ports: nebulaRelay.allowedPorts(getHopConfig().nebula_url || process.env.HOP_NEBULA_URL, targets, { blockedPorts: hopInternalPorts() }) };
     return nebulaPortsCache.ports;
 }
 function nebulaRelayHeaders(req, port) {
@@ -17929,6 +17961,8 @@ function recordAuth(authEmitter) {
 // (pdf/video/txt) alongside the app bundle's own types.
 const STATIC_CONTENT_TYPES = {
     '.html': 'text/html; charset=utf-8',
+    '.htm': 'text/html; charset=utf-8',
+    '.xhtml': 'application/xhtml+xml; charset=utf-8',
     '.js': 'application/javascript',
     // pdf.js's worker (the web's PDF reader) is a module file.
     '.mjs': 'application/javascript',
@@ -17989,7 +18023,10 @@ function nebulaToken() {
     try { return fs.readFileSync(path.join(os.homedir(), '.nebula', 'token'), 'utf8').trim(); } catch (e) { return ''; }
 }
 const refreshNebulaSnapshot = (session, artifact, target, timeoutMs) =>
-    notebookView.refreshSnapshot({ viewsDir: VIEWS_DIR, session, artifact, target, token: nebulaToken(), timeoutMs });
+    notebookView.refreshSnapshot({
+        viewsDir: VIEWS_DIR, session, artifact, target,
+        token: nebulaToken(), allowedOrigin: configuredNebulaOrigin(), blockedPorts: hopInternalPorts(), timeoutMs
+    });
 
 /// Delimited data as a table. A CSV is a RESULT — the numbers an agent
 /// computed — and delivering it as one long line of commas on a phone is the
@@ -18271,7 +18308,7 @@ function startAuthProxy(authEmitter) {
                 respond(200, { ok: true, id: created.id, token: created.token, expiresAt: created.expiresAt });
                 return;
             }
-            if (parsedUrl.pathname === '/api/logout' && (req.method === 'POST' || req.method === 'GET')) {
+            if (parsedUrl.pathname === '/api/logout' && req.method === 'POST') {
                 if (auth.session) {
                     authSessions.revoke(auth.session.id);
                     closeSignedOut(res);
@@ -19157,9 +19194,11 @@ happens until someone clicks it.
                 const m = p.match(strictView);
                 if (!m) return false;
                 try {
+                    const segS = decodeURIComponent(m[1]), segF = decodeURIComponent(m[2]);
+                    if (!segS || !segF || segS.startsWith('.') || segF.startsWith('.') || /[/\\\x00]/.test(segS) || /[/\\\x00]/.test(segF)) return false;
                     const root = path.resolve(VIEWS_DIR);
-                    const t = path.resolve(path.join(root, decodeURIComponent(m[1]), decodeURIComponent(m[2])));
-                    return t.startsWith(root + path.sep) && fs.existsSync(t) && fs.statSync(t).isFile();
+                    const t = path.resolve(path.join(root, segS, segF));
+                    return t.startsWith(root + path.sep) && fs.lstatSync(t).isFile();
                 } catch (_) { return false; }
             };
             const rawPath = parsedUrl.pathname;
@@ -19191,10 +19230,15 @@ happens until someone clicks it.
             // the PDF rather than the viewer. Same bytes `hop view` copied in.
             const wantDownload = viewMatch[3] === '/download';
             const viewRoot = path.resolve(VIEWS_DIR);
-            const target = path.resolve(path.join(
-                viewRoot, decodeURIComponent(viewMatch[1]), decodeURIComponent(viewMatch[2])));
-            if (!target.startsWith(viewRoot + path.sep)
-                || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+            let segSess = '', segFile = '';
+            try { segSess = decodeURIComponent(viewMatch[1]); segFile = decodeURIComponent(viewMatch[2]); } catch (e) { /* bad encoding */ }
+            const badSeg = !segSess || !segFile || segSess.startsWith('.') || segFile.startsWith('.') || /[/\\\x00]/.test(segSess) || /[/\\\x00]/.test(segFile);
+            const target = badSeg ? '' : path.resolve(path.join(viewRoot, segSess, segFile));
+            let isRealFile = false;
+            if (!badSeg && target.startsWith(viewRoot + path.sep)) {
+                try { isRealFile = fs.lstatSync(target).isFile(); } catch (e) { isRealFile = false; }
+            }
+            if (!isRealFile) {
                 res.writeHead(404, { 'Content-Type': 'text/plain' });
                 res.end('Not found');
                 return;
@@ -19217,15 +19261,23 @@ happens until someone clicks it.
                 try { nbName = path.posix.basename(new URL(m.target).searchParams.get('file') || nbName); } catch (e) { }
                 refreshNebulaSnapshot(sess, file, m.target).then((fresh) => {
                     const snap = nebulaSnapshotPath(sess, file);
+                    const nonce = crypto.randomBytes(12).toString('base64');
                     let html;
+                    let isNb = false;
                     try {
                         const nb = JSON.parse(fs.readFileSync(snap, 'utf8'));
                         const when = new Date(fs.statSync(snap).mtimeMs).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-                        html = renderNotebook(nb, caption, nbName, fresh.ok ? null : `Saved copy from ${when}. ${fresh.why}`);
+                        html = renderNotebook(nb, caption, nbName, fresh.ok ? null : `Saved copy from ${when}. ${fresh.why}`, { nonce });
+                        isNb = true;
                     } catch (e) {
                         html = renderNotebookMissing(caption, `Not read yet. ${fresh.why || ''}`.trim(), m.target);
                     }
-                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+                    res.writeHead(200, {
+                        'Content-Type': 'text/html; charset=utf-8',
+                        'Cache-Control': 'no-store',
+                        'X-Content-Type-Options': 'nosniff',
+                        'Content-Security-Policy': isNb ? viewPage.notebookPolicy(nonce) : viewPage.stillPolicy(null)
+                    });
                     res.end(req.method === 'HEAD' ? undefined : html);
                 }).catch((e) => {
                     res.writeHead(500, { 'Content-Type': 'text/plain' });
@@ -19303,25 +19355,43 @@ happens until someone clicks it.
         // a Views-panel decision.
         if (req.method === 'DELETE' && parsedUrl.pathname === '/api/views') {
             const body = await readRequestJson(req);
-            const sess = String(body?.session || '');
-            // Bulk form: {all:true} clears every session's file views;
-            // {session, all:true} clears one session's. Copies only — the
-            // sources the agent published from are not hop's to delete.
-            if (body?.all === true) {
-                const out = clearViewFiles(sess ? path.basename(sess) : null);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, ...out }));
-                return;
-            }
-            const name = path.basename(String(body?.name || ''));
-            const viewsRoot = path.resolve(VIEWS_DIR);
-            const target = path.resolve(path.join(viewsRoot, sess, name));
+            const actor = resolveActor(req);
             const respond = (status, payload) => {
                 res.writeHead(status, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(payload));
             };
-            if (!sess || !name || !target.startsWith(viewsRoot + path.sep)
-                || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+            const rawSess = String(body?.session || '');
+            const sess = rawSess ? path.basename(rawSess) : '';
+            if (sess && (sess.startsWith('.') || sess !== rawSess)) {
+                respond(404, { ok: false, error: 'No such view' });
+                return;
+            }
+            // Bulk form: {all:true} clears every session's file views (person only);
+            // {session, all:true} clears one session's. Copies only — the
+            // sources the agent published from are not hop's to delete.
+            if (body?.all === true) {
+                if (actor === 'agent') {
+                    if (!sess || !canActorAccessSession(actor, getEffectiveSessionConfig(sess))) {
+                        respond(403, { ok: false, error: 'Clearing all views requires your person (or a session you may access).' });
+                        return;
+                    }
+                }
+                const out = clearViewFiles(sess || null);
+                respond(200, { ok: true, ...out });
+                return;
+            }
+            const name = path.basename(String(body?.name || ''));
+            if (actor === 'agent' && (!sess || !canActorAccessSession(actor, getEffectiveSessionConfig(sess)))) {
+                respond(403, { ok: false, error: 'Agent access is off for this session.' });
+                return;
+            }
+            const viewsRoot = path.resolve(VIEWS_DIR);
+            const target = path.resolve(path.join(viewsRoot, sess, name));
+            let isRealFile = false;
+            if (sess && name && !name.startsWith('.') && target.startsWith(viewsRoot + path.sep)) {
+                try { isRealFile = fs.lstatSync(target).isFile(); } catch (e) { isRealFile = false; }
+            }
+            if (!isRealFile) {
                 respond(404, { ok: false, error: 'No such view' });
                 return;
             }
@@ -19407,7 +19477,8 @@ happens until someone clicks it.
                 res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                 res.end(JSON.stringify(payload));
             };
-            if (req.method === 'POST' && resolveActor(req) === 'agent') return respond(403, { error: 'What is set on a view is its person\'s to set.' });
+            const actor = resolveActor(req);
+            if (req.method === 'POST' && actor === 'agent') return respond(403, { error: 'What is set on a view is its person\'s to set.' });
             const input = req.method === 'GET' ? parsedUrl.query : await readRequestJson(req, 262144);
             const sess = path.basename(String(input?.session || '')), name = path.basename(String(input?.name || ''));
             if (req.method === 'GET' && sess && !name) return respond(200, { views: viewSaved.listFor(loadViewSaved(), sess) });
@@ -20684,6 +20755,11 @@ happens until someone clicks it.
                 res.end(JSON.stringify({ error: 'Session not found' }));
                 return;
             }
+            if (!canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(internalName))) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: 'Agent access is off for this session' }));
+                return;
+            }
             const declaredLength = Number(req.headers['content-length']);
             if (Number.isFinite(declaredLength) && declaredLength > UPLOAD_MAX_BYTES) {
                 res.writeHead(413, { 'Content-Type': 'application/json' });
@@ -20969,6 +21045,11 @@ happens until someone clicks it.
                         if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
                             res.writeHead(400, { 'Content-Type': 'application/json' });
                             res.end(JSON.stringify({ error: 'Invalid port' }));
+                            return;
+                        }
+                        if (hopInternalPorts().has(parsedPort)) {
+                            res.writeHead(400, { 'Content-Type': 'application/json' });
+                            res.end(JSON.stringify({ error: 'Cannot expose an internal hop port' }));
                             return;
                         }
                         // Must name a real session — an unattached reference
@@ -23207,9 +23288,9 @@ happens until someone clicks it.
         const sessionConfig = getEffectiveSessionConfig(sessionName);
         if (sessionConfig && sessionConfig.type === 'port') {
             const targetPort = sessionConfig.port;
-            if (!targetPort) {
-                res.writeHead(500);
-                res.end('Port session missing target port.');
+            if (!targetPort || hopInternalPorts().has(Number(targetPort))) {
+                res.writeHead(targetPort ? 403 : 500);
+                res.end(targetPort ? 'Refusing to proxy internal hop port.' : 'Port session missing target port.');
                 return;
             }
             const shouldInject = isMobile && shouldInjectSessionSwitcher(req);
@@ -23219,7 +23300,7 @@ happens until someone clicks it.
                         sendStartingPage(res, displayName);
                         return;
                     }
-                    const headers = { ...req.headers };
+                    const headers = portProxy.scrubPortRequestHeaders(req.headers, { cookieName: SESSION_COOKIE_NAME, sessionSecret: SESSION_SECRET });
                     delete headers['accept-encoding'];
                     const proxyReq = http.request({
                         hostname: '127.0.0.1',
@@ -23228,13 +23309,14 @@ happens until someone clicks it.
                         path: strippedUrl,
                         headers
                     }, (proxyRes) => {
+                        const cleanResHeaders = portProxy.scrubPortResponseHeaders(proxyRes.headers, { cookieName: SESSION_COOKIE_NAME });
                         const contentType = String(proxyRes.headers['content-type'] || '').toLowerCase();
                         const contentEncoding = String(proxyRes.headers['content-encoding'] || '').toLowerCase();
                         const isHtml = contentType.includes('text/html');
                         const isPlain = contentType.includes('text/plain');
                         const canModify = (isHtml || isPlain) && (!contentEncoding || contentEncoding === 'identity');
                         if (!canModify) {
-                            res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+                            res.writeHead(proxyRes.statusCode || 200, cleanResHeaders);
                             proxyRes.pipe(res);
                             return;
                         }
@@ -23251,7 +23333,7 @@ happens until someone clicks it.
                             } else {
                                 html += overlay;
                             }
-                            const outHeaders = { ...proxyRes.headers };
+                            const outHeaders = { ...cleanResHeaders };
                             delete outHeaders['content-length'];
                             delete outHeaders['content-encoding'];
                             if (isPlain) {
@@ -23275,6 +23357,20 @@ happens until someone clicks it.
                     return;
                 }
                 const proxy = httpProxy.createProxyServer({ target: `http://127.0.0.1:${targetPort}`, ws: false });
+                proxy.on('proxyReq', (proxyReq) => {
+                    const scrubbed = portProxy.scrubPortRequestHeaders(req.headers, { cookieName: SESSION_COOKIE_NAME, sessionSecret: SESSION_SECRET });
+                    for (const h of ['cookie', 'authorization', 'x-hop-actor', 'x-hop-via', 'x-hop-client']) {
+                        if (scrubbed[h] === undefined) proxyReq.removeHeader(h);
+                        else proxyReq.setHeader(h, scrubbed[h]);
+                    }
+                });
+                proxy.on('proxyRes', (proxyRes) => {
+                    const cleaned = portProxy.scrubPortResponseHeaders(proxyRes.headers, { cookieName: SESSION_COOKIE_NAME });
+                    for (const k of Object.keys(proxyRes.headers)) {
+                        if (!(k in cleaned)) delete proxyRes.headers[k];
+                        else proxyRes.headers[k] = cleaned[k];
+                    }
+                });
                 const originalUrl = req.url;
                 req.url = strippedUrl;
                 proxy.web(req, res, {}, () => {
@@ -23476,8 +23572,8 @@ happens until someone clicks it.
         const sessionConfig = getEffectiveSessionConfig(sessionName);
         if (sessionConfig && sessionConfig.type === 'port') {
             const targetPort = sessionConfig.port;
-            if (!targetPort) {
-                socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+            if (!targetPort || hopInternalPorts().has(Number(targetPort))) {
+                socket.write(targetPort ? 'HTTP/1.1 403 Forbidden\r\n\r\n' : 'HTTP/1.1 502 Bad Gateway\r\n\r\n');
                 socket.destroy();
                 return;
             }
@@ -23486,9 +23582,12 @@ happens until someone clicks it.
                 try { socket.destroy(); } catch (e) { }
             });
             const originalUrl = req.url;
+            const originalHeaders = req.headers;
             req.url = sessionInfo ? sessionInfo.strippedUrl : req.url;
+            req.headers = portProxy.scrubPortRequestHeaders(req.headers, { cookieName: SESSION_COOKIE_NAME, sessionSecret: SESSION_SECRET });
             proxy.ws(req, socket, head);
             req.url = originalUrl;
+            req.headers = originalHeaders;
             return;
         }
 
@@ -27859,6 +27958,15 @@ async function main() {
                 log(`hop view --nebula: not a Nebula address: ${base}`, RED);
                 process.exit(2);
             }
+            const basePort = nebulaRelay.loopbackPort(base);
+            if (basePort && hopInternalPorts().has(basePort)) {
+                log(`hop view --nebula: refusing internal hop port: ${base}`, RED);
+                process.exit(2);
+            }
+            if (!basePort && new URL(base).origin !== configuredNebulaOrigin()) {
+                log(`hop view --nebula: non-loopback Nebula URL must be configured first (hop config nebula ${base})`, RED);
+                process.exit(2);
+            }
             if (!files.length) {
                 log('Usage: hop view --nebula [--title "..."] [--nebula-url http://localhost:3000] <notebook path on the Nebula server>...', YELLOW);
                 log(`  Default Nebula: ${base}  (hop config nebula <url> to change it)`, DIM);
@@ -28087,11 +28195,12 @@ async function main() {
             // either client.
             const destDir = path.join(VIEWS_DIR, caller);
             fs.mkdirSync(destDir, { recursive: true });
-            const artifactName = `${label}.html`;
+            const artifactName = `${label.replace(/[^\w.-]/g, '_') || 'port'}.html`;
+            const attr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             fs.writeFileSync(path.join(destDir, artifactName), [
                 '<!DOCTYPE html><html><head><meta charset="utf-8">',
-                `<title>${label}</title>`,
-                `<meta http-equiv="refresh" content="0;url=${proxyUrl}">`,
+                `<title>${attr(label)}</title>`,
+                `<meta http-equiv="refresh" content="0;url=${attr(proxyUrl)}">`,
                 '</head><body>Redirecting to the live server…</body></html>'
             ].join(''));
             // A running server is not a file, and a row reading "probe.html"

@@ -33,7 +33,7 @@ export const SessionActivity = memo(function SessionActivity({ session, classNam
   const label = useSyncExternalStore(subscribe, () => format(at, Date.now()));
   const date = new Date(at);
   if (!(at > 0) || !Number.isFinite(date.getTime())) return null;
-  const source = session.lastActivityAt ? "Last terminal activity" : "Last completed turn";
+  const source = session.lastActivityAt ? "Last change" : "Last completed turn";
   const title = `${source} · ${date.toLocaleString()}`;
   return <time className={className} dateTime={date.toISOString()} title={title} aria-label={title}>{label}</time>;
 });

@@ -66,6 +66,7 @@ const standingAnswers = require('./lib/standing-answers');
 const safeguardRewind = require('./lib/safeguard-rewind');
 const pinnedAppsLib = require('./lib/pinned-apps');
 const sessionBadgesLib = require('./lib/session-badges');
+const contentTimeLib = require('./lib/content-times');
 const agyHook = require('./scripts/antigravity-hook.js');
 const messages = require('./lib/messages');
 const sessionFiles = require('./lib/session-files');
@@ -5425,6 +5426,7 @@ async function listActiveSessionsRuntimeFirst() {
         cwd: room.cwd,
         foregroundProcess: room.foregroundProcess,
         lastActivityAt: room.lastActivityAt,
+        contentChangedAt: room.contentChangedAt,
         bellSeq: room.bellSeq,
         lastBellAt: room.lastBellAt,
         hostPort: room.hostPort
@@ -6578,6 +6580,12 @@ function readSessionActivity(name) {
     const turn = readTurnRecord(name);
     return { turn, count: readTurnCount(name, turn), turnAt: readTurnAt(name, turn), promptAt: readPromptAt(name) };
 }
+// When what a session SAYS last changed: the time lists show and sort by.
+// Terminal output alone is not it (an idle Codex writes every minute), so
+// lastActivityAt stays for the rules that ask whether a terminal is quiet.
+// Kept on disk: a new session host has seen no change yet.
+const contentTimes = contentTimeLib.create({ file: path.join(HOME_DIR, 'content-times.json') });
+const contentTimeOf = (s, activity = null) => contentTimes.of(s, activity || (s.agent ? readSessionActivity(s.internalName) : null));
 // The wall's three agent colours, decided here so the web and the phone
 // agree: working / done-unread / done-read. Plain shells get null.
 function agentPhaseFields(s, screenWorking = null, activity = null) {
@@ -16362,7 +16370,7 @@ async function sweepTaglines() {
         const candidates = (snapshot.entries || []).filter((s) => {
             if (s.type === 'port' || !s.internalName) return false;
             if (s.live !== true) return false;
-            return taglineNeedsRefresh(getEffectiveSessionConfig(s.internalName), s.lastActivityAt, now);
+            return taglineNeedsRefresh(getEffectiveSessionConfig(s.internalName), contentTimeOf(s), now);
         });
         if (candidates.length === 0) return;
         // Oldest tagline first so attention rotates rather than starving one.
@@ -16590,6 +16598,8 @@ async function fetchExternalHayRuntimeRoomsFromHost(hostState) {
                                 cwd,
                                 foregroundProcess,
                                 lastActivityAt,
+                                // 0 = the host saw no change yet; undefined = an older host, which cannot say.
+                                contentChangedAt: Number.isFinite(room?.contentChangedAt) ? room.contentChangedAt : undefined,
                                 bellSeq,
                                 lastBellAt,
                                 clientCount,
@@ -19795,7 +19805,7 @@ happens until someone clicks it.
                         return {
                             internalName: s.internalName,
                             name: s.displayName || s.internalName,
-                            lastActivityAt: s.lastActivityAt || 0,
+                            lastActivityAt: contentTimeOf(s) || 0,
                             snippet: snippet || '(matched in history)'
                         };
                     }));
@@ -19883,7 +19893,7 @@ happens until someone clicks it.
                         return {
                             internalName: id,
                             name: s.displayName || id,
-                            lastActivityAt: s.lastActivityAt || 0,
+                            lastActivityAt: contentTimeOf(s) || 0,
                             snippet: snippetAround(entry.text, onScreen.idx, onScreen.len)
                         };
                     }
@@ -19892,7 +19902,7 @@ happens until someone clicks it.
                         return {
                             internalName: id,
                             name: s.displayName || id,
-                            lastActivityAt: s.lastActivityAt || 0,
+                            lastActivityAt: contentTimeOf(s) || 0,
                             snippet: `≡ ${snippetAround(convo.text, inTranscript.idx, inTranscript.len)}`
                         };
                     }
@@ -19978,7 +19988,8 @@ happens until someone clicks it.
                     codexAutomations: codexAutomationsForSession(s.internalName, activity.turn).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
                     // How much the human uses it (decayed; the "Most used" layout).
                     interactionScore: interactionScore(s.internalName),
-                    lastActivityAt: s.lastActivityAt,
+                    // The time of the last change in content, under the name every app reads.
+                    lastActivityAt: contentTimeOf(s, activity),
                     // For sessions armed with notify-on-finish, each completed turn
                     // adds to bellSeq so the phone treats a finished response like a
                     // bell (dedupe/seen-marks make it one alert per finish). Plain
@@ -26623,7 +26634,7 @@ async function main() {
         // can run as often as you like.
         if (!force) {
             const nowMs = Date.now();
-            targets = targets.filter((s) => taglineNeedsRefresh(s, s.lastActivityAt, nowMs));
+            targets = targets.filter((s) => taglineNeedsRefresh(s, contentTimeOf(s), nowMs));
         }
         if (targets.length === 0) {
             log('Every tagline is already current. Use --force to regenerate.', GREEN);

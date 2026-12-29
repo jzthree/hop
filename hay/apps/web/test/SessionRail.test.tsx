@@ -38,7 +38,7 @@ describe("SessionRail", () => {
     const { rerender, unmount } = render(<SessionRail {...base} sessions={fleet} docked />);
     const time = screen.getByText("55s");
     expect(time.getAttribute("datetime")).toBe(new Date(output).toISOString());
-    expect(time.title).toBe(`Last terminal activity · ${new Date(output).toLocaleString()}`);
+    expect(time.title).toBe(`Last change · ${new Date(output).toLocaleString()}`);
     expect(document.querySelectorAll(".rail-time")).toHaveLength(1);
     fireEvent.click(screen.getByText("Parked"));
     expect(screen.getByText("2h").title).toContain("Last completed turn");

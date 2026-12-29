@@ -23,7 +23,7 @@ type HeadlessCell = { getChars(): string; getWidth(): number; extended?: { urlId
 type HeadlessTerminal = {
   rows?: number;
   cols?: number;
-  buffer?: { active: { length: number; getLine(y: number): { getCell(x: number): HeadlessCell | undefined } | undefined } };
+  buffer?: { active: { type?: string; baseY?: number; length: number; getLine(y: number): { getCell(x: number): HeadlessCell | undefined; translateToString?(trimRight?: boolean): string } | undefined } };
   // Internals the serialize addon drops (OSC 8 targets); read guardedly.
   _core?: { _oscLinkService?: { getLinkData(id: number): { uri?: string } | undefined; _dataByLinkId?: Map<number, unknown> } };
   write(data: string, callback?: () => void): void;
@@ -103,6 +103,8 @@ export type ScreenGrid = {
    * many history lines ride along (tiles need far fewer than a full screen).
    */
   serialize(callback: (data: string | null) => void, scrollback?: number): void;
+  /** The words on the screen, after everything already written has been parsed; null on failure. */
+  screenText?(callback: (screen: { text: string; fullScreen: boolean } | null) => void): void;
   /** History lines the grid holds above its screen. */
   scrollbackLines?(): number;
   dispose(): void;
@@ -220,6 +222,27 @@ export const createScreenGrid = (cols: number, rows: number): ScreenGrid | null 
           try {
             const sb = Math.max(0, Math.min(scrollback, GRID_SCROLLBACK));
             callback(withCursor(term, withHyperlinks(term, addon.serialize({ scrollback: sb }), sb)));
+          } catch {
+            callback(null);
+          }
+        });
+      } catch {
+        callback(null);
+      }
+    },
+    screenText(callback) {
+      if (disposed) { callback(null); return; }
+      // As serialize: a later resize stays behind this read.
+      coalescibleResizes = null;
+      try {
+        term.write("", () => {
+          if (disposed) { callback(null); return; }
+          try {
+            const buf = term.buffer!.active;
+            const top = buf.baseY ?? Math.max(0, buf.length - (term.rows ?? 0));
+            const lines: string[] = [];
+            for (let y = top; y < top + (term.rows ?? 0); y++) lines.push(buf.getLine(y)?.translateToString?.(true) ?? "");
+            callback({ text: lines.join("\n"), fullScreen: buf.type === "alternate" });
           } catch {
             callback(null);
           }

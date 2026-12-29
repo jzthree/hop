@@ -1,3 +1,4 @@
+import { ContentChange } from "./contentChange";
 import { EventEmitter } from "node:events";
 import { watchDarwinCwd } from "./darwinCwd";
 import { readlink } from "node:fs";
@@ -144,6 +145,8 @@ export type RoomSummary = {
   liveCwd: string;
   foregroundProcess: string;
   lastActivityAt: number;
+  /** ms the words on the screen last changed; 0 = not since this host took the room. */
+  contentChangedAt: number;
   bellSeq: number;
   lastBellAt: number;
   clientCount: number;
@@ -373,6 +376,11 @@ export class Room extends EventEmitter {
   private osc7Seen = false;
   private foregroundProcess = "";
   private lastActivityAt = now(); // ms of the most recent PTY output
+  // When what the screen says last changed (see contentChange.ts).
+  private content = new ContentChange((callback) => {
+    if (this.grid?.screenText) this.grid.screenText(callback);
+    else callback(null);
+  }, now, now());
   // Terminal bells (BEL outside escape sequences) rung by the app — agents and
   // long jobs ring one to ask for attention. Monotonic counter + timestamp so
   // clients can diff against a last-seen value; never reset for a room's life.
@@ -479,6 +487,7 @@ export class Room extends EventEmitter {
       this.appendOutput(options.adoptReplay);
       this.updateTerminalState(options.adoptReplay);
       this.lastActivityAt = now();
+      this.content.changedAt = 0;
     }
 
     this.wirePty(this.pty);
@@ -499,6 +508,7 @@ export class Room extends EventEmitter {
       this.updateTerminalState(data);
       this.startTuiGrid();
       this.answerTerminalQueriesIfHeadless(data);
+      this.content.output(data);
       this.queueOutput(data);
       this.emit("pty_output", { roomId: this.id, data, timestamp: now() });
     });
@@ -631,6 +641,7 @@ export class Room extends EventEmitter {
     this.lastActivityAt = now();
     this.appendOutput(data);
     this.updateTerminalState(data);
+    this.content.output(data);
     this.queueOutput(data);
     this.emit("pty_output", { roomId: this.id, data, timestamp: now() });
   }
@@ -1367,10 +1378,12 @@ export class Room extends EventEmitter {
       console.log(`[hay] room=${this.id} size ${this.activeCols}x${this.activeRows} -> ${cols}x${rows} by ${client.source || "web"}/${client.name || "?"} (${why})`);
       this.noteResize(client, cols, rows, why);
     }
+    const before = { cols: this.activeCols, rows: this.activeRows };
     // Mid-respawn the old terminal is gone; the new one starts at activeCols×activeRows.
     if (!this.respawning) this.pty.resize(cols, rows);
     this.activeCols = cols;
     this.activeRows = rows;
+    if (cols !== before.cols || rows !== before.rows) this.content.resized();
     this.grid?.resize(cols, rows);
     // Broadcast to the others so they can adopt — and CONFIRM to the
     // applier: a claimant otherwise learns nothing on success and can only
@@ -1622,6 +1635,7 @@ export class Room extends EventEmitter {
   /** After an adoption replay: bring the screen grid up from the ring. */
   resumeAfterAdopt() {
     this.startTuiGrid();
+    this.content.baseline();
   }
 
   private startTuiGrid() {
@@ -1687,6 +1701,7 @@ export class Room extends EventEmitter {
     if (this.ended) return;
     this.ended = true;
     this.stopCwdPolling();
+    this.content.stop();
     this.grid?.dispose();
     this.grid = null;
     if (this.cleanupTimer) {
@@ -1837,6 +1852,7 @@ export class Room extends EventEmitter {
       liveCwd: this.liveCwd,
       foregroundProcess,
       lastActivityAt: this.lastActivityAt,
+      contentChangedAt: this.content.changedAt,
       bellSeq: this.bellSeq,
       lastBellAt: this.lastBellAt,
       clientCount: [...this.clients.values()].filter((c) => c.source !== "monitor").length,

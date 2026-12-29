@@ -63,7 +63,7 @@ describe("SessionSwitcher tile zoom", () => {
     const { rerender } = render(<SessionSwitcher {...props} open sessions={[{ ...session, lastActivityAt: at }]} />);
     const when = document.querySelector(".switcher-card-when")!;
     expect(when.textContent).toBe("2m ago · node");
-    expect(when.querySelector("time")?.title).toBe(`Last terminal activity · ${new Date(at).toLocaleString()}`);
+    expect(when.querySelector("time")?.title).toBe(`Last change · ${new Date(at).toLocaleString()}`);
     rerender(<SessionSwitcher {...props} open sessions={[session]} />);
     expect(when.textContent).toBe("node");
   });

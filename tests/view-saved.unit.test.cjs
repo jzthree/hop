@@ -79,6 +79,22 @@ test('a page with no code of its own runs only hop\'s script; one with code is w
     assert.match(bare, /srcdoc="[^"]*steal\(&quot;x&quot;\)/);
 });
 
+test("the phone app takes bytes, whatever its build says; a browser does not", () => {
+    const app = 'HopSpike/1 CFNetwork/3860.1 Darwin/25.0.0';
+    for (const h of [{ 'x-hop-page': '1' }, { 'x-hop-page': '2' }, { 'user-agent': app }]) assert.equal(vp.takesBytes(h), true);
+    for (const h of [{}, { 'user-agent': 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15' }]) assert.equal(vp.takesBytes(h), false);
+});
+
+test('a policy in the bytes comes before anything of the page', () => {
+    const v = { session: 's', name: 'a.html', to: 's', title: 'T', url: '/u' };
+    for (const html of ['<!--><p>first</p>--><!doctype html><p>x', '<!-- a note --><!doctype html><p>x', '<p>x', '\n<!DOCTYPE html PUBLIC "a">\n<p>x']) {
+        const { body } = vp.page(html, v, { top: true, bare: true });
+        assert.match(body, /^\s*(<!doctype[^>]*>)?<meta http-equiv="Content-Security-Policy"/i, html);
+    }
+    assert.match(vp.page('<!-- a note --><!doctype html><p>x', v, { bare: true }).body, /^<!doctype html>/, 'still drawn by today\'s rules');
+    assert.match(vp.stillPrefix(), /script-src 'none'/);
+});
+
 test('a pressed button says so', () => {
     assert.equal(vt.messageFor({ title: 'Pick', name: 'pick.html', text: 'Run it', button: true }), '[Button pressed on view "Pick" (pick.html)]: Run it');
 });

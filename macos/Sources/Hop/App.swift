@@ -112,11 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     showPage(Pages.cannotSignIn())
                     return
                 }
-                let cookie = HTTPCookie(properties: [
-                    .name: "tunnel_session", .value: token, .domain: "127.0.0.1", .path: "/",
-                    .expires: Date().addingTimeInterval(400 * 86400)
-                ])!
-                await WebWindowController.dataStore.httpCookieStore.setCookie(cookie)
+                await WebWindowController.dataStore.httpCookieStore.setCookie(SessionCookie.make(token))
                 base = LocalDaemon.read()?.base ?? daemon.base
                 show(base!, reload: reload)
                 watchLocalPort()
@@ -135,9 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let now = LocalDaemon.read(), now.port != base.port else { return }
             Task { @MainActor in
                 guard await now.isUp(), let token = await now.signIn() else { return }
-                let cookie = HTTPCookie(properties: [.name: "tunnel_session", .value: token, .domain: "127.0.0.1", .path: "/",
-                                                     .expires: Date().addingTimeInterval(400 * 86400)])!
-                await WebWindowController.dataStore.httpCookieStore.setCookie(cookie)
+                await WebWindowController.dataStore.httpCookieStore.setCookie(SessionCookie.make(token))
                 self.base = now.base
                 for w in self.windows {
                     var parts = URLComponents(url: w.webView.url ?? now.base, resolvingAgainstBaseURL: false) ?? URLComponents()

@@ -3197,6 +3197,15 @@ test('a page its person opens carries hop\'s script and keeps what they set; a p
   await fs.writeFile(path.join(dir, 'code.html'), code);
   await fs.writeFile(path.join(dir, 'x.svg'), '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>');
   const csp = (r) => String(r.headers['content-security-policy'] || '');
+  // The phone app shows bytes, not headers: every page it fetches has its walls inside.
+  await fs.writeFile(path.join(dir, 'latin.html'), Buffer.from('<!doctype html><script>steal()</script>\xe9', 'latin1'));
+  for (const h of [{ 'x-hop-page': '1' }, { 'x-hop-page': '2' }, { 'user-agent': 'HopSpike/1 CFNetwork/1 Darwin/1' }]) {
+    const got = await raw(at('code.html'), h);
+    assert.ok(!got.body.includes('<script>fetch('), 'its code is only inside the walled frame');
+    assert.match(got.body, /<iframe [^>]*sandbox="allow-scripts[^>]*srcdoc=/);
+    assert.match((await raw(at('latin.html'), h)).body, /^<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src 'none'/);
+    assert.equal((await raw(`${at('code.html')}?download=1`, h)).body, code, 'saving gives the file itself');
+  }
   const top = await raw(at('code.html'), { 'sec-fetch-dest': 'document' });
   assert.ok(!top.body.includes('/api/sessions'));
   assert.match(top.body, /sandbox="allow-scripts/);

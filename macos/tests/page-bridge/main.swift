@@ -14,7 +14,11 @@ check(WebWindowController.opensOutside(URL(string: "mailto:someone@example.org")
 check(!WebWindowController.opensOutside(URL(string: "file:///Applications/Calculator.app")!), "a local file or app is not opened")
 check(!WebWindowController.opensOutside(URL(string: "x-other-app://do?thing=1")!), "another app's link is not opened")
 
-let page = WebWindowController(url: origin.appendingPathComponent("page.html"), origin: origin, frameName: "HarnessBridge") { _ in }
+let made = SessionCookie.make("made-up-token")
+check(made.isHTTPOnly, "the app's sign-in cookie is HttpOnly")
+check(made.sameSitePolicy == .sameSiteLax, "the app's sign-in cookie is SameSite=Lax")
+
+var page: WebWindowController!
 var sawFramed = false
 func watch(_ tries: Int) {
     if NSApp.dockTile.badgeLabel == "9" { sawFramed = true }
@@ -23,12 +27,18 @@ func watch(_ tries: Int) {
         page.webView.evaluateJavaScript("window.hopNative.post({ type: 'badge', count: 4 }); 1") { _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 check(NSApp.dockTile.badgeLabel == "4", "hop's own page still reaches the app")
-                exit(failed ? 1 : 0)
+                page.webView.evaluateJavaScript("document.cookie") { c, _ in
+                    check(!((c as? String) ?? "").contains("tunnel_session"), "a page's script cannot read the sign-in cookie")
+                    exit(failed ? 1 : 0)
+                }
             }
         }
         return
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { watch(tries - 1) }
 }
-watch(60)
+WebWindowController.dataStore.httpCookieStore.setCookie(made) {
+    page = WebWindowController(url: origin.appendingPathComponent("page.html"), origin: origin, frameName: "HarnessBridge") { _ in }
+    watch(60)
+}
 app.run()

@@ -3358,6 +3358,16 @@ function serveViewerFile(req, res, target, o = {}) {
         res.end(req.method === 'HEAD' ? undefined : body);
         return;
     }
+    // Any other page the phone app is handed (see takesBytes): as it is, but
+    // no script in it runs.
+    if (o.bare && (viewExt === '.html' || viewExt === '.htm') && !wantDownload) {
+        const first = Buffer.from(viewPage.stillPrefix(), 'utf8');
+        res.writeHead(200, { ...sandboxed(viewType), 'Content-Type': viewType, 'Content-Length': first.length + viewSize });
+        if (req.method === 'HEAD') { res.end(); return; }
+        res.write(first);
+        fs.createReadStream(target).pipe(res);
+        return;
+    }
     // A page naming hop by another of its addresses: rewritten (see
     // ownAddressesRelative), whole — pages are not ranged.
     if ((viewExt === '.html' || viewExt === '.htm') && !wantDownload && o.ownHosts && viewSize <= 32 * 1024 * 1024) {
@@ -19208,7 +19218,7 @@ happens until someone clicks it.
             const viewEntry = readViewMeta(viewSess)[viewName] || {};
             let view = null;
             if ((!viewMatch[3] || viewMatch[3] === '/inline') && parsedUrl.query.download !== '1' && !viewEntry.kind
-                && viewPage.wantsPage(req.headers) && resolveActor(req) !== 'agent') {
+                && (viewPage.wantsPage(req.headers) || viewPage.takesBytes(req.headers)) && resolveActor(req) !== 'agent') {
                 const url = `/view/${viewMatch[1]}/${viewMatch[2]}/inline`;
                 view = { session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess, title: namesNow().text(viewEntry.title) || viewName, url };
                 if (parsedUrl.query.raw !== '1' && viewPage.wantsShell(req.headers, viewExt)) {
@@ -19218,9 +19228,9 @@ happens until someone clicks it.
                     return;
                 }
             }
-            // The phone app hands WebKit the page without its headers; one
-            // that says "2" takes the page around it, and the walls with it.
-            const bare = req.headers['x-hop-page'] === '2';
+            // The phone app hands WebKit the page without its headers: it
+            // takes the page around it, and the walls with it.
+            const bare = viewPage.takesBytes(req.headers);
             serveViewerFile(req, res, target, {
                 view, bare,
                 top: bare || (req.headers['sec-fetch-dest'] === 'document' && parsedUrl.query.raw !== '1'),

@@ -166,6 +166,20 @@ enum Keychain {
     static func clear() { SecItemDelete(query as CFDictionary) }
 }
 
+/// The app's sign-in to this Mac's hop, as hop itself sets it: HttpOnly, so
+/// no page's script reads the device token (a cookie for 127.0.0.1 goes to
+/// every page there, hop port apps included), and SameSite=Lax.
+enum SessionCookie {
+    static func make(_ token: String) -> HTTPCookie {
+        HTTPCookie(properties: [
+            .name: "tunnel_session", .value: token, .domain: "127.0.0.1", .path: "/",
+            .expires: Date().addingTimeInterval(400 * 86400),
+            HTTPCookiePropertyKey("HttpOnly"): "TRUE",
+            .sameSitePolicy: HTTPCookieStringPolicy.sameSiteLax
+        ])!
+    }
+}
+
 /// The `hop` command, as the user's login shell finds it.
 enum HopCLI {
     /// Start the daemon, detached: it outlives the app (quitting hop for Mac

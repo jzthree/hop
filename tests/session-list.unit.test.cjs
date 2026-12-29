@@ -192,7 +192,7 @@ function startupFixture() {
     const agentModelPathCache = new Map();
     const records = new Map([['live', { sessionId: 'a', cwd: 'expected' }], ['parked', { sessionId: 'b', cwd: 'expected' }]]);
     const folders = Array.from({ length: 90 }, (_, i) => 'dir-' + i);
-    const api = functions(['warmSessionModels', 'scanSessionModels', 'scanStoppedDurableSessions', 'finishScan',
+    const api = functions(['warmSessionModels', 'scanInSlices', 'scanSessionModels', 'scanStoppedDurableSessions', 'finishScan',
         'listStoppedDurableSessions', 'resolveClaudeTranscriptPath', 'claudeTranscriptSearch', 'modelTranscript', 'sessionAgentModel'], {
         runtimeSessionMetadata: new Map([['live', {}]]), sessionStore: { sessions: { live: {}, saved: {} } },
         stoppedDurableCache: {}, CLAUDE_SESSIONS_DIR: 'meta', SESSION_NAME_RE: /^\w+$/,
@@ -247,4 +247,68 @@ test('a warmup miss neither masks a new transcript nor changes a full restore se
     state.files.add('/base/projects/expected/a');
     state.now += 15_001;
     assert.equal(api.sessionAgentModel('live', source), '/base/projects/expected/a');
+});
+
+test('an expired transcript miss retries once in slices while restore can still search immediately', async () => {
+    const { api, state, records } = startupFixture();
+    await api.warmSessionModels();
+    const rec = records.get('live');
+    const poll = () => api.resolveClaudeTranscriptPath(rec, { recentMiss: true });
+    state.now += 21 * 60_000;
+    const before = state.scanned;
+    const turns = state.turns;
+    assert.equal(poll(), null);
+    assert.equal(poll(), null);
+    assert.equal(state.scanned, before + 2, 'only check the expected folder on the polling turn');
+    assert.equal(state.turns, turns + 1, 'one retry for both polls');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(state.scanned > before + 2 && state.scanned < before + 90);
+    // The background walk already passed dir-0. A full search finds the new
+    // transcript and the older walk must not replace that result with a miss.
+    state.files.add('/base/projects/dir-0/a');
+    assert.equal(api.resolveClaudeTranscriptPath(rec), '/base/projects/dir-0/a');
+    for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(poll(), '/base/projects/dir-0/a');
+});
+
+test('overlapping polls share local work and keep linked machines out of local-only results', async () => {
+    let captures = 0, renders = 0;
+    const api = functions(['pollSessionList'], {
+        sessionPollFlight: createSingleFlight(),
+        listAllSessionEntriesRuntimeFirst: async () => {
+            captures++;
+            return { activeDisplayNames: ['local'], runtimeAvailable: true };
+        },
+        localSessionRows: async () => { renders++; return [{ displayName: 'local' }]; },
+        machines: { remoteSessions: async () => [{ displayName: 'other', active: true }] }
+    });
+    const [a, b, local] = await Promise.all([api.pollSessionList(true), api.pollSessionList(true), api.pollSessionList(false)]);
+    assert.equal(captures, 1);
+    assert.equal(renders, 1);
+    for (const result of [a, b]) {
+        assert.deepEqual([...result.activeSessionNames], ['local', 'other']);
+        assert.deepEqual(result.sessions.map(s => s.displayName), ['local', 'other']);
+    }
+    assert.deepEqual([...local.activeSessionNames], ['local']);
+    assert.deepEqual(local.sessions.map(s => s.displayName), ['local']);
+});
+
+test('a poll during a slow screen read captures a newer list', async () => {
+    let release, name = 'before';
+    const gate = new Promise(resolve => { release = resolve; });
+    const api = functions(['pollSessionList'], {
+        sessionPollFlight: createSingleFlight(),
+        listAllSessionEntriesRuntimeFirst: async () => ({ activeDisplayNames: [name] }),
+        localSessionRows: async snapshot => {
+            if (snapshot.activeDisplayNames[0] === 'before') await gate;
+            return snapshot.activeDisplayNames;
+        }
+    });
+    const earlier = api.pollSessionList(false);
+    await new Promise(resolve => setImmediate(resolve));
+    name = 'after';
+    const newer = await api.pollSessionList(false);
+    release();
+    assert.deepEqual(newer.sessions, ['after']);
+    assert.deepEqual((await earlier).sessions, ['before']);
 });

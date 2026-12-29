@@ -5943,6 +5943,142 @@ function listAllSessionEntries() {
     return buildSessionEntries(listActiveSessions(), { includeStoredTerminalSessions: true });
 }
 
+// Polls arriving while the host is answering can share the same local rows.
+// Stop admitting new polls as soon as the snapshot is captured: a rename or
+// a new room during a slow screen read must be visible on the next request.
+const sessionPollFlight = createSingleFlight();
+async function pollSessionList(includeRemote) {
+    const { snapshot, rows } = await sessionPollFlight.run(async () => {
+        const snapshot = await listAllSessionEntriesRuntimeFirst();
+        return { snapshot, rows: localSessionRows(snapshot) };
+    });
+    const sessions = (await rows).slice();
+    const activeSessionNames = snapshot.activeDisplayNames.slice();
+    // A linked machine asks only for local rows to avoid a loop.
+    if (includeRemote) try {
+        for (const r of await machines.remoteSessions()) {
+            sessions.push(r);
+            if (r.active) activeSessionNames.push(r.displayName);
+        }
+    } catch (e) { /* a machine that does not answer shows nothing */ }
+    return { sessions, activeSessionNames, runtimeAvailable: snapshot.runtimeAvailable };
+}
+
+async function localSessionRows(snapshot) {
+    // A port session created by `hop port` from inside another
+    // session (attachedTo set) exists only so that session's
+    // artifact link resolves — it was never meant to compete for a
+    // spot in the switcher/session list as a room of its own. The
+    // proxy route (/s/<name>/) still works read directly; this only
+    // hides it from the list every client renders.
+    const visibleEntries = snapshot.entries.filter((s) =>
+        !(s.type === 'port' && getEffectiveSessionConfig(s.internalName)?.attachedTo)
+    );
+    // What each session has published, folded into the list every
+    // client already polls. Deliberately NOT a server-side unread
+    // counter: "new" is per-DEVICE (the phone can be behind while the
+    // wall is caught up), so the server states the facts — how many,
+    // how recent, what the newest one is called — and each client
+    // compares latestAt against its own last-seen mark. No new state,
+    // no new poll, and the badge works the same everywhere.
+    const verdicts = await screenVerdictsFor(visibleEntries);
+    const views = viewSummaryBySession();
+    const badges = loadBadges();
+    const answersUnreadBy = answers.unreadBySession(loadAnswers());
+    const openCheckbacks = openCheckbacksBySession();
+    const checkbacksOf = (name) => openCheckbacks.get(name) || [];
+    return visibleEntries.map((s) => {
+        const config = getEffectiveSessionConfig(s.internalName);
+        const ask = askOf(s.internalName);
+        const activity = readSessionActivity(s.internalName);
+        const attention = attentionReason(s.lastBellAt, s.lastActivityAt, ask, activity, views.latest.get(s.internalName));
+        const pending = checkbacksOf(s.internalName);
+        ingestAgentInteractions(s.internalName, activity);
+        return {
+            views: views.bySession.get(s.internalName),
+            // Answers to its person's questions not yet read (Answers).
+            answersUnread: answersUnreadBy[s.internalName] || undefined,
+            name: s.displayName,
+            displayName: s.displayName,
+            internalName: s.internalName,
+            windows: s.windows,
+            attached: s.attached,
+            live: s.live === true,
+            type: s.type,
+            port: s.port,
+            hostPort: s.hostPort,
+            folderId: s.folderId || null,
+            cwd: s.cwd,
+            foregroundProcess: s.foregroundProcess,
+            agent: s.agent || null,
+            // Which account (config root) the agent runs as — the wall labels
+            // it when more than one is set up.
+            agentHome: s.agentHome || null,
+            agentModel: s.agentModel || null,
+            // working / done + whether the human has opened it since the
+            // turn ended (server-side seen witness, so every device agrees).
+            ...agentPhaseFields(s, verdicts.get(s.internalName), activity),
+            // Lines other programs put on it (hop badge): a job monitor's count, CI.
+            badges: sessionBadgesLib.forSession(badges, s.internalName) || undefined,
+            // Scheduled check-backs waiting on this session (hop checkback).
+            checkbacks: pendingCheckbacksFor(s.internalName, pending) || undefined,
+            // Messages waiting for its turn to end (the strip above the terminal).
+            ...queuedForList(s.internalName, pending),
+            checkbackNext: nextCheckbackAt(s.internalName, pending) || undefined,
+            codexAutomations: codexAutomationsForSession(s.internalName, activity.turn).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
+            // How much the human uses it (decayed; the "Most used" layout).
+            interactionScore: interactionScore(s.internalName),
+            // The time of the last change in content, under the name every app reads.
+            lastActivityAt: contentTimeOf(s, activity),
+            // For sessions armed with notify-on-finish, each completed turn
+            // adds to bellSeq so the phone treats a finished response like a
+            // bell (dedupe/seen-marks make it one alert per finish). Plain
+            // sessions are unaffected — finishBump returns 0.
+            bellSeq: s.bellSeq + finishBump(config, activity.count) + (ask?.count || 0),
+            // The bell's timestamp advances to the ask's, so clients that
+            // key seen-markers on time (the web) see a question as new.
+            lastBellAt: Math.max(Number(s.lastBellAt) || 0, ask?.at || 0) || s.lastBellAt,
+            // Why it wants you (see attentionReason): ask / finished / view / bell.
+            attentionReason: attention.reason,
+            attentionNote: attention.note,
+            askSeq: ask?.count || 0,
+            askAt: ask?.at || null,
+            askType: ask?.type || null,
+            askMessage: ask?.message || null,
+            shell: s.shell,
+            env: s.env,
+            cols: s.cols,
+            rows: s.rows,
+            startup: s.startup,
+            autoStart: s.autoStart,
+            createdAt: s.createdAt,
+            createdBy: s.createdBy || 'user',
+            // The seen witness (see getSessionSeenInfo): device-
+            // independent, for the briefing generator's unseen window.
+            userAttached: s.userAttached === true,
+            lastUserSeenAt: s.lastUserSeenAt || null,
+            // How that was decided — see VIA_HEADER. Lets the UI show a
+            // decisive agent origin ("created via MCP") differently from
+            // an inferred one ("guessed from the CLI's environment").
+            createdVia: s.createdVia || null,
+            folderId: s.folderId || null,
+            // Display tagline (hop ai tagline); absent for most sessions.
+            // taglineAt drives the freshness check that skips re-tagging
+            // sessions nothing has happened to.
+            tagline: config?.tagline || undefined,
+            taglineAt: config?.taglineAt || undefined,
+            parked: config?.parked === true || undefined,
+            archived: config?.archived === true || undefined,
+            // Per-session "alert me when the agent finishes a turn" — the
+            // phone shows a toggle from this and POSTs /api/sessions/notify.
+            notifyOnFinish: config?.notifyOnFinish === true || undefined,
+            agentPermitted: s.agentPermitted === true,
+            hasLocalCli: !!s.hasLocalCli,
+            localCliCount: s.localCliCount || 0
+        };
+    });
+}
+
 const sessionListStartup = { pending: null, first: false };
 async function listAllSessionEntriesRuntimeFirst() {
     // Early polls share the startup scan. Later polls use the current
@@ -9231,11 +9367,15 @@ function finishScan(scan) {
 }
 
 async function warmSessionModels() {
-    const scan = scanSessionModels();
+    await scanInSlices(scanSessionModels());
+}
+
+async function scanInSlices(scan) {
     for (;;) {
         const deadline = performance.now() + 4;
         do {
-            if (scan.next().done) return;
+            const step = scan.next();
+            if (step.done) return step.value;
         } while (performance.now() < deadline);
         await new Promise(resolve => setImmediate(resolve));
     }
@@ -9335,17 +9475,34 @@ async function rebuildCodexRolloutIndex() {
     } catch (e) { /* the old index stands */ }
     finally { codexRolloutIndex.building = false; }
 }
+// A batch of unindexed conversations looks in the same few directories
+// across every account. Reuse their names until an entry changes.
+const recentRolloutDirs = new Map();
+function recentRolloutNames(dir) {
+    try {
+        const st = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
+        if (!st?.isDirectory()) return [];
+        const hit = recentRolloutDirs.get(dir);
+        if (hit && hit.dev === st.dev && hit.ino === st.ino && hit.mtimeNs === st.mtimeNs && hit.ctimeNs === st.ctimeNs) {
+            return hit.names;
+        }
+        const names = fs.readdirSync(dir).sort().reverse();
+        if (!hit && recentRolloutDirs.size >= 128) recentRolloutDirs.clear();
+        recentRolloutDirs.set(dir, { dev: st.dev, ino: st.ino, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, names });
+        return names;
+    } catch (e) { return []; }
+}
+
 /** This thread's rollout in the newest day folders of each home: one begun since the index was built. */
 function recentCodexRolloutCopies(sessionId) {
     const out = [];
-    const desc = (d) => { try { return fs.readdirSync(d).sort().reverse(); } catch (e) { return []; } };
     for (const root of codexRolloutRoots()) {
         const sessions = path.join(root, 'sessions');
         let left = 2;
-        for (const y of desc(sessions).slice(0, 1)) for (const m of desc(path.join(sessions, y)).slice(0, 2)) for (const d of desc(path.join(sessions, y, m))) {
+        for (const y of recentRolloutNames(sessions).slice(0, 1)) for (const m of recentRolloutNames(path.join(sessions, y)).slice(0, 2)) for (const d of recentRolloutNames(path.join(sessions, y, m))) {
             if (left-- <= 0) break;
             const dir = path.join(sessions, y, m, d);
-            const name = desc(dir).find((n) => n.endsWith('.jsonl') && n.includes(sessionId) && !n.includes(`${sessionId}_`));
+            const name = recentRolloutNames(dir).find((n) => n.endsWith('.jsonl') && n.includes(sessionId) && !n.includes(`${sessionId}_`));
             if (name) { out.push(path.join(dir, name)); left = 0; break; }
         }
     }
@@ -12627,9 +12784,27 @@ function* claudeTranscriptSearch(rec, { recentMiss = false } = {}) {
     if (walked && walked.file && fs.existsSync(walked.file)) return walked.file;
     // The model label and account sweep can retry. A file that turns up
     // in its expected directory is always found above.
-    if (walked && !walked.file && recentMiss && Date.now() - walked.at < walked.again) return null;
+    if (walked && !walked.file && recentMiss) {
+        // Keep retrying a known miss without making a poll search thousands
+        // of folders in one turn. Explicit restore searches still run now.
+        if (!walked.refreshing && Date.now() - walked.at >= walked.again) {
+            walked.refreshing = true;
+            setImmediate(() => {
+                scanInSlices(claudeTranscriptSearch(rec))
+                    .catch(() => { /* retry on a later poll */ })
+                    .finally(() => { walked.refreshing = false; });
+            });
+        }
+        return null;
+    }
     if (transcriptWalks.size > 1000) transcriptWalks.clear();
-    const found = (file) => { transcriptWalks.set(walkKey, { file, at: Date.now(), again: (10 + 10 * Math.random()) * 60_000 }); return file; };
+    const found = (file) => {
+        // A full lookup may have won while this scan yielded.
+        if (transcriptWalks.get(walkKey) === walked) {
+            transcriptWalks.set(walkKey, { file, at: Date.now(), again: (10 + 10 * Math.random()) * 60_000 });
+        }
+        return file;
+    };
     for (const root of claudeConfigRootsForRestore(rec.configDir)) {
         const projects = path.join(root, 'projects');
         let slugs = [];
@@ -20023,128 +20198,7 @@ happens until someone clicks it.
 
         // API: List sessions
         if (parsedUrl.pathname === '/api/sessions' && req.method === 'GET') {
-            const snapshot = await listAllSessionEntriesRuntimeFirst();
-            // A port session created by `hop port` from inside another
-            // session (attachedTo set) exists only so that session's
-            // artifact link resolves — it was never meant to compete for a
-            // spot in the switcher/session list as a room of its own. The
-            // proxy route (/s/<name>/) still works read directly; this only
-            // hides it from the list every client renders.
-            const visibleEntries = snapshot.entries.filter((s) =>
-                !(s.type === 'port' && getEffectiveSessionConfig(s.internalName)?.attachedTo)
-            );
-            // What each session has published, folded into the list every
-            // client already polls. Deliberately NOT a server-side unread
-            // counter: "new" is per-DEVICE (the phone can be behind while the
-            // wall is caught up), so the server states the facts — how many,
-            // how recent, what the newest one is called — and each client
-            // compares latestAt against its own last-seen mark. No new state,
-            // no new poll, and the badge works the same everywhere.
-            const verdicts = await screenVerdictsFor(visibleEntries);
-            const views = viewSummaryBySession();
-            const badges = loadBadges();
-            const answersUnreadBy = answers.unreadBySession(loadAnswers());
-            const openCheckbacks = openCheckbacksBySession();
-            const checkbacksOf = (name) => openCheckbacks.get(name) || [];
-            const sessions = visibleEntries.map((s) => {
-                const config = getEffectiveSessionConfig(s.internalName);
-                const ask = askOf(s.internalName);
-                const activity = readSessionActivity(s.internalName);
-                const attention = attentionReason(s.lastBellAt, s.lastActivityAt, ask, activity, views.latest.get(s.internalName));
-                const pending = checkbacksOf(s.internalName);
-                ingestAgentInteractions(s.internalName, activity);
-                return {
-                    views: views.bySession.get(s.internalName),
-                    // Answers to its person's questions not yet read (Answers).
-                    answersUnread: answersUnreadBy[s.internalName] || undefined,
-                    name: s.displayName,
-                    displayName: s.displayName,
-                    internalName: s.internalName,
-                    windows: s.windows,
-                    attached: s.attached,
-                    live: s.live === true,
-                    type: s.type,
-                    port: s.port,
-                    hostPort: s.hostPort,
-                    folderId: s.folderId || null,
-                    cwd: s.cwd,
-                    foregroundProcess: s.foregroundProcess,
-                    agent: s.agent || null,
-                    // Which account (config root) the agent runs as — the wall labels
-                    // it when more than one is set up.
-                    agentHome: s.agentHome || null,
-                    agentModel: s.agentModel || null,
-                    // working / done + whether the human has opened it since the
-                    // turn ended (server-side seen witness, so every device agrees).
-                    ...agentPhaseFields(s, verdicts.get(s.internalName), activity),
-                    // Lines other programs put on it (hop badge): a job monitor's count, CI.
-                    badges: sessionBadgesLib.forSession(badges, s.internalName) || undefined,
-                    // Scheduled check-backs waiting on this session (hop checkback).
-                    checkbacks: pendingCheckbacksFor(s.internalName, pending) || undefined,
-                    // Messages waiting for its turn to end (the strip above the terminal).
-                    ...queuedForList(s.internalName, pending),
-                    checkbackNext: nextCheckbackAt(s.internalName, pending) || undefined,
-                    codexAutomations: codexAutomationsForSession(s.internalName, activity.turn).filter((a) => a.status === 'ACTIVE' && !codexAutomationPastDue(a)).length || undefined,
-                    // How much the human uses it (decayed; the "Most used" layout).
-                    interactionScore: interactionScore(s.internalName),
-                    // The time of the last change in content, under the name every app reads.
-                    lastActivityAt: contentTimeOf(s, activity),
-                    // For sessions armed with notify-on-finish, each completed turn
-                    // adds to bellSeq so the phone treats a finished response like a
-                    // bell (dedupe/seen-marks make it one alert per finish). Plain
-                    // sessions are unaffected — finishBump returns 0.
-                    bellSeq: s.bellSeq + finishBump(config, activity.count) + (ask?.count || 0),
-                    // The bell's timestamp advances to the ask's, so clients that
-                    // key seen-markers on time (the web) see a question as new.
-                    lastBellAt: Math.max(Number(s.lastBellAt) || 0, ask?.at || 0) || s.lastBellAt,
-                    // Why it wants you (see attentionReason): ask / finished / view / bell.
-                    attentionReason: attention.reason,
-                    attentionNote: attention.note,
-                    askSeq: ask?.count || 0,
-                    askAt: ask?.at || null,
-                    askType: ask?.type || null,
-                    askMessage: ask?.message || null,
-                    shell: s.shell,
-                    env: s.env,
-                    cols: s.cols,
-                    rows: s.rows,
-                    startup: s.startup,
-                    autoStart: s.autoStart,
-                    createdAt: s.createdAt,
-                    createdBy: s.createdBy || 'user',
-                    // The seen witness (see getSessionSeenInfo): device-
-                    // independent, for the briefing generator's unseen window.
-                    userAttached: s.userAttached === true,
-                    lastUserSeenAt: s.lastUserSeenAt || null,
-                    // How that was decided — see VIA_HEADER. Lets the UI show a
-                    // decisive agent origin ("created via MCP") differently from
-                    // an inferred one ("guessed from the CLI's environment").
-                    createdVia: s.createdVia || null,
-                    folderId: s.folderId || null,
-                    // Display tagline (hop ai tagline); absent for most sessions.
-                    // taglineAt drives the freshness check that skips re-tagging
-                    // sessions nothing has happened to.
-                    tagline: config?.tagline || undefined,
-                    taglineAt: config?.taglineAt || undefined,
-                    parked: config?.parked === true || undefined,
-                    archived: config?.archived === true || undefined,
-                    // Per-session "alert me when the agent finishes a turn" — the
-                    // phone shows a toggle from this and POSTs /api/sessions/notify.
-                    notifyOnFinish: config?.notifyOnFinish === true || undefined,
-                    agentPermitted: s.agentPermitted === true,
-                    hasLocalCli: !!s.hasLocalCli,
-                    localCliCount: s.localCliCount || 0
-                };
-            });
-            const activeSessionNames = snapshot.activeDisplayNames;
-            // Other machines' sessions, each under its machine (lib/machines.js).
-            // Not to a link's own call: two hops linked both ways would ask each other forever.
-            if (!req.headers['x-hop-machine-link']) try {
-                for (const r of await machines.remoteSessions()) {
-                    sessions.push(r);
-                    if (r.active) activeSessionNames.push(r.displayName);
-                }
-            } catch (e) { /* a machine that does not answer shows nothing */ }
+            const { sessions, activeSessionNames, runtimeAvailable } = await pollSessionList(!req.headers['x-hop-machine-link']);
             const startingSessionNames = Array.from(startingSessions).map(getSessionDisplayName);
             const folders = sessionStore.order.folders
                 .map((id) => sessionStore.folders[id])
@@ -20157,7 +20211,7 @@ happens until someone clicks it.
                 aliases: sessionAliases,
                 // Moves when a session is renamed: /api/session-names has the rest.
                 namesRev: namesRevNow(),
-                runtimeAvailable: snapshot.runtimeAvailable,
+                runtimeAvailable,
                 // The newest word between sessions: the Messages badge.
                 messagesAt: (() => { const m = loadMessageLog().messages; return m.length ? Math.max(m[m.length - 1].at, m[m.length - 1].replyAt || 0) : 0; })(),
                 // Servers shown with hop port that have a place in the sidebar (hop pin).

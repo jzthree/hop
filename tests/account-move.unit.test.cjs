@@ -244,10 +244,14 @@ test("the rollout index finds a moved Codex session's live copy, and one begun s
   fs.writeFileSync(live, meta(id) + 'old\n' + 'turns since the move\n'.repeat(20));
   fs.writeFileSync(path.join(day('.codex_b', '22'), `rollout-2026-11-22T10-00-00-${id}_01a2-seg.jsonl`), 'x'.repeat(5000));
   const roots = ['.codex', '.codex_b'].map((r) => path.join(home, r));
-  const ctx = { fs, path, Date, accountMove: m, codexRolloutRoots: () => roots, codexRolloutFindCache: new Map(), CODEX_ROLLOUT_FIND_TTL_MS: 0 };
+  let reads = 0;
+  const counted = Object.create(fs);
+  counted.readdirSync = (...args) => { reads++; return fs.readdirSync(...args); };
+  const ctx = { fs: counted, path, Date, accountMove: m, codexRolloutRoots: () => roots,
+    codexRolloutFindCache: new Map(), recentRolloutDirs: new Map(), CODEX_ROLLOUT_FIND_TTL_MS: 0 };
   const api = vm.runInNewContext(`const codexRolloutIndex = { map: null, at: 0, building: false };
     const ROLLOUT_NAME_ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$/;
-    ${fnSource('rebuildCodexRolloutIndex')}; ${fnSource('recentCodexRolloutCopies')}; ${fnSource('findCodexRolloutById')};
+    ${fnSource('rebuildCodexRolloutIndex')}; ${fnSource('recentRolloutNames')}; ${fnSource('recentCodexRolloutCopies')}; ${fnSource('findCodexRolloutById')};
     ({ rebuildCodexRolloutIndex, findCodexRolloutById, codexRolloutIndex })`, ctx);
   await api.rebuildCodexRolloutIndex();
   assert.ok(api.codexRolloutIndex.map);
@@ -257,7 +261,21 @@ test("the rollout index finds a moved Codex session's live copy, and one begun s
   const freshFile = path.join(day('.codex_b', '23'), `rollout-2026-11-23T10-00-00-${fresh}.jsonl`);
   fs.writeFileSync(freshFile, meta(fresh));
   assert.equal(api.findCodexRolloutById(fresh), freshFile);
-  assert.equal(api.findCodexRolloutById('ffffffff-0000-7000-8000-00000000ffff'), null);
+  const next = 'ffffffff-0000-7000-8000-00000000ffff';
+  assert.equal(api.findCodexRolloutById(next), null);
+  const before = reads;
+  assert.ok(before > 0);
+  assert.equal(api.findCodexRolloutById(next), null);
+  assert.equal(reads, before);
+  const later = path.join(day('.codex_b', '23'), `rollout-2026-11-23T12-00-00-${next}.jsonl`);
+  fs.writeFileSync(later, meta(next));
+  assert.equal(api.findCodexRolloutById(next), later);
+  assert.equal(reads, before + 1, 'only the changed day folder was listed again');
+  fs.unlinkSync(later);
+  assert.equal(api.findCodexRolloutById(next), null);
+  const tomorrow = path.join(day('.codex_b', '24'), path.basename(later));
+  fs.writeFileSync(tomorrow, meta(next));
+  assert.equal(api.findCodexRolloutById(next), tomorrow);
 });
 
 test("a goal stopped at the usage limit is read from the thread's goals file", () => {

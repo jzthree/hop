@@ -17,6 +17,7 @@ const net = require('net');
 const WebSocket = require('ws');
 const { resolveActorFromHeaders, canActorAccessSession } = require('./lib/terminal-access');
 const { generateSessionName, getThemeChoices, isValidTheme, DEFAULT_THEME } = require('./lib/naming-themes');
+const webGuard = require('./lib/web-guard');
 const { AuthSessionStore, isSessionToken: isAuthSessionToken } = require('./lib/auth-sessions');
 const { HOST_TOKEN_HEADER, hostToken } = require('./lib/host-token');
 const { agentPhase, screenSaysWorking } = require('./lib/agent-phase');
@@ -4237,7 +4238,7 @@ function renderLandingPage(landingHost, config) {
     <script>
       // JSON, not the HTML-escaped copy: entities are not decoded inside a
       // script element, so &quot; would arrive literally.
-      var HOST = ${JSON.stringify(String(baseDomain || ''))};
+      var HOST = ${webGuard.inlineJson(String(baseDomain || ''))};
       var sub = document.getElementById('subdomain');
       var preview = document.getElementById('preview');
       var msg = document.getElementById('msg');
@@ -4987,6 +4988,14 @@ function loadSessionSecret(existingState) {
 const existingState = isServerRunning();
 const SESSION_SECRET = loadSessionSecret(existingState);
 const authSessions = new AuthSessionStore(AUTH_SESSIONS_FILE, { ttlMs: AUTH_SESSION_TTL_MS });
+// Signing a device out also closes what it has open: a terminal that stayed
+// attached could still be typed into.
+const openBySession = webGuard.createOpenBySession();
+const closeSignedOut = (res) => {
+    const live = authSessions.list().map((x) => x.id);
+    openBySession.keepOnly(live, res);
+    terminalRelay?.keepOnly(live);
+};
 
 // Persistence for Stable QR Code
 let AUTH_SECRET;
@@ -5106,55 +5115,11 @@ function unregisterTerminalStream(id, res) {
     }
 }
 
-// --- Login Rate Limiting (Exponential Backoff) ---
-const failedAttempts = new Map(); // ip -> { count: number, lastAttempt: number }
-const FAILED_ATTEMPT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
-const FAILED_ATTEMPT_MAX = 1000;
-
-function pruneFailedAttempts(now = Date.now()) {
-    for (const [ip, record] of failedAttempts.entries()) {
-        if (now - record.lastAttempt > FAILED_ATTEMPT_TTL_MS) {
-            failedAttempts.delete(ip);
-        }
-    }
-    if (failedAttempts.size > FAILED_ATTEMPT_MAX) {
-        const entries = Array.from(failedAttempts.entries())
-            .sort((a, b) => a[1].lastAttempt - b[1].lastAttempt);
-        const overflow = failedAttempts.size - FAILED_ATTEMPT_MAX;
-        for (let i = 0; i < overflow; i++) {
-            failedAttempts.delete(entries[i][0]);
-        }
-    }
-}
-
-function checkRateLimit(ip) {
-    pruneFailedAttempts();
-    const record = failedAttempts.get(ip);
-    if (!record || record.count < 5) return { allowed: true };
-
-    const now = Date.now();
-    // 5 failures = 30s, 6 = 60s, 7 = 120s... (30 * 2^(n-5))
-    const waitSeconds = 30 * Math.pow(2, record.count - 5);
-    const lockedUntil = record.lastAttempt + (waitSeconds * 1000);
-
-    if (now < lockedUntil) {
-        return { allowed: false, remaining: Math.ceil((lockedUntil - now) / 1000) };
-    }
-    return { allowed: true };
-}
-
-function recordFailure(ip) {
-    const now = Date.now();
-    pruneFailedAttempts(now);
-    const record = failedAttempts.get(ip) || { count: 0, lastAttempt: 0 };
-    record.count++;
-    record.lastAttempt = now;
-    failedAttempts.set(ip, record);
-}
-
-function resetFailure(ip) {
-    failedAttempts.delete(ip);
-}
+// --- Wrong codes at sign-in (lib/web-guard.js) ---
+const loginLimiter = webGuard.createLoginLimiter({ known: (key) => authSessions.list().some((x) => x.ip && webGuard.callerKey(x.ip) === key) });
+const checkRateLimit = (ip, opts) => loginLimiter.check(ip, opts);
+const recordFailure = (ip) => loginLimiter.failed(ip);
+const resetFailure = (ip) => loginLimiter.passed(ip);
 
 // Colors
 const RESET = "\x1b[0m";
@@ -18132,6 +18097,15 @@ function startAuthProxy(authEmitter) {
         // one that forgot used to land its sessions in the USER tab
         // (SelectProbe et al). Explicit headers still win outright.
         req.hopAuthVia = auth.via === 'cookie' ? 'cookie' : 'token';
+        // The cookie alone is not enough to change anything when another
+        // site's page is the one asking (lib/web-guard.js).
+        if (auth.via === 'cookie' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && webGuard.fromAnotherSite(req, viewHosts())) {
+            log(`[auth] refused ${req.method} ${parsedUrl.pathname.slice(0, 80)} from a page of ${String(req.headers.origin || req.headers['sec-fetch-site']).slice(0, 100)}`, YELLOW);
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'This has to come from hop itself' }));
+            return;
+        }
+        if (auth.session) openBySession.add(auth.session.id, res);
 
         // A partner's hop (lib/partner-link.js): its requests prove themselves,
         // sealed and signed, and can do only what a partner can.
@@ -18235,6 +18209,7 @@ function startAuthProxy(authEmitter) {
                 if (body.all === true) {
                     const keep = body.keepCurrent === false ? null : (auth.session?.id || null);
                     const removed = authSessions.revokeAll({ exceptId: keep });
+                    closeSignedOut(res);
                     log(`[auth] revoked ${removed} login session(s)${keep ? ` (kept ${keep})` : ''}`, YELLOW);
                     respond(200, { ok: true, removed, kept: keep });
                     return;
@@ -18245,6 +18220,7 @@ function startAuthProxy(authEmitter) {
                     return;
                 }
                 const removed = authSessions.revoke(id);
+                closeSignedOut(res);
                 if (removed) log(`[auth] revoked login session ${id}`, YELLOW);
                 respond(removed ? 200 : 404, { ok: removed, removed: removed ? 1 : 0 });
                 return;
@@ -18267,6 +18243,7 @@ function startAuthProxy(authEmitter) {
             if (parsedUrl.pathname === '/api/logout' && (req.method === 'POST' || req.method === 'GET')) {
                 if (auth.session) {
                     authSessions.revoke(auth.session.id);
+                    closeSignedOut(res);
                     log(`[auth] logout: session ${auth.session.id}`, YELLOW);
                 }
                 clearAuthCookies(res, req);
@@ -18408,7 +18385,7 @@ function startAuthProxy(authEmitter) {
                 }
                 // Unauthenticated: verify assertion → mint the session cookie.
                 if (parsedUrl.pathname === '/api/passkeys/login') {
-                    const limit = checkRateLimit(ip);
+                    const limit = checkRateLimit(ip, { code: false });
                     if (!limit.allowed) {
                         respond(429, { ok: false, error: `Too many attempts. Try again in ${limit.remaining}s.` });
                         return;
@@ -18771,7 +18748,7 @@ happens until someone clicks it.
 
             // API Login endpoint - authenticates via password (if enabled) + TOTP
             if (req.method === 'POST' && parsedUrl.pathname === '/api/login') {
-                const limit = checkRateLimit(ip);
+                const limit = checkRateLimit(ip, { local: isDirectLoopbackRequest(req) });
                 if (!limit.allowed) {
                     res.writeHead(429, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ success: false, error: `Too many attempts. Try again in ${limit.remaining}s.` }));
@@ -18779,7 +18756,7 @@ happens until someone clicks it.
                 }
 
                 let body = '';
-                req.on('data', chunk => body += chunk);
+                req.on('data', chunk => { body += chunk; if (body.length > 16 * 1024) req.destroy(); });
                 req.on('end', () => {
                     try {
                         const { totp, password } = JSON.parse(body);
@@ -18812,7 +18789,7 @@ happens until someone clicks it.
 
             // Web form login (support / and /s/<name>/)
             if (req.method === 'POST' && (parsedUrl.pathname === '/' || parsedUrl.pathname.startsWith('/s/'))) {
-                const limit = checkRateLimit(ip);
+                const limit = checkRateLimit(ip, { local: isDirectLoopbackRequest(req) });
                 if (!limit.allowed) {
                     res.writeHead(429, { 'Content-Type': 'text/html; charset=utf-8' });
                     res.end(`Too many attempts. Try again in ${limit.remaining}s. <a href="/">Back</a>`);
@@ -18820,7 +18797,7 @@ happens until someone clicks it.
                 }
 
                 let body = '';
-                req.on('data', chunk => body += chunk);
+                req.on('data', chunk => { body += chunk; if (body.length > 16 * 1024) req.destroy(); });
                 req.on('end', () => {
                     const params = new URLSearchParams(body);
                     const token = params.get('token');
@@ -22120,7 +22097,7 @@ happens until someone clicks it.
                 // the app; the command line is any program on this machine, so
                 // what it asks for waits for them.
                 if (resolveActor(req) === 'agent') return reply(403, { error: 'Partners are set up by the person, not an agent' });
-                const signedIn = auth.via === 'cookie';
+                const signedIn = auth.via === 'cookie' && auth.session?.via !== 'device-token'; // (any program here can mint one of those)
                 const decide = async (kind, about, run) => {
                     if (signedIn) return reply(200, { ok: true, ...(await run()) });
                     const id = partnerLink.ask(kind, about, run);
@@ -23173,18 +23150,19 @@ happens until someone clicks it.
                 const remotePage = (parsedUrl.pathname || '').match(/^\/s\/([^/]+)\/?$/);
                 if (remotePage) {
                     let n = ''; try { n = decodeURIComponent(remotePage[1]); } catch (e) { /* not a name */ }
-                    if (machines.parseRemote(n)) hubConfig.room = n;
+                    if (SESSION_NAME_RE.test(machines.parseRemote(n)?.name || '')) hubConfig.room = n;
                 }
                 const hubUsername = resolveRequestUsername(req);
                 if (hubUsername) hubConfig.name = hubUsername;
                 hubContent = Buffer.from(
                     hubContent.toString('utf8').replace(
                         '<head>',
-                        `<head><script>window.__HOP_SESSION__ = ${JSON.stringify(hubConfig)};</script>`
+                        () => `<head><script>window.__HOP_SESSION__ = ${webGuard.inlineJson(hubConfig)};</script>`
                     ),
                     'utf8'
                 );
                 setNoCache(res);
+                res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
             }
             const hubType = hubTypes[hubExt] || 'application/octet-stream';
             if (!TEXT_TYPE.test(hubType)) { res.writeHead(200, { 'Content-Type': hubType }); res.end(hubContent); return; }
@@ -23355,15 +23333,16 @@ happens until someone clicks it.
             }
             const injectScript = `<script>
                 // Hop session configuration - use /ws endpoint with room as query param
-                window.__HOP_SESSION__ = ${JSON.stringify(hopSessionConfig)};
+                window.__HOP_SESSION__ = ${webGuard.inlineJson(hopSessionConfig)};
             </script>`;
-            html = html.replace('<head>', '<head>' + injectScript);
+            html = html.replace('<head>', () => '<head>' + injectScript);
 
             // Convert absolute asset paths to relative (remove leading /)
             html = html.replace(/src="\/assets\//g, 'src="assets/');
             html = html.replace(/href="\/assets\//g, 'href="assets/');
 
             content = Buffer.from(html, 'utf8');
+            res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
         }
 
         // No caching in dev mode (when serving from hay)
@@ -23394,9 +23373,13 @@ happens until someone clicks it.
         // Auth via a per-device session (cookie / Bearer / ?token=) or the
         // daemon secret from a local hop process (Bearer, or ?token= on a
         // direct loopback connection — how the local CLI attaches).
-        const wsAuth = authenticateRequest(req, cookies, {
+        // The cookie counts only for hop's own pages; a ticket or a token in
+        // the address is proof by itself, wherever the page came from.
+        const foreign = webGuard.fromAnotherSite(req, viewHosts());
+        const wsAuth = authenticateRequest(req, foreign ? {} : cookies, {
             queryToken: typeof parsedUrl.query.token === 'string' ? parsedUrl.query.token : null
         });
+        if (foreign && !wsAuth.ok) log(`[auth] refused a socket from a page of ${String(req.headers.origin).slice(0, 100)}`, YELLOW);
         const isAuthenticated = wsAuth.ok;
 
         if (!isAuthenticated) {
@@ -23404,6 +23387,8 @@ happens until someone clicks it.
             socket.destroy();
             return;
         }
+
+        if (wsAuth.session) openBySession.add(wsAuth.session.id, socket);
 
         if (parsedUrl.pathname === '/desktop/ws') {
             handleDesktopUpgrade(req, socket, head, wsAuth, parsedUrl);
@@ -23544,7 +23529,7 @@ happens until someone clicks it.
                     if (terminalRelay && !socket.destroyed && terminalRelay.hand({
                         socket, head, port: targetPort, path: buildExternalHayWsPath(parsedUrl, sessionName),
                         rawHeaders: req.rawHeaders, extra: hostAuthHeaders(),
-                        watch: isUserViewingSource(source), tag: sessionName, closed: handleDisconnect
+                        watch: isUserViewingSource(source), tag: sessionName, owner: wsAuth.session?.id || null, closed: handleDisconnect
                     })) return;
                     socket.once('close', handleDisconnect);
                     socket.once('error', handleDisconnect);

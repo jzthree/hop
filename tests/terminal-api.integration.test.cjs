@@ -1943,6 +1943,39 @@ test('a view image has a small thumbnail; other kinds fall back to the file', as
 // The host runs every terminal and listens on 127.0.0.1 — which every user of
 // a shared machine, and a web page that finds the port, can reach. Without
 // hop's private key it must not list, read, start, end, or attach to anything.
+test('another site\'s page can neither change anything nor open a terminal; signing out closes what is open', async () => {
+  const WebSocket = require('ws');
+  const made = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', { name: 'doorprobe' }, userHeaders);
+  const login = (await requestJson(state.port, state.sessionSecret, 'POST', '/api/auth/sessions/token', { label: 'door' }, userHeaders)).data;
+  const cookie = `tunnel_session=${login.token}`, own = `http://127.0.0.1:${state.port}`;
+  const ask = (method, p, headers, body) => new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port: state.port, path: p, method, headers: { cookie, 'content-type': 'text/plain', ...headers } }, (res) => {
+      let t = ''; res.on('data', (c) => { t += c; }); res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: t }));
+    });
+    req.on('error', reject); req.end(body);
+  });
+  const socket = (origin) => new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${state.port}/ws?room=doorprobe&cols=80&rows=24`, { headers: { cookie, ...(origin ? { origin } : {}) } });
+    ws.on('open', () => resolve({ ws })); ws.on('unexpected-response', (q, r) => resolve({ status: r.statusCode })); ws.on('error', () => {});
+  });
+  for (const origin of ['https://sibling.example.org', 'null', 'http://127.0.0.1:1']) {
+    assert.equal((await ask('POST', '/api/folders', { origin }, '{"name":"no"}')).status, 403, origin);
+    assert.equal((await socket(origin)).status, 401, origin);
+  }
+  assert.equal((await ask('POST', '/api/folders', { 'sec-fetch-site': 'same-site' }, '{"name":"no"}')).status, 403);
+  assert.equal((await ask('POST', '/api/folders', { origin: own }, '{"name":"doorfolder"}')).status, 200);
+  // What a link names stays words in the page.
+  const page = await ask('GET', `/s/x~${encodeURIComponent('</script><b id=in>')}/`, {});
+  assert.ok(!page.text.includes('<b id=in>'));
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'self'/);
+
+  const { ws } = await socket(own);
+  const closed = new Promise((r) => ws.on('close', () => r(true)));
+  await requestJson(state.port, state.sessionSecret, 'POST', '/api/auth/sessions/revoke', { id: login.id }, userHeaders);
+  assert.equal(await Promise.race([closed, delay(5000)]), true, 'the terminal closed with the sign-in');
+  assert.equal(made.status, 200);
+});
+
 test('the terminal host turns away every request that lacks hop\'s key', async () => {
   const WebSocket = require('ws');
   const hostState = JSON.parse(await fs.readFile(path.join(hopHome, '.hay-host-state'), 'utf8'));

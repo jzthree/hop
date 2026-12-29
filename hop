@@ -307,6 +307,7 @@ const VIEWS_DIR = path.join(HOME_DIR, 'views');
 // effort: a failure here just means the old copies stay unreachable, which
 // is where they were headed anyway.
 /** Who sent the views: { [session]: { name, agent } }, as each is called now, closed sessions too. */
+const viewsRev = () => { try { const st = fs.statSync(path.join(VIEWS_DIR, 'manifest.json')); return `${st.mtimeMs}-${st.size}`; } catch (e) { return ''; } };
 function viewSenders(items) {
     const out = {};
     for (const i of Array.isArray(items) ? items : []) {
@@ -19003,6 +19004,7 @@ happens until someone clicks it.
         if (req.method === 'GET' && (parsedUrl.pathname === '/assets/view/manifest.json'
                                      || parsedUrl.pathname === '/api/views')) {
             let body = null;
+            const rev = viewsRev(); // before the read: a change after it is asked for again
             try { body = fs.readFileSync(path.join(VIEWS_DIR, 'manifest.json'), 'utf8'); } catch (e) { }
             // Rebuild rather than answer "nothing published" over a folder
             // that has files in it.
@@ -19011,10 +19013,16 @@ happens until someone clicks it.
             // the token): this hop's outside address, not the one this
             // client happens to use (the Mac app reads hop over loopback).
             if (body && parsedUrl.pathname === '/api/views') {
-                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), reads: viewsRead.states(loadViewsRead(), d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
+                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, rev, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), reads: viewsRead.states(loadViewsRead(), d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
             }
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(body || '{"items":[]}');
+            sendBody(req, res, 200, { 'Content-Type': 'application/json' }, body || '{"items":[]}');
+            return;
+        }
+        // Has the list moved since it was read (`rev`), and the replies' counts:
+        // what an open Views page asks every few seconds, instead of a megabyte.
+        if (req.method === 'GET' && parsedUrl.pathname === '/api/views/rev') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ rev: viewsRev(), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }));
             return;
         }
         // Unpublish, from a client. The CLI's --rm covers the agent that

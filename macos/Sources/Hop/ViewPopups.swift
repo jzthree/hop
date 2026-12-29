@@ -4,7 +4,8 @@ import WebKit
 // A new view comes to you: when an agent hands one over (`hop view`), it
 // opens at once in a small window over whatever you are doing. One window
 // for all of them, never one each: the newest shows, ‹ › goes through the
-// rest. It does not take the keyboard — what you were typing keeps going
+// latest fifty. Closed, it keeps its place: Window ▸ Latest Views (⌥⌘V, or the
+// Dock icon's menu) brings it back where you left it. It does not take the keyboard — what you were typing keeps going
 // where it was — and while you are in it (it has the keyboard, or the
 // pointer is over it) a newer view waits its turn instead of replacing what
 // you are reading. Not over another app's full screen (a talk). Off with
@@ -70,6 +71,15 @@ struct ViewQueue {
     }
     mutating func step(_ by: Int) { index = min(max(0, index + by), max(0, items.count - 1)) }
     mutating func clear() { items = []; index = 0 }
+
+    /// The latest of the published list, what is gone from it out; the one it
+    /// was left on stays on show, else the newest.
+    mutating func fill(_ list: [ViewItem]) {
+        let at = current?.key
+        items = Array(list.sorted { $0.mtime < $1.mtime }.suffix(Self.most))
+        if let at, !items.contains(where: { $0.key == at }), let v = list.first(where: { $0.key == at }) { items[0] = v }
+        index = items.firstIndex { $0.key == at } ?? max(0, items.count - 1)
+    }
 }
 
 final class ViewPanel: NSPanel {
@@ -116,7 +126,7 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
 
     private func look() {
         guard !reading else { return }
-        guard ServerChoice.current == .local else { news = ViewNews(); stamp = nil; return }
+        guard ServerChoice.current == .local else { news = ViewNews(); stamp = nil; queue.clear(); return }
         let file = LocalDaemon.hopHome.appendingPathComponent("views/manifest.json")
         guard let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, date != stamp else { return }
         reading = true
@@ -128,9 +138,25 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
                 guard let list else { return }  // half written: the next look reads it
                 self.stamp = date
                 let new = self.news.take(list)
+                // Closed: ready with the latest for the next time it shows.
+                if self.panel?.isVisible != true { self.queue.fill(list) }
                 if !new.isEmpty, Self.enabled { self.arrive(new) }
             }
         }
+    }
+
+    /// Asked for: where it was left, with the keyboard; in front already, away.
+    func toggle() {
+        if let p = panel, p.isVisible, p.isKeyWindow { p.performClose(nil); return }
+        if panel?.isVisible != true {
+            // Read now: with pop-ups off, nothing has been watching.
+            guard ServerChoice.current == .local,
+                  let list = (try? Data(contentsOf: LocalDaemon.hopHome.appendingPathComponent("views/manifest.json"))).flatMap(ViewItem.list), !list.isEmpty else { NSSound.beep(); return }
+            queue.fill(list)
+        }
+        show()
+        panel?.makeKeyAndOrderFront(nil)
+        if let v = queue.current, names[v.session] == nil { fetchNames() }
     }
 
     func arrive(_ new: [ViewItem]) {
@@ -225,7 +251,6 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     }
 
     func windowWillClose(_ notification: Notification) {
-        queue.clear()
         shown = nil
         // Whatever the page was running stops with the window.
         web?.loadHTMLString("", baseURL: nil)

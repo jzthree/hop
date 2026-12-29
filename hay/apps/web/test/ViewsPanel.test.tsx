@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ViewsPanel, hasUnseenViews, loadViewsSeen } from "../src/components/ViewsPanel";
+import { ViewsPanel, hasUnseenViews, loadViewsSeen, reconcileViews } from "../src/components/ViewsPanel";
 import { SessionSwitcher } from "../src/components/SessionSwitcher";
 import type { SwitcherSession } from "../src/utils/switcherModel";
 
@@ -276,6 +276,71 @@ describe("ViewsPanel", () => {
     rerender(<ViewsPanel placement="page" onClearSession={onClearSession} onClose={() => {}} />);
     await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));
     expect(document.querySelector(".views-scope-chip")).toBeNull();
+  });
+
+  describe("a wide page: the list beside the view and its replies", () => {
+    beforeEach(() => { vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200); });
+    afterEach(() => { vi.restoreAllMocks(); });
+    const src = () => document.querySelector("iframe.views-frame")?.getAttribute("src")?.split("?")[0];
+    const onRow = () => document.querySelector(".vg-row.on .views-title")?.textContent;
+
+    it("opens on the newest with a reply box; a row, › and the arrows switch; Esc closes", async () => {
+      const onClose = vi.fn();
+      render(<ViewsPanel placement="page" onClose={onClose} />);
+      await waitFor(() => expect(src()).toBe("/view/Orion/agent-result.md/inline"));
+      expect(document.querySelectorAll(".vg-row").length).toBe(3);
+      expect(document.querySelector(".views-reply-row textarea")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Next view" }));
+      expect(onRow()).toBe("views-test.html");
+      fireEvent.keyDown(window, { key: "ArrowUp" });
+      expect(onRow()).toBe("Views end-to-end");
+      fireEvent.click(document.querySelectorAll(".vg-row")[2]);
+      expect(onRow()).toBe("shot.png");
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(onClose).toHaveBeenCalled();
+    });
+
+    it("the grid is one click away, and stays chosen", async () => {
+      const { unmount } = render(<ViewsPanel placement="page" onClose={() => {}} />);
+      await waitFor(() => expect(document.querySelectorAll(".vg-row").length).toBe(3));
+      fireEvent.click(screen.getByRole("button", { name: "Grid" }));
+      expect(document.querySelectorAll(".vg-card").length).toBe(3);
+      expect(document.querySelector(".vg-reader")).toBeNull();
+      unmount();
+      render(<ViewsPanel placement="page" onClose={() => {}} />);
+      await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(3));
+    });
+
+    it("a search keeps the view on show; Enter goes to the first found", async () => {
+      render(<ViewsPanel placement="page" onClose={() => {}} />);
+      await waitFor(() => expect(src()).toBe("/view/Orion/agent-result.md/inline"));
+      const box = document.querySelector(".vg-search") as HTMLInputElement;
+      box.focus();
+      fireEvent.change(box, { target: { value: "shot" } });
+      expect(src()).toBe("/view/Orion/agent-result.md/inline");
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(onRow()).toBe("shot.png");
+    });
+  });
+
+  it("draws the first of thousands, not all of them, and a strip near the one open", async () => {
+    const many = Array.from({ length: 1000 }, (_, k) => ({ session: "Orion", name: `v${k}.html`, title: "", path: `/view/Orion/v${k}.html/inline`, mtime: 1786303213 - k }));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items: many }) })));
+    render(<ViewsPanel onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelectorAll(".vg-card").length).toBe(120));
+    expect(document.querySelector(".vg-day-count")!.textContent).not.toBe("120"); // the day's own number
+    fireEvent.click(document.querySelectorAll(".vg-card")[100]);
+    expect(document.querySelectorAll(".vg-strip-item").length).toBe(61);
+    expect(document.querySelector(".vg-strip-item.on")!.getAttribute("title")).toContain("v100.html");
+  });
+
+  it("a list asked for again keeps what did not change", () => {
+    const again = items.map((i) => ({ ...i }));
+    expect(reconcileViews(items, again)).toBe(items);
+    const more = reconcileViews(items, [{ ...items[0], name: "new.html", path: "/view/Orion/new.html/inline" }, { ...items[0], title: "Renamed" }, again[1], again[2]]);
+    expect(more.length).toBe(4);
+    expect(more[1].title).toBe("Renamed");
+    expect(more[2]).toBe(items[1]);
   });
 
   it("leaves keys typed in a box outside it alone (⏎ in the sidebar's search picks a session)", async () => {

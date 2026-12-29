@@ -1,4 +1,4 @@
-import React, { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
 import { menuIsOpen } from "./ContextMenu";
 import { SideHandle, SideToggle, keyStartsInside } from "./SideColumn";
@@ -284,6 +284,90 @@ export const nebulaRelayUrl = (target?: string): string | null => {
   } catch { return null; }
 };
 
+// A list as asked for again: what did not change keeps its object, and all of
+// it unchanged keeps the list, so nothing is drawn again for no news.
+export const reconcileViews = (cur: ViewItem[] | null, next: ViewItem[]): ViewItem[] => {
+  if (!cur) return next;
+  const was = new Map(cur.map((i) => [i.path, i]));
+  const same = (a: ViewItem, b: ViewItem) => {
+    const ka = Object.keys(a) as (keyof ViewItem)[];
+    return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+  };
+  const out = next.map((n) => { const w = was.get(n.path); return w && same(w, n) ? w : n; });
+  return out.length === cur.length && out.every((i, at) => i === cur[at]) ? cur : out;
+};
+
+// Thousands of results: the cards near the screen are drawn, more as the
+// list is scrolled (2026-12-28: 3,334 cards took 0.35 s for every one the
+// pointer crossed).
+const DRAW = 120;
+const DRAW_AHEAD_PX = 1500;
+// Room for the list beside the view being read.
+const SPLIT_MIN_PX = 900;
+const LAYOUT_KEY = "hop_views_layout";
+type Layout = "read" | "grid";
+const loadLayout = (): Layout => { try { return localStorage.getItem(LAYOUT_KEY) === "grid" ? "grid" : "read"; } catch { return "read"; } };
+
+type TileActs = { click: (e: MouseEvent, i: ViewItem) => void; hover: (index: number) => void; session: (e: MouseEvent, i: ViewItem) => void };
+type TileProps = {
+  i: ViewItem; index: number; on: boolean; fresh: boolean; read?: ReadState;
+  thread: string | null; threadNew: boolean;
+  /** The session it leads to, by name; null: `meta` says it all. */
+  from: string | null; agent: string | null; when: string; meta: string;
+  acts: TileActs;
+};
+// Each draws again only when what it says changes: `acts` never does.
+const ViewCard = memo(({ i, index, on, fresh, read, thread, threadNew, from, agent, when, meta, acts }: TileProps) => (
+  <a className={"vg-card" + (on ? " kbd" : "") + (fresh ? " fresh" : "") + (i.kind === "found" ? " found" : "")}
+     href={hrefFor(i)} target="_blank" rel="noopener"
+     onClick={(e) => acts.click(e, i)}
+     onMouseEnter={() => acts.hover(index)}
+     title={i.where || i.file || i.title || i.name}>
+    <span className={"vg-thumb" + (isImage(i.name) && i.kind !== "server" ? " image" : ` doc ${filterOf(i)}`)}>
+      {isImage(i.name) && i.kind !== "server"
+        // A small server-made thumbnail: the plots scannable at a glance
+        // without pulling every full image through the tunnel.
+        ? <img className="views-thumb" src={thumbSrc(i)} loading="lazy" decoding="async" alt="" />
+        : (<>
+            <span className="views-kind" aria-hidden="true">{kindTag(i)}</span>
+            <span className="vg-doc-title" aria-hidden="true">{i.title || i.name}</span>
+            <span className="vg-doc-rule" aria-hidden="true" />
+          </>)}
+      {fresh && <span className="views-dot" aria-label={read ? "Unread" : "New"} />}
+      {read === "skimmed" && <span className="views-dot skimmed" aria-label="Skimmed" title="Opened, not read through" />}
+      {i.share && <span className="vg-shared" title="Shared with a public link">Shared</span>}
+      {thread && <span className={"vg-thread" + (threadNew ? " new" : "")}>{thread}</span>}
+    </span>
+    <span className="vg-caption">
+      <span className="views-title">{i.title || i.name}</span>
+      {from !== null ? (
+        <span className="views-meta">
+          <span className="vg-session" role="link" title={`Open ${from}`} onClick={(e) => acts.session(e, i)}>{from}</span>
+          {agent && <span className="vg-agent">{` · ${agent}`}</span>}
+          {i.kind === "server" ? " · live server" : ` · ${when}`}
+        </span>
+      ) : <span className="views-meta">{meta}</span>}
+    </span>
+  </a>
+));
+// The same result as a line of the list beside the reader.
+const ViewRow = memo(({ i, index, on, fresh, read, thread, threadNew, meta, acts }: TileProps) => (
+  <a className={"vg-row" + (on ? " on" : "") + (fresh ? " fresh" : "")} href={hrefFor(i)} target="_blank" rel="noopener"
+     aria-current={on ? "true" : undefined} data-index={index} onClick={(e) => acts.click(e, i)} title={i.title || i.name}>
+    <span className="vg-row-thumb" aria-hidden="true">
+      {isImage(i.name) && i.kind !== "server"
+        ? <img src={thumbSrc(i)} loading="lazy" decoding="async" alt="" />
+        : <span className="views-kind">{kindTag(i)}</span>}
+    </span>
+    <span className="vg-row-text">
+      <span className="views-title">{i.title || i.name}</span>
+      <span className="views-meta">{thread && <b className={threadNew ? "new" : ""}>{thread} · </b>}{meta}</span>
+    </span>
+    {fresh ? <span className="views-dot" aria-label={read ? "Unread" : "New"} />
+      : read === "skimmed" ? <span className="views-dot skimmed" aria-label="Skimmed" title="Opened, not read through" /> : null}
+  </a>
+));
+
 export const ViewsPanel = ({ session, item, found: foundId, sessions = [], placement, onOpenSession, onClearSession, inSession = false, onToggleSide, onResizeSide, onClose }: Props) => {
   const [saved] = useState(() => (item || foundId ? {} : loadSavedViews(session)));
   const [items, setItems] = useState<ViewItem[] | null>(null);
@@ -309,6 +393,15 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const [query, setQuery] = useState(saved.query || "");
   // The keyboard's place in the gallery.
   const [sel, setSel] = useState(0);
+  // The keyboard moved it (or the reader came back to it): brought on screen.
+  // Under the pointer it already is.
+  const selByKey = useRef(false);
+  // How far down the list is drawn.
+  const [drawn, setDrawn] = useState(DRAW);
+  // The full page: the list beside the view being read, or the grid.
+  const [layout, setLayoutState] = useState<Layout>(loadLayout);
+  const setLayout = (l: Layout) => { setLayoutState(l); setOpen(null); setDirect(false); try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* this time only */ } };
+  const [wide, setWide] = useState(false);
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
   const [armedClear, setArmedClear] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
@@ -328,6 +421,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // The open document's, image's or PDF's zoom, for ⌘+ / ⌘− / ⌘0 pressed anywhere in the reader.
   const zoomCmdRef = useRef<((c: ZoomCommand) => void) | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const now = Date.now();
 
@@ -343,6 +437,17 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       || (s.displayName || "").toLowerCase() === lc);
     return hit?.internalName || session;
   }, [session, sessions]);
+  const split = asPage && !inSession && wide && layout === "read";
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!el || !asPage) return;
+    const measure = () => setWide(el.clientWidth >= SPLIT_MIN_PX);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [asPage]);
   const effectiveScope = showAll ? undefined : resolvedSession;
   // A new scope from outside (another session picked in the sidebar): its
   // results, from the gallery, with any "all" widening undone.
@@ -362,11 +467,19 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     } catch { /* private window */ }
   }, [session, open, filter, query, showAll]);
 
-  const label = (internalName: string) => {
-    const hit = sessions.find((s) => (s.internalName || s.name) === internalName)
-      || sessions.find((s) => (s.internalName || s.name).toLowerCase() === internalName.toLowerCase());
-    return hit ? (hit.displayName || hit.name) : senders[internalName]?.name || internalName;
-  };
+  // Looked up for every result: by map, and kept while the names stay.
+  const namesKey = sessions.map((s) => `${s.internalName || ""}\t${s.name || ""}\t${s.displayName || ""}`).join("\n");
+  const names = useMemo(() => {
+    const byId = new Map<string, string>(), key = new Map<string, string>();
+    for (const s of sessions) {
+      const id = (s.internalName || s.name || "").toLowerCase();
+      if (!byId.has(id)) byId.set(id, s.displayName || s.name);
+      for (const n of [s.internalName, s.name, s.displayName]) if (n && !key.has(n.toLowerCase())) key.set(n.toLowerCase(), s.internalName || s.name);
+    }
+    return { byId, key };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [namesKey]);
+  const label = (internalName: string) => names.byId.get(String(internalName).toLowerCase()) ?? (senders[internalName]?.name || internalName);
   // What has been read (see utils/viewReading): none for one published
   // before hop kept track; those go by "new since last looked", as before.
   const [reads, setReads] = useState<Record<string, ReadState>>({});
@@ -392,9 +505,11 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     return a ? AGENT_NAME[a] || a : null;
   };
 
+  const revRef = useRef<string | null>(null);
   const loadViews = () => fetch("/api/views", { cache: "no-store", credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }>; threads?: Record<string, ThreadCount>; reads?: Record<string, ReadState> }) => {
+    .then((d: { items?: ViewItem[]; shareBase?: string; senders?: Record<string, { name?: string; agent?: string | null }>; threads?: Record<string, ThreadCount>; reads?: Record<string, ReadState>; rev?: string }) => {
+      revRef.current = d?.rev ?? null;
       if (d?.reads && typeof d.reads === "object") setReads(d.reads);
       if (d?.threads && typeof d.threads === "object") setThreads(d.threads);
       if (d?.senders && typeof d.senders === "object") setSenders(d.senders);
@@ -410,14 +525,26 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A reply out there: its card says so when the answer lands.
-  const awaiting = !open && Object.values(threads).some((t) => t.waiting > 0);
+  // What is published while this is open joins the list, and an answer to a
+  // reply marks its view: asked of a few bytes, the list only when it moved.
+  const loadedOnce = !!items;
   useEffect(() => {
-    if (!awaiting) return;
-    const t = window.setInterval(() => { if (document.visibilityState !== "hidden") void loadViews().then(setItems).catch(() => { /* next time */ }); }, 15000);
-    return () => window.clearInterval(t);
+    if (!loadedOnce) return;
+    let busy = false, gone = false;
+    const look = async () => {
+      if (busy || document.visibilityState === "hidden") return;
+      busy = true;
+      try {
+        const d = await fetch("/api/views/rev", { cache: "no-store", credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null)) as { rev?: string; threads?: Record<string, ThreadCount> } | null;
+        if (gone || !d || typeof d.rev !== "string") return;
+        if (d.threads) setThreads((cur) => (JSON.stringify(cur) === JSON.stringify(d.threads) ? cur : d.threads!));
+        if (d.rev !== revRef.current) { const list = await loadViews(); if (!gone) setItems((cur) => reconcileViews(cur, list)); }
+      } catch { /* next time */ } finally { busy = false; }
+    };
+    const t = window.setInterval(() => void look(), 5000);
+    return () => { gone = true; window.clearInterval(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaiting]);
+  }, [loadedOnce]);
 
   // One session's Views also shelve the files its agent wrote or named but
   // never published — read in place, no badge, one click to pin.
@@ -462,7 +589,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const keepUnread = useRef(new Set<string>());
   if (filter !== "unread") keepUnread.current.clear();
   else if (open) keepUnread.current.add(open.path);
-  const refilter = (f: ViewFilter) => { keepUnread.current.clear(); setFilter(f); if (f === filter) setReads((r) => ({ ...r })); };
+  const refilter = (f: ViewFilter) => { keepUnread.current.clear(); if (split && f !== filter) setOpen(null); setFilter(f); if (f === filter) setReads((r) => ({ ...r })); };
   const matches = (i: ViewItem) => {
     const q = query.trim().toLowerCase();
     return (filter === "all" || (filter === "unread" ? readOf(i) === "unread" || i.path === open?.path || keepUnread.current.has(i.path) : filterOf(i) === filter))
@@ -471,18 +598,21 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   };
   const shown = useMemo(() => scoped.filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [scoped, filter, query, sessions, reads, open]);
+    [scoped, filter, query, names, senders, reads, open]);
   if (filter === "unread") for (const i of shown) keepUnread.current.add(i.path);
   const foundShown = useMemo(() => (found || []).filter(matches),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [found, filter, query, sessions]);
+    [found, filter, query, names]);
   // What the keyboard and ‹ › walk: the published, then the shelf.
   const navList = useMemo(() => [...shown, ...foundShown], [shown, foundShown]);
 
   const days = useMemo(() => {
     const out: Array<{ day: string; rows: ViewItem[] }> = [];
+    const heads = new Map<string, string>(); // a date is worded once
     for (const i of shown) {
-      const day = dayLabel(i.mtime || 0, now);
+      const on = new Date((i.mtime || 0) * 1000), date = `${on.getFullYear()}-${on.getMonth()}-${on.getDate()}`;
+      let day = heads.get(date);
+      if (day === undefined) heads.set(date, day = dayLabel(i.mtime || 0, now));
       const last = out[out.length - 1];
       if (last && last.day === day) last.rows.push(i);
       else out.push({ day, rows: [i] });
@@ -491,7 +621,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown]);
 
-  useEffect(() => { setSel(0); }, [filter, query, effectiveScope]);
+  useEffect(() => { setSel(0); setDrawn(DRAW); }, [filter, query, effectiveScope, layout]);
 
   // Opened on one result: read it as soon as the index lands.
   useEffect(() => {
@@ -525,16 +655,28 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   useEffect(() => {
     if (!open) return;
     const pool = open.kind === "found" ? found : items;
-    if (pool && !pool.some((r) => r.path === open.path)) setOpen(null);
+    const now = pool?.find((r) => r.path === open.path);
+    // Beside the list, the one that takes its place there.
+    if (pool && !now) setOpen(split ? navList[Math.min(lastAt.current, navList.length - 1)] || null : null);
+    else if (now && now !== open) setOpen(now);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, found, open]);
+  // Beside the list there is always a view on show: the newest, unless one was asked for.
+  useEffect(() => {
+    if (foundId && !found) return; // the file asked for is still on its way
+    if (split && !open && shown.length) setOpen((cur) => cur || shown[0]);
+  }, [split, open, shown, foundId, found]);
 
-  const at = open ? navList.findIndex((r) => r.path === open.path) : -1;
+  const at = useMemo(() => (open ? navList.findIndex((r) => r.path === open.path) : -1), [navList, open]);
+  const lastAt = useRef(0);
+  if (at >= 0) lastAt.current = at;
   const step = (dir: 1 | -1) => {
     if (!navList.length) return;
     const next = at < 0 ? 0 : Math.min(navList.length - 1, Math.max(0, at + dir));
     setOpen(navList[next]);
   };
   const backToGallery = () => {
+    selByKey.current = true;
     if (open) setSel(Math.max(0, navList.findIndex((r) => r.path === open.path)));
     setOpen(null);
     setDirect(false);
@@ -571,11 +713,15 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         event.preventDefault();
         event.stopPropagation();
         if (inSearch && query) { setQuery(""); return; }
-        if (open && !direct) { backToGallery(); return; }
+        if (open && !direct && !split) { backToGallery(); return; }
         onClose();
         return;
       }
       if (open) {
+        if (split && event.key === "/" && !typingIn(document.activeElement)) { event.preventDefault(); searchRef.current?.focus(); return; }
+        // ← → edit the search; ↑ ↓ go through what it found.
+        if (inSearch && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
+        if (inSearch && event.key === "Enter") { event.preventDefault(); if (at < 0) step(1); searchRef.current?.blur(); return; }
         // ⌘C / Ctrl-C on an open image with nothing selected: the picture.
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c"
             && open.kind !== "server" && open.kind !== "link" && isImage(open.name)
@@ -608,6 +754,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         event.preventDefault();
         event.stopPropagation();
         if (inSearch) searchRef.current?.blur();
+        selByKey.current = true;
         setSel((i) => Math.max(0, Math.min(navList.length - 1, i + delta)));
         return;
       }
@@ -621,14 +768,21 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose, open, navList, direct, query, sel, asSide]);
+  }, [onClose, open, navList, direct, query, sel, asSide, split]);
 
   // Keep the keyboard's card on screen.
   useEffect(() => {
-    if (open) return;
+    if (open || !selByKey.current) return;
+    selByKey.current = false;
     const card = gridRef.current?.querySelectorAll<HTMLElement>(".vg-card")[sel];
     card?.scrollIntoView?.({ block: "nearest" });
   }, [sel, open]);
+  // The one being read, in the list or the strip.
+  const openPath = open?.path;
+  useEffect(() => {
+    if (!openPath) return;
+    panelRef.current?.querySelector<HTMLElement>(split ? ".vg-row.on" : ".vg-strip-item.on")?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }, [openPath, split]);
 
   // Opening the panel IS the act of seeing what it shows.
   useEffect(() => {
@@ -764,10 +918,9 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   // where a result came from. Not a session's own results inside its tab.
   const sessionOf = (i: ViewItem): string | null => {
     if (!onOpenSession || !i.session || i.kind === "found") return null;
-    const lc = i.session.toLowerCase();
+    const lc = String(i.session).toLowerCase();
     if (inSession && resolvedSession && resolvedSession.toLowerCase() === lc) return null;
-    const hit = sessions.find((s) => [s.internalName, s.name, s.displayName].some((n) => (n || "").toLowerCase() === lc));
-    return hit ? (hit.internalName || hit.name) : null;
+    return names.key.get(lc) || null;
   };
   const openSessionOf = (event: MouseEvent, i: ViewItem) => {
     const key = sessionOf(i);
@@ -796,50 +949,39 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   };
 
   // ── The gallery ──
-  const card = (i: ViewItem, index: number) => (
-    <a key={i.path}
-       className={"vg-card" + (index === sel ? " kbd" : "") + (i.kind !== "found" && isFresh(i) ? " fresh" : "") + (i.kind === "found" ? " found" : "")}
-       href={hrefFor(i)} target="_blank" rel="noopener"
-       onClick={(e) => onCardClick(e, i)}
-       onMouseEnter={() => setSel(index)}
-       title={i.where || i.file || i.title || i.name}>
-      <span className={"vg-thumb" + (isImage(i.name) && i.kind !== "server" ? " image" : ` doc ${filterOf(i)}`)}>
-        {isImage(i.name) && i.kind !== "server"
-          // A small server-made thumbnail: the plots scannable at a glance
-          // without pulling every full image through the tunnel.
-          ? <img className="views-thumb" src={thumbSrc(i)} loading="lazy" decoding="async" alt="" />
-          : (<>
-              <span className="views-kind" aria-hidden="true">{kindTag(i)}</span>
-              <span className="vg-doc-title" aria-hidden="true">{i.title || i.name}</span>
-              <span className="vg-doc-rule" aria-hidden="true" />
-            </>)}
-        {i.kind !== "found" && isFresh(i) && <span className="views-dot" aria-label={readOf(i) ? "Unread" : "New"} />}
-        {readOf(i) === "skimmed" && <span className="views-dot skimmed" aria-label="Skimmed" title="Opened, not read through" />}
-        {i.share && <span className="vg-shared" title="Shared with a public link">Shared</span>}
-        {threadOf(i) && (
-          <span className={"vg-thread" + (threadOf(i)!.unread ? " new" : "")}>
-            {threadOf(i)!.unread ? "New answer" : threadOf(i)!.waiting ? "Replied" : `${threadOf(i)!.n} messages`}
-          </span>
-        )}
-      </span>
-      <span className="vg-caption">
-        <span className="views-title">{i.title || i.name}</span>
-        {sessionOf(i) ? (
-          <span className="views-meta">
-            <span className="vg-session" role="link" title={`Open ${label(i.session)}`}
-                  onClick={(e) => openSessionOf(e, i)}>{label(i.session)}</span>
-            {agentOf(i) && <span className="vg-agent">{` · ${agentOf(i)}`}</span>}
-            {i.kind === "server" ? " · live server" : ` · ${relativeTime((i.mtime || 0) * 1000, now)}`}
-          </span>
-        ) : <span className="views-meta">{metaOf(i)}</span>}
-      </span>
-    </a>
-  );
+  const actsRef = useRef<TileActs>(null!);
+  actsRef.current = { click: onCardClick, hover: (n) => setSel(n), session: openSessionOf };
+  const [acts] = useState<TileActs>(() => ({ click: (e, i) => actsRef.current.click(e, i), hover: (n) => actsRef.current.hover(n), session: (e, i) => actsRef.current.session(e, i) }));
+  const tile = (i: ViewItem, index: number): TileProps => {
+    const t = threadOf(i);
+    const leads = !split && !!sessionOf(i);
+    return {
+      i, index, on: split ? i.path === open?.path : index === sel, fresh: i.kind !== "found" && isFresh(i), read: readOf(i),
+      thread: t ? (t.unread ? "New answer" : t.waiting ? "Replied" : `${t.n} messages`) : null, threadNew: !!t?.unread,
+      from: leads ? label(i.session) : null, agent: leads ? agentOf(i) : null,
+      when: leads ? relativeTime((i.mtime || 0) * 1000, now) : "", meta: leads ? "" : metaOf(i), acts
+    };
+  };
+  const card = (i: ViewItem, index: number) => (split ? <ViewRow key={i.path} {...tile(i, index)} /> : <ViewCard key={i.path} {...tile(i, index)} />);
+  // Drawn: as far as was scrolled, and always past the keyboard's place.
+  const upTo = Math.max(drawn, (split ? at : sel) + 60);
+  const drawMore = () => {
+    const el = scrollRef.current;
+    if (el?.clientHeight && upTo < navList.length && el.scrollHeight - el.scrollTop - el.clientHeight < DRAW_AHEAD_PX) setDrawn(upTo + DRAW);
+  };
+  useEffect(drawMore);
+  const drawnDays: typeof days = [];
+  for (let left = upTo, d = 0; left > 0 && d < days.length; d++) {
+    drawnDays.push(left >= days[d].rows.length ? days[d] : { ...days[d], rows: days[d].rows.slice(0, left) });
+    left -= days[d].rows.length;
+  }
+  const dayCount = useMemo(() => new Map(days.map((d) => [d.day, d.rows.length])), [days]);
+  const foundDrawn = foundShown.slice(0, Math.max(0, upTo - shown.length));
 
   let index = 0;
   const shelfHas = (found?.length || 0) > 0;
   const gallery = (
-    <div className="vg-scroll">
+    <div className="vg-scroll" ref={scrollRef} onScroll={drawMore}>
       {failed ? (
         <p className="views-empty">Couldn't reach the view index.</p>
       ) : !items ? (
@@ -859,19 +1001,19 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             )
           ) : shown.length === 0 && foundShown.length === 0 ? (
             <p className="views-empty">Nothing here matches{query ? ` “${query.trim()}”` : ""}.</p>
-          ) : days.map((d) => (
+          ) : drawnDays.map((d) => (
             <section key={d.day} className="vg-day">
-              <h4 className="vg-day-head">{d.day}<span className="vg-day-count">{d.rows.length}</span></h4>
-              <div className="vg-grid">{d.rows.map((r) => card(r, index++))}</div>
+              <h4 className="vg-day-head">{d.day}<span className="vg-day-count">{dayCount.get(d.day)}</span></h4>
+              <div className={split ? "vg-rows" : "vg-grid"}>{d.rows.map((r) => card(r, index++))}</div>
             </section>
           ))}
-          {foundShown.length > 0 && (
+          {foundDrawn.length > 0 && (
             // Not published: files the agent wrote or named, read where they
             // are. Quiet — no "new" dots, no badge — and one click from a view.
             <section className="vg-day vg-shelf" aria-label="Files from this session">
               <h4 className="vg-day-head">Files from this session<span className="vg-day-count">{foundShown.length}</span></h4>
               <p className="vg-shelf-note">Written or named by the agent, not published. Pin one to keep it in Views.</p>
-              <div className="vg-grid">{foundShown.map((r) => card(r, index++))}</div>
+              <div className={split ? "vg-rows" : "vg-grid"}>{foundDrawn.map((r) => card(r, index++))}</div>
             </section>
           )}
         </div>
@@ -953,10 +1095,10 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const reader = open && (
     <div className="vg-reader">
       <div className="views-nav">
-        <button type="button" className="views-act vg-back" onClick={direct ? onClose : backToGallery}
+        {!split && <button type="button" className="views-act vg-back" onClick={direct ? onClose : backToGallery}
                 aria-label={direct ? "Close" : "Back to all views"} title={direct ? "Close (Esc)" : "All views (Esc)"}>
           {direct ? "×" : "←"}
-        </button>
+        </button>}
         <span className="views-nav-title" title={open.file || open.title || open.name}>
           {open.title || open.name}
           {open.kind !== "found" && (
@@ -977,7 +1119,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
           {sessionOf(open) && (
             <button type="button" className="views-act vg-reader-session" title={`Open ${label(open.session)}`}
                     aria-label={`Open session ${label(open.session)}`} onClick={(e) => openSessionOf(e, open)}>
-              {label(open.session)} →
+              {split ? "Open session" : `${label(open.session)} →`}
             </button>
           )}
           {sideToggle}
@@ -1050,13 +1192,12 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         </div>
       )}
       <div className="views-preview" ref={previewRef}>{page}</div>
-      {navList.length > 1 && (
+      {!split && navList.length > 1 && (
         // The neighbours, in the order ← → walks: where you are in the set.
         <div className="vg-strip" role="list" aria-label="Other views">
-          {navList.map((r) => (
+          {navList.slice(Math.max(0, at - 30), Math.max(0, at) + 31).map((r) => (
             <button key={r.path} type="button" role="listitem"
                     className={"vg-strip-item" + (r.path === open.path ? " on" : "")}
-                    ref={r.path === open.path ? (el) => el?.scrollIntoView?.({ block: "nearest", inline: "center" }) : undefined}
                     title={r.title || r.name} onClick={() => setOpen(r)}>
               {isImage(r.name) && r.kind !== "server"
                 ? <img src={thumbSrc(r)} loading="lazy" decoding="async" alt="" />
@@ -1078,11 +1219,11 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
       {/* Page and side have no backdrop: the sidebar, the terminal beside
           them stay live. */}
       {!asPage && !asSide && <div className="views-backdrop" onClick={onClose} />}
-      <div className={"views-panel gallery reading" + (asPage ? " page" : "") + (asPage && inSession ? " in-session" : "") + (asSide ? " side" : "") + (open ? " is-reading" : "")}
+      <div className={"views-panel gallery reading" + (asPage ? " page" : "") + (asPage && inSession ? " in-session" : "") + (asSide ? " side" : "") + (open ? " is-reading" : "") + (split ? " split" : "")}
            role="dialog" aria-label="Published views"
            ref={panelRef} tabIndex={-1}>
         {asSide && onResizeSide && <SideHandle label="Resize Views" onResize={onResizeSide} />}
-        {open ? reader : (<>
+        {open && !split ? reader : (<div className={split ? "vg-side" : "vg-main"}>
           <div className="views-head">
             <span className="views-badge">Views</span>
             <span className="vg-count">{scoped.length}</span>
@@ -1110,8 +1251,14 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
               </button>
             )}
             <span className="views-head-spacer" />
-            {sideToggle}
-            {(items?.some((i) => i.kind !== "server") ?? false) && (
+            {!split && sideToggle}
+            {asPage && !inSession && wide && (
+              <button type="button" className="views-act vg-layout" onClick={() => setLayout(split ? "grid" : "read")}
+                      title={split ? "Every view as a card" : "The list, with the view and your replies beside it"}>
+                {split ? "Grid" : "List"}
+              </button>
+            )}
+            {!split && (items?.some((i) => i.kind !== "server") ?? false) && (
               <button type="button"
                       className={"views-act danger views-clear" + (armedClear ? " armed" : "")}
                       title="Free the space hop's published copies use — source files are never touched"
@@ -1137,7 +1284,8 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
             </div>
           )}
           {gallery}
-        </>)}
+        </div>)}
+        {split && (reader || <div className="vg-reader" />)}
       </div>
     </>
   );

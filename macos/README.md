@@ -28,7 +28,9 @@ terminals, as an app of its own instead of a browser tab.
 - **New views come to you.** When an agent hands over a view, it opens at
   once in one small window over your work, without taking the keyboard.
   More of them wait behind ‹ ›, and the one you are reading stays put.
-  "Open in hop" goes to its session with the view open; Esc closes. Not over
+  "Open in hop" goes to its session with the view open; Esc closes.
+  Window ▸ Latest Views (⌥⌘V, or the Dock icon's menu) brings it back where
+  you left it, with the latest fifty behind ‹ ›. Not over
   a full-screen app. hop ▸ Pop Up New Views turns it off.
 - **Told when you are answered.** Ask a session something and go elsewhere:
   its answer arrives as a notification, and a click goes back to that

@@ -3019,6 +3019,12 @@ test('a reply on a view reaches the session that made it, and the turn it starts
     const of = async (h) => (await S('GET', '/api/views', null, h)).data;
     assert.deepEqual((await of()).threads[`${internal}/roc.html`], { n: 1, unread: 0, waiting: 1 });
     assert.equal((await of(agentHeaders)).threads, undefined, 'not an agent\'s to see');
+    // What an open page asks every few seconds: the same news in a few bytes.
+    const rev = async (h) => (await S('GET', '/api/views/rev', null, h)).data;
+    const full = await of();
+    assert.ok(full.rev);
+    assert.deepEqual(await rev(), { rev: full.rev, threads: full.threads });
+    assert.deepEqual(Object.keys(await rev(agentHeaders)), ['rev']);
     assert.deepEqual((await of()).senders[internal], { name: 'viewreply', agent: 'claude' });
 
     // The turn it started ends: under the view, and among the person's Answers.

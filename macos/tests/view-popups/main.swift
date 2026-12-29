@@ -27,6 +27,19 @@ q.step(-9)
 q.add((10..<90).map { view("z", "\($0)", $0) }, reading: true)
 check(q.items.count == ViewQueue.most && q.current?.name == "1", "a bounded list, never dropping the one being read")
 
+// Closed and asked for again.
+var again = ViewQueue()
+let list = (1...80).map { view("a", "\($0)", $0) }
+again.fill(list.reversed())
+check(again.items.count == ViewQueue.most && again.current?.name == "80", "asked for the first time: the latest, on the newest")
+again.step(-3)
+again.fill(list + [view("b", "81", 81)])
+check(again.current?.name == "77" && again.items.last?.name == "81", "where it was left, the newer ones after it")
+again.fill(list.filter { $0.name != "77" })
+check(again.current?.name == "80", "gone since: the newest")
+again.add([view("b", "90", 90)], reading: false)
+check(again.current?.name == "90" && again.items.count == ViewQueue.most, "a new one still comes to the front")
+
 let json = #"{"items":[{"session":"s","name":"f.html","title":"","path":"/view/s/f.html/inline","mtime":5},{"session":"s","name":"x","path":"https://elsewhere","mtime":6}]}"#
 check(ViewItem.list(Data(json.utf8))?.map(\.title) == ["f.html"], "a view's own path only; its file name when untitled")
 check(ViewItem.list(Data(json.dropLast(9).utf8)) == nil, "half written is not an empty list")

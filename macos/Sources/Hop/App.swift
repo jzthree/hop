@@ -364,6 +364,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageMenuBar.shared.setEnabled(!UsageMenuBar.enabled)
     }
 
+    @objc func showViewPopup(_ sender: Any?) { ViewPopups.shared.toggle() }
+
+    /// The Dock icon's menu: back to the views from any app.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let m = NSMenu()
+        let i = NSMenuItem(title: "Show Latest Views", action: #selector(showViewPopup(_:)), keyEquivalent: "")
+        i.target = self
+        m.addItem(i)
+        return m
+    }
+
     @objc func toggleViewPopups(_ sender: Any?) {
         ViewPopups.shared.setEnabled(!ViewPopups.enabled)
     }
@@ -453,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ]))
         main.addItem(submenu("Window", [
             item("New Window", #selector(newWindow(_:)), "n", [.command, .option], target: self),
+            item("Latest Views", #selector(showViewPopup(_:)), "v", [.command, .option], target: self),
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]),

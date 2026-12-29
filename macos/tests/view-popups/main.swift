@@ -43,4 +43,15 @@ check(again.current?.name == "90" && again.items.count == ViewQueue.most, "a new
 let json = #"{"items":[{"session":"s","name":"f.html","title":"","path":"/view/s/f.html/inline","mtime":5},{"session":"s","name":"x","path":"https://elsewhere","mtime":6}]}"#
 check(ViewItem.list(Data(json.utf8))?.map(\.title) == ["f.html"], "a view's own path only; its file name when untitled")
 check(ViewItem.list(Data(json.dropLast(9).utf8)) == nil, "half written is not an empty list")
+// Kept windows side by side: inside the screen, none over another.
+let area = NSRect(x: 10, y: 20, width: 1600, height: 1000)
+for n in 1...9 {
+    let t = viewTiles(n, in: area)
+    check(t.count == n && t.allSatisfy { area.contains($0) }, "\(n) tiles inside the screen")
+    for i in 0..<n { for j in (i + 1)..<max(n, i + 1) { check(!t[i].intersects(t[j]), "\(n) tiles apart") } }
+}
+check(viewTiles(2, in: area)[0].width == 800 && viewTiles(0, in: area).isEmpty, "two share the width")
+let rows = #"{"sessions":[{"name":"n","internalName":"s_1","displayName":"plot","agentPhase":"working"},{"name":"b","agentPhase":"done"}]}"#
+let info = ViewSession.list(Data(rows.utf8))
+check(info?["s_1"]?.name == "plot" && info?["s_1"]?.working == true && info?["b"]?.working == false, "names and who is at work")
 print("view pop-ups: ok")

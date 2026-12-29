@@ -359,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showViewPopup(_ sender: Any?) { ViewPopups.shared.toggle() }
+    @objc func tileKeptViews(_ sender: Any?) { ViewPopups.shared.tile() }
 
     /// The Dock icon's menu: back to the views from any app.
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -459,6 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(submenu("Window", [
             item("New Window", #selector(newWindow(_:)), "n", [.command, .option], target: self),
             item("Latest Views", #selector(showViewPopup(_:)), "v", [.command, .option], target: self),
+            item("Arrange Kept Views", #selector(tileKeptViews(_:)), target: self),
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             item("Zoom", #selector(NSWindow.performZoom(_:))),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w", [.command, .shift]),

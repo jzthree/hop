@@ -2,14 +2,23 @@ import AppKit
 import WebKit
 
 // A new view comes to you: when an agent hands one over (`hop view`), it
-// opens at once in a small window over whatever you are doing. One window
-// for all of them, never one each: the newest shows, ‹ › goes through the
-// latest fifty. Closed, it keeps its place: Window ▸ Latest Views (⌥⌘V, or the
-// Dock icon's menu) brings it back where you left it. It does not take the keyboard — what you were typing keeps going
-// where it was — and while you are in it (it has the keyboard, or the
+// opens at once in a small window. One window for all of them: the newest
+// shows, ‹ › goes through the latest fifty. Closed, it keeps its place:
+// Window ▸ Latest Views (⌥⌘V, or the Dock icon's menu) brings it back where
+// you left it. It does not take the keyboard — what you were typing keeps
+// going where it was — and while you are in it (it has the keyboard, or the
 // pointer is over it) a newer view waits its turn instead of replacing what
-// you are reading. Not over another app's full screen (a talk). Off with
-// hop ▸ Pop Up New Views. This Mac's hop only, as the menu bar's usage.
+// you are reading. It is a window like any other: it comes to the front when
+// it opens, and left behind something else it stays behind. Not over another
+// app's full screen (a talk). Off with hop ▸ Pop Up New Views. This Mac's
+// hop only, as the menu bar's usage.
+//
+// Keep Open gives the session of the view on show a window of its own, which
+// stays: that session's views come to it from then on, not to the shared one,
+// ‹ › goes through that session's, and its title says whether the agent is at
+// work. Several kept open are a place to work with agents through their
+// views (the page's own Reply box answers them). They come back when hop is
+// opened again; closing one gives its session back to the shared window.
 
 struct ViewItem: Equatable {
     let session: String
@@ -88,98 +97,84 @@ final class ViewPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
 }
 
-final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
-    static let shared = ViewPopups()
-    static let defaultsKey = "popUpNewViews"
-    static var enabled: Bool {
-        get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
+/// What a session's row in hop's list says of it here.
+struct ViewSession {
+    let name: String
+    let working: Bool
+    /// By internal name.
+    static func list(_ data: Data) -> [String: ViewSession]? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = obj["sessions"] as? [[String: Any]] else { return nil }
+        var out: [String: ViewSession] = [:]
+        for r in rows {
+            guard let name = r["name"] as? String else { continue }
+            out[r["internalName"] as? String ?? name] = ViewSession(name: r["displayName"] as? String ?? name, working: r["agentPhase"] as? String == "working")
+        }
+        return out
     }
+}
 
-    private var timer: Timer?
-    private var stamp: Date?
-    private var reading = false
-    private var news = ViewNews()
+/// Equal tiles for `n` windows, filling `area` row by row from the top.
+func viewTiles(_ n: Int, in area: NSRect) -> [NSRect] {
+    guard n > 0 else { return [] }
+    let wide = area.width >= area.height
+    var cols = Int(Double(n).squareRoot().rounded(.up))
+    if !wide { cols = max(1, Int((Double(n) / Double(cols)).rounded(.up))) }
+    let rows = Int((Double(n) / Double(cols)).rounded(.up))
+    let h = (area.height / CGFloat(rows)).rounded(.down)
+    return (0..<n).map { i in
+        let row = i / cols
+        // A short last row shares the whole width.
+        let inRow = row == rows - 1 ? n - row * cols : cols
+        let w = (area.width / CGFloat(inRow)).rounded(.down)
+        return NSRect(x: area.minX + CGFloat(i % cols) * w, y: area.maxY - CGFloat(row + 1) * h, width: w, height: h)
+    }
+}
+
+/// One window of views: the shared one (`session` nil), or a session's own.
+final class ViewWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    let session: String?
     private(set) var queue = ViewQueue()
-    private var names: [String: String] = [:]
-    private(set) var panel: ViewPanel?
+    private(set) var window: NSWindow?
+    var info: [String: ViewSession] = [:] { didSet { dress() } }
+    var onClose: ((ViewWindow) -> Void)?
+    var onKeep: ((ViewItem, NSRect) -> Void)?
     private var web: WKWebView?
     private var shown: ViewItem?
     private let count = NSTextField(labelWithString: "")
-    private var back: NSButton!, next: NSButton!, open: NSButton!
+    private var back: NSButton!, next: NSButton!, open: NSButton!, keep: NSButton!
 
-    func start() {
-        timer?.invalidate(); timer = nil
-        guard Self.enabled else { return }
-        news = ViewNews(); stamp = nil
-        look()
-        // The file's date only; it is read when that changes.
-        let t = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.look() }
-        t.tolerance = 0.5
-        timer = t
+    init(session: String?) { self.session = session }
+
+    var isVisible: Bool { window?.isVisible == true || window?.isMiniaturized == true }
+    private var reading: Bool {
+        guard let w = window, w.isVisible else { return false }
+        return w.isKeyWindow || (w.frame.contains(NSEvent.mouseLocation) && NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == w.windowNumber)
     }
 
-    func setEnabled(_ on: Bool) {
-        Self.enabled = on
-        if on { start() } else { timer?.invalidate(); timer = nil; panel?.close() }
-    }
-
-    private func look() {
-        guard !reading else { return }
-        guard ServerChoice.current == .local else { news = ViewNews(); stamp = nil; queue.clear(); return }
-        let file = LocalDaemon.hopHome.appendingPathComponent("views/manifest.json")
-        guard let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, date != stamp else { return }
-        reading = true
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let list = (try? Data(contentsOf: file)).flatMap(ViewItem.list)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.reading = false
-                guard let list else { return }  // half written: the next look reads it
-                self.stamp = date
-                let new = self.news.take(list)
-                // Closed: ready with the latest for the next time it shows.
-                if self.panel?.isVisible != true { self.queue.fill(list) }
-                if !new.isEmpty, Self.enabled { self.arrive(new) }
-            }
-        }
-    }
-
-    /// Asked for: where it was left, with the keyboard; in front already, away.
-    func toggle() {
-        if let p = panel, p.isVisible, p.isKeyWindow { p.performClose(nil); return }
-        if panel?.isVisible != true {
-            // Read now: with pop-ups off, nothing has been watching.
-            guard ServerChoice.current == .local,
-                  let list = (try? Data(contentsOf: LocalDaemon.hopHome.appendingPathComponent("views/manifest.json"))).flatMap(ViewItem.list), !list.isEmpty else { NSSound.beep(); return }
-            queue.fill(list)
-        }
-        show()
-        panel?.makeKeyAndOrderFront(nil)
-        if let v = queue.current, names[v.session] == nil { fetchNames() }
-    }
+    func fill(_ list: [ViewItem]) { queue.fill(list) }
+    func clear() { queue.clear() }
+    func select(_ item: ViewItem) { while let c = queue.current, c.key != item.key, queue.index > 0 { queue.step(-1) } }
 
     func arrive(_ new: [ViewItem]) {
-        let up = panel?.isVisible == true
-        let busy = up && (panel!.isKeyWindow || panel!.frame.contains(NSEvent.mouseLocation))
-        queue.add(new, reading: busy)
+        queue.add(new, reading: reading)
         show()
-        if new.contains(where: { names[$0.session] == nil }) { fetchNames() }
     }
 
-    private func show() {
+    func show(at frame: NSRect? = nil) {
         guard let item = queue.current, let d = LocalDaemon.read(), let url = URL(string: item.path, relativeTo: d.base)?.absoluteURL else { return }
-        let p = panel ?? makePanel()
+        let w = window ?? makeWindow(frame)
         if shown != item { shown = item; web?.load(URLRequest(url: url)) }
         dress()
-        // In front, without activating hop.
-        if !p.isVisible { p.orderFrontRegardless() }
+        // In front as it opens, without activating hop; already open, it stays where it is.
+        if !isVisible { w.orderFrontRegardless() }
     }
 
     private func dress() {
-        guard let item = queue.current else { return }
-        panel?.title = item.title
-        panel?.subtitle = names[item.session] ?? ""
+        guard let item = queue.current, let w = window else { return }
+        w.title = item.title
+        let s = info[item.session]
+        w.subtitle = s.map { $0.working ? "\($0.name) · working" : $0.name } ?? ""
         let n = queue.items.count
         count.stringValue = n > 1 ? "\(queue.index + 1) of \(n)" : ""
         back.isHidden = n < 2; next.isHidden = n < 2; count.isHidden = n < 2
@@ -187,15 +182,23 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         next.isEnabled = queue.index < n - 1
     }
 
-    private func makePanel() -> ViewPanel {
-        let p = ViewPanel(contentRect: NSRect(x: 0, y: 0, width: 860, height: 680),
-                          styleMask: [.titled, .closable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+    private func makeWindow(_ frame: NSRect?) -> NSWindow {
+        let first = NSRect(x: 0, y: 0, width: 860, height: 680)
+        let p: NSWindow
+        if session == nil {
+            p = ViewPanel(contentRect: first, styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+            (p as? NSPanel)?.isFloatingPanel = false
+            p.hidesOnDeactivate = false
+            // Follows you between desktops; no .fullScreenAuxiliary, so never over a full screen.
+            p.collectionBehavior = [.moveToActiveSpace]
+        } else {
+            p = NSWindow(contentRect: first, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            p.tabbingMode = .disallowed
+        }
+        p.level = .normal
         p.isReleasedWhenClosed = false
-        p.hidesOnDeactivate = false
-        p.isFloatingPanel = true
+        p.isRestorable = false
         p.animationBehavior = .none
-        // Follows you between desktops; no .fullScreenAuxiliary, so never over a full screen.
-        p.collectionBehavior = [.moveToActiveSpace]
         p.minSize = NSSize(width: 380, height: 280)
         p.appearance = HopTheme.appearance
         p.delegate = self
@@ -220,33 +223,44 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         }
         back = icon("chevron.left", "Earlier view", #selector(goBack))
         next = icon("chevron.right", "Later view", #selector(goNext))
+        keep = NSButton(title: "Keep open", target: self, action: #selector(keepOpen))
+        keep.bezelStyle = .accessoryBarAction
+        keep.toolTip = "A window of its own for this session's views"
+        keep.isHidden = session != nil
         open = NSButton(title: "Open in hop", target: self, action: #selector(openInHop))
         open.bezelStyle = .accessoryBarAction
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         count.textColor = .secondaryLabelColor
-        let row = NSStackView(views: [back, count, next, open])
+        let row = NSStackView(views: [back, count, next, keep, open])
         row.spacing = 6
         row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 10)
-        row.frame = NSRect(x: 0, y: 0, width: 230, height: 28)
+        row.frame = NSRect(x: 0, y: 0, width: session == nil ? 310 : 230, height: 28)
         let bar = NSTitlebarAccessoryViewController()
         bar.view = row
         bar.layoutAttribute = .trailing
         p.addTitlebarAccessoryViewController(bar)
 
-        // Top right the first time; after that, where you left it.
-        if let s = NSScreen.main?.visibleFrame {
+        // Top right the first time (a kept one: where it was kept from); after that, where you left it.
+        if let frame {
+            p.setFrame(frame, display: false)
+        } else if let s = NSScreen.main?.visibleFrame {
             p.setFrame(NSRect(x: s.maxX - 880, y: s.maxY - 700, width: 860, height: 680).intersection(s), display: false)
         }
-        p.setFrameAutosaveName("HopViewPopup")
-        panel = p
+        p.setFrameAutosaveName(session.map { "HopView-\($0)" } ?? "HopViewPopup")
+        window = p
         return p
     }
 
     @objc private func goBack() { queue.step(-1); show() }
     @objc private func goNext() { queue.step(1); show() }
+    @objc private func keepOpen() {
+        guard let v = queue.current, let w = window else { return }
+        onKeep?(v, w.frame)
+    }
     @objc private func openInHop() {
         guard let v = queue.current else { return }
-        panel?.close()
+        // The shared one has done its work; a kept one stays.
+        if session == nil { window?.close() }
         (NSApp.delegate as? AppDelegate)?.openView(session: v.session, name: v.name, path: v.path)
     }
 
@@ -254,26 +268,7 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         shown = nil
         // Whatever the page was running stops with the window.
         web?.loadHTMLString("", baseURL: nil)
-    }
-
-    /// Sessions by the name you know them by.
-    private func fetchNames() {
-        guard let d = LocalDaemon.read(), let token = Keychain.read(), let url = URL(string: "api/sessions", relativeTo: d.base) else { return }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 10
-        req.httpShouldHandleCookies = false
-        req.setValue("tunnel_session=\(token)", forHTTPHeaderField: "Cookie")
-        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
-            guard (resp as? HTTPURLResponse)?.statusCode == 200, let data,
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let rows = obj["sessions"] as? [[String: Any]] else { return }
-            var names: [String: String] = [:]
-            for r in rows {
-                guard let name = r["name"] as? String else { continue }
-                names[r["internalName"] as? String ?? name] = r["displayName"] as? String ?? name
-            }
-            DispatchQueue.main.async { self?.names = names; self?.dress() }
-        }.resume()
+        onClose?(self)
     }
 
     // MARK: - Links: the view stays here, everything it links to opens elsewhere
@@ -313,5 +308,188 @@ final class ViewPopups: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
         return nil
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if panel?.isVisible == true { webView.reload() } }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { if isVisible { webView.reload() } }
+}
+
+/// Watches what is published and sees each new view to its window.
+final class ViewPopups: NSObject {
+    static let shared = ViewPopups()
+    static let defaultsKey = "popUpNewViews"
+    static let keptKey = "keptViewSessions"
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
+    }
+
+    private var timer: Timer?
+    private var infoTimer: Timer?
+    private var stamp: Date?
+    private var reading = false
+    private var quitting = false
+    private var news = ViewNews()
+    private var info: [String: ViewSession] = [:]
+    let shared = ViewWindow(session: nil)
+    private(set) var kept: [ViewWindow] = []
+    var keptCount: Int { kept.count }
+
+    override init() {
+        super.init()
+        shared.onKeep = { [weak self] item, frame in self?.keep(item, frame: frame) }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in self?.quitting = true }
+    }
+
+    func start() {
+        if kept.isEmpty { restoreKept() }
+        watch()
+    }
+
+    private func watch() {
+        timer?.invalidate(); timer = nil
+        guard Self.enabled || !kept.isEmpty else { return }
+        news = ViewNews(); stamp = nil
+        look()
+        // The file's date only; it is read when that changes.
+        let t = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.look() }
+        t.tolerance = 0.5
+        timer = t
+    }
+
+    func setEnabled(_ on: Bool) {
+        Self.enabled = on
+        if !on { shared.window?.close() }
+        watch()
+    }
+
+    private func published() -> [ViewItem]? {
+        guard ServerChoice.current == .local else { return nil }
+        return (try? Data(contentsOf: LocalDaemon.hopHome.appendingPathComponent("views/manifest.json"))).flatMap(ViewItem.list)
+    }
+
+    private func look() {
+        guard !reading else { return }
+        guard ServerChoice.current == .local else { news = ViewNews(); stamp = nil; shared.clear(); return }
+        let file = LocalDaemon.hopHome.appendingPathComponent("views/manifest.json")
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date, date != stamp else { return }
+        reading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let list = (try? Data(contentsOf: file)).flatMap(ViewItem.list)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reading = false
+                guard let list else { return }  // half written: the next look reads it
+                self.stamp = date
+                let new = self.news.take(list)
+                // Closed: ready with the latest for the next time it shows.
+                if !self.shared.isVisible { self.shared.fill(list) }
+                if !new.isEmpty { self.arrive(new) }
+            }
+        }
+    }
+
+    /// Asked for: where it was left, with the keyboard; in front already, away.
+    func toggle() {
+        if let p = shared.window, p.isVisible, p.isKeyWindow { p.performClose(nil); return }
+        if !shared.isVisible {
+            // Read now: with pop-ups off, nothing has been watching.
+            guard let list = published(), !list.isEmpty else { NSSound.beep(); return }
+            shared.fill(list)
+        }
+        shared.show()
+        shared.window?.makeKeyAndOrderFront(nil)
+        if let v = shared.queue.current, info[v.session] == nil { fetchInfo() } else { shared.info = info }
+    }
+
+    func arrive(_ new: [ViewItem]) {
+        for w in kept {
+            let own = new.filter { $0.session == w.session }
+            if !own.isEmpty { w.arrive(own) }
+        }
+        let rest = new.filter { v in !kept.contains { $0.session == v.session } }
+        if !rest.isEmpty, Self.enabled { shared.arrive(rest) }
+        if new.contains(where: { info[$0.session] == nil }) { fetchInfo() }
+    }
+
+    // MARK: - Kept open
+
+    private func keep(_ item: ViewItem, frame: NSRect) {
+        if let w = kept.first(where: { $0.session == item.session }) { w.window?.makeKeyAndOrderFront(nil); return }
+        // Where the shared one stood; that one closes, and opens for the next view.
+        shared.window?.close()
+        let w = addKept(item.session)
+        w.fill((published() ?? [item]).filter { $0.session == item.session })
+        w.select(item)
+        w.show(at: frame)
+        w.window?.makeKeyAndOrderFront(nil)
+        saveKept()
+        watch()
+        fetchInfo()
+    }
+
+    private func addKept(_ session: String) -> ViewWindow {
+        let w = ViewWindow(session: session)
+        w.info = info
+        w.onClose = { [weak self] w in
+            guard let self, !self.quitting else { return }
+            self.kept.removeAll { $0 === w }
+            self.saveKept()
+        }
+        kept.append(w)
+        return w
+    }
+
+    private func saveKept() {
+        UserDefaults.standard.set(kept.compactMap(\.session), forKey: Self.keptKey)
+        infoTimer?.invalidate(); infoTimer = nil
+        guard !kept.isEmpty else { return }
+        // Whether each agent is at work, while a window is there to say so.
+        let t = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            if self?.kept.contains(where: { $0.window?.occlusionState.contains(.visible) == true }) == true { self?.fetchInfo() }
+        }
+        t.tolerance = 3
+        infoTimer = t
+    }
+
+    private func restoreKept() {
+        let was = UserDefaults.standard.stringArray(forKey: Self.keptKey) ?? []
+        guard !was.isEmpty, let list = published() else { return }
+        for s in was {
+            let own = list.filter { $0.session == s }
+            guard !own.isEmpty else { continue }
+            let w = addKept(s)
+            w.fill(own)
+            w.show()
+        }
+        saveKept()
+        fetchInfo()
+    }
+
+    /// Every kept window beside the others, on the screen the first is on.
+    func tile() {
+        let windows = kept.compactMap(\.window)
+        guard let area = (windows.first?.screen ?? NSScreen.main)?.visibleFrame else { return }
+        for (w, f) in zip(windows, viewTiles(windows.count, in: area)) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.setFrame(f, display: true)
+            w.orderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Sessions by the name you know them by, and whether each is at work.
+    private func fetchInfo() {
+        guard ServerChoice.current == .local, let d = LocalDaemon.read(), let token = Keychain.read(), let url = URL(string: "api/sessions", relativeTo: d.base) else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.httpShouldHandleCookies = false
+        req.setValue("tunnel_session=\(token)", forHTTPHeaderField: "Cookie")
+        URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+            guard (resp as? HTTPURLResponse)?.statusCode == 200, let data, let info = ViewSession.list(data) else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.info = info
+                self.shared.info = info
+                self.kept.forEach { $0.info = info }
+            }
+        }.resume()
+    }
 }

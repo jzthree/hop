@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Prose } from "../utils/prose";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
+import { ChatFind, chatTime, promptAuthor, revealMessage, type ChatJump } from "./ChatFind";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
 
@@ -18,7 +19,7 @@ export type ChatViewLink = { session: string; name: string; href: string };
 export type ChatItem =
   | { id: string; kind: "user"; at: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string }
   | { id: string; kind: "thinking"; at: number; text: string; durationMs?: number }
-  | { id: string; kind: "assistant"; at: number; markdown: string; views?: ChatViewLink[] }
+  | { id: string; kind: "assistant"; at: number; markdown: string; progress?: boolean; views?: ChatViewLink[] }
   | {
       id: string;
       kind: "tool";
@@ -54,9 +55,11 @@ export type ChatSnapshot = {
 };
 
 type ChatFilter = "all" | "replies" | "edits";
-type WorkItem = Extract<ChatItem, { kind: "thinking" | "tool" }>;
+type Reply = Extract<ChatItem, { kind: "assistant" }>;
+type WorkItem = Extract<ChatItem, { kind: "thinking" | "tool" }> | Reply;
 type MergedWorkItem =
   | { id: string; kind: "thinking"; at: number; text: string; durationMs?: number; count: number }
+  | Reply
   | Extract<ChatItem, { kind: "tool" }>;
 
 type Props = {
@@ -95,6 +98,8 @@ const AGENT_LABEL: Record<string, string> = {
 const ReplyBody = memo(Prose);
 
 const icons = {
+  right: "M9 5l7 7-7 7",
+  find: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21",
   terminal: "M4 6l6 6-6 6m9 0h7",
   copy: "M9 9h11v12H9zM15 6V3H4v12h2",
   check: "M4 12l5 5L20 6",
@@ -111,7 +116,7 @@ const ChatIcon = ({ name }: { name: keyof typeof icons }) => (
   </svg>
 );
 
-const CopyReply = ({ text }: { text: string }) => {
+const ChatCopy = ({ text, table = false }: { text: string | (() => string); table?: boolean }) => {
   const [note, setNote] = useState("");
   useEffect(() => {
     if (!note) return;
@@ -120,18 +125,46 @@ const CopyReply = ({ text }: { text: string }) => {
   }, [note]);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === "string" ? text : text());
       setNote("Copied");
     } catch {
       setNote("Copy failed");
     }
   };
   return (
-    <button type="button" className="chat-copy" onClick={copy} title="Copy reply as Markdown"
-            aria-label={note || "Copy reply"} aria-live="polite">
+    <button type="button" className="chat-copy" onClick={copy}
+            title={table ? "Copy table for a spreadsheet" : "Copy reply as Markdown"}
+            aria-label={note || (table ? "Copy table" : "Copy reply")} aria-live="polite">
       <ChatIcon name={note === "Copied" ? "check" : "copy"} />
-      {note}
+      {note || (table ? "Copy table" : "")}
     </button>
+  );
+};
+
+const ChatTable = ({ children }: { children: ReactNode }) => {
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = frame.current?.querySelector<HTMLElement>(".prose-table");
+    const first = box?.querySelector("th");
+    if (!box || !first || typeof ResizeObserver === "undefined") return;
+    // A wide row label mustn't pin the rest of the table offscreen.
+    const observer = new ResizeObserver(() => {
+      box.classList.toggle("pinned", box.scrollWidth > box.clientWidth && first.offsetWidth < box.clientWidth * 0.4);
+    });
+    observer.observe(first);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
+  // Read the formatted cell values, including offscreen columns, on demand.
+  const asColumns = () => Array.from(frame.current!.querySelectorAll("tr"), (row) =>
+    Array.from(row.cells, (cell) => (cell.textContent || "").replace(/[\t\n\r]+/g, " ")).join("\t")
+  ).join("\n");
+  return (
+    <div className="chat-table" ref={frame}>
+      {children}
+      <ChatCopy text={asColumns} table />
+    </div>
   );
 };
 
@@ -145,12 +178,6 @@ const ViewButton = ({ view, onOpen, full }: { view: ChatViewLink; onOpen?: Props
 
 const LONG_USER_CHARS = 480;
 const LONG_USER_LINES = 6;
-const messageTime = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
-
-const fmtTime = (at: number) => {
-  const date = new Date(at);
-  return at && Number.isFinite(date.getTime()) ? messageTime.format(date) : "";
-};
 
 const fmtDuration = (ms?: number) => {
   if (!ms || ms < 100) return "";
@@ -164,11 +191,25 @@ const oneLinePreview = (text: string, max = 96) => {
   return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
 };
 
-/** Group every contiguous run of thinking + tool calls into one collapsible activity trail. */
-const groupItems = (items: ChatItem[]): GroupedEntry[] => {
+// Keep the latest update visible until another message from the agent
+// follows. Never fold an unmarked reply or reach across a new prompt.
+const groupItems = (items: ChatItem[], foldUpdates: boolean, pausedAt: string | null): GroupedEntry[] => {
+  const folded = new Set<ChatItem>();
+  if (foldUpdates) {
+    let laterReply = false;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      // Don't fold the update someone stopped to read as a new one arrives.
+      if (it.kind === "user" || it.id === pausedAt) laterReply = false;
+      if (it.kind === "assistant") {
+        if (it.progress && laterReply) folded.add(it);
+        laterReply = true;
+      }
+    }
+  }
   const out: GroupedEntry[] = [];
   for (const item of items) {
-    if (item.kind === "thinking" || item.kind === "tool") {
+    if (item.kind === "thinking" || item.kind === "tool" || (item.kind === "assistant" && folded.has(item))) {
       const prev = out[out.length - 1];
       if (prev && prev.kind === "activity") prev.items.push(item);
       else out.push({ kind: "activity", id: item.id, items: [item] });
@@ -202,6 +243,13 @@ const mergeWorkItems = (items: WorkItem[]): MergedWorkItem[] => {
 const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
   const tools = items.filter((i): i is Extract<ChatItem, { kind: "tool" }> => i.kind === "tool");
   const thoughts = items.filter((i): i is Extract<ChatItem, { kind: "thinking" }> => i.kind === "thinking");
+  const updates = items.length - tools.length - thoughts.length;
+  if (updates) {
+    const steps = tools.length + thoughts.length;
+    const label = `${updates} update${updates === 1 ? "" : "s"}` +
+      (steps ? `, ${steps} step${steps === 1 ? "" : "s"}` : "");
+    return { label, preview: "", stepCount: 0 };
+  }
   const last = items[items.length - 1];
   const thinkMs = thoughts.reduce((n, t) => n + (t.durationMs || 0), 0);
   const dur = fmtDuration(thinkMs);
@@ -362,6 +410,50 @@ const ToolRow = ({
   );
 };
 
+const ReplyMessage = ({ item, agent = "Agent", onOpenView }: {
+  item: Reply;
+  agent?: string;
+  onOpenView: Props["onOpenView"];
+}) => {
+  const row = useRef<HTMLElement>(null);
+  const [sections, setSections] = useState<HTMLElement[]>([]);
+  useLayoutEffect(() => {
+    // Use actual Markdown headings, including their rendered link and code
+    // labels. A line starting with # in a code sample isn't a section.
+    const headings = row.current?.querySelectorAll<HTMLElement>(".chat-assistant-body > :is(h4,h5)");
+    setSections((prev) => headings && headings.length >= 3 && !item.progress ? Array.from(headings) : prev.length ? [] : prev);
+  }, [item.markdown, item.progress]);
+
+  return (
+    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "")} data-chat-id={item.id}>
+      <div className={"chat-msg-meta" + (sections.length ? " with-sections" : "")}>
+        <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
+        {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
+        <ChatCopy text={item.markdown} />
+        {sections.length > 0 && (
+          <label className="chat-sections">
+            {sections.length} sections <ChatIcon name="right" />
+            <select aria-label="Jump to section" value="" onChange={(e) => {
+              const target = e.target.value === "top" ? row.current : sections[Number(e.target.value)];
+              target?.scrollIntoView({ block: "start" });
+            }}>
+              <option value="" disabled>Jump to section</option>
+              <option value="top">Start of reply</option>
+              {sections.map((heading, i) => <option key={i} value={i}>{heading.textContent}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+      <ReplyBody className="chat-assistant-body" text={item.markdown} tableFrame={ChatTable} />
+      {!!item.views?.length && (
+        <div className="chat-views-strip">
+          {item.views.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} full />)}
+        </div>
+      )}
+    </article>
+  );
+};
+
 const ActivityCluster = ({
   items,
   isLive,
@@ -386,8 +478,8 @@ const ActivityCluster = ({
   const merged = useMemo(() => mergeWorkItems(items), [items]);
   const summary = useMemo(() => summarizeActivity(items, isLive), [items, isLive]);
   const hasRunning = isLive || items.some((i) => i.kind === "tool" && i.status === "running");
-  const hasError = items.some((i) => i.kind === "tool" && i.status === "error");
-  const status = hasRunning ? "running" : hasError ? "error" : "done";
+  const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
+  const status = hasRunning ? "running" : errors ? "error" : "done";
   const open = userOpen ?? isLive;
   const soloThinking = merged.length === 1 && merged[0].kind === "thinking";
   const soloTool = merged.length === 1 && merged[0].kind === "tool" ? merged[0] : null;
@@ -397,7 +489,7 @@ const ActivityCluster = ({
     const seen = new Set<string>();
     const out: ChatViewLink[] = [];
     for (const it of items) {
-      if (it.kind !== "tool" || !it.views?.length) continue;
+      if (it.kind === "thinking" || !it.views?.length) continue;
       for (const v of it.views) {
         if (seen.has(v.href)) continue;
         seen.add(v.href);
@@ -415,22 +507,26 @@ const ActivityCluster = ({
         aria-expanded={open}
         onClick={() => setUserOpen(!open)}
       >
-        <span className={`chat-tool-dot st-${status}`} aria-hidden="true" />
+        <ChatIcon name="right" />
+        {hasRunning && <span className="chat-tool-dot st-running" aria-hidden="true" />}
         <span className="chat-activity-summary">
           <span className="chat-activity-label" title={summary.label}>{summary.label}</span>
           {!open && summary.preview && !soloTool && (
             <span className="chat-row-preview"> — {summary.preview}</span>
           )}
         </span>
+        {errors > 0 && <span className="chat-errors">{errors} failed</span>}
         {soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
         {summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
-        <span className="chat-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
       </button>
 
       {open && (
         <div className={"chat-activity-body" + (soloThinking ? " solo-think" : "")}>
           {merged.map((step, idx) => {
             const isLast = idx === merged.length - 1;
+            if (step.kind === "assistant") {
+              return <ReplyMessage key={step.id} item={step} onOpenView={onOpenView} />;
+            }
             if (step.kind === "thinking") {
               return <ThinkingStep key={step.id} item={step} live={isLive && isLast} solo={soloThinking} />;
             }
@@ -458,29 +554,23 @@ const ActivityCluster = ({
   );
 };
 
-const UserMessage = ({ item }: { item: Extract<ChatItem, { kind: "user" }> }) => {
-  const [expanded, setExpanded] = useState(false);
+const UserMessage = ({ item, readOnly, expanded, onToggle }: {
+  item: Extract<ChatItem, { kind: "user" }>;
+  readOnly: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) => {
   const isLong = item.text.length > LONG_USER_CHARS || item.text.split("\n").length > LONG_USER_LINES;
-  const originLabel = item.origin === "agent"
-    ? (item.by ? `From ${item.by}` : "From agent")
-    : item.origin === "checkback"
-      ? "Check-back"
-      : item.origin === "loop"
-        ? "Scheduled loop"
-        : null;
-
   return (
-    <article className={`chat-msg user origin-${item.origin || "you"}`} title={item.at > 0 ? fmtTime(item.at) : undefined}>
-      {(originLabel || item.at > 0) && (
-        <div className="chat-msg-meta">
-          {originLabel && <span className="chat-origin-tag">{originLabel}</span>}
-          {item.at > 0 && <span className="chat-time">{fmtTime(item.at)}</span>}
-        </div>
-      )}
+    <article className={`chat-msg user origin-${item.origin || "you"}`} data-chat-id={item.id}>
+      <div className="chat-msg-meta">
+        <span className="chat-origin-tag">{promptAuthor(item, readOnly)}</span>
+        {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
+      </div>
       <div className={"chat-user-bubble" + (isLong && !expanded ? " clamped" : "")}>
         <div className="chat-user-text">{item.text}</div>
         {isLong && (
-          <button type="button" className="chat-fold-btn" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+          <button type="button" className="chat-fold-btn" aria-expanded={expanded} onClick={onToggle}>
             {expanded ? "Show less" : "Show more"}
           </button>
         )}
@@ -510,6 +600,10 @@ export const ChatView = ({
   const [failed, setFailed] = useState(false);
   const [limit, setLimit] = useState(160);
   const [filter, setFilter] = useState<ChatFilter>("all");
+  const [expandedPrompts, setExpandedPrompts] = useState(() => new Set<string>());
+  const [finding, setFinding] = useState(false);
+  const [destination, setDestination] = useState<ChatJump | null>(null);
+  const finder = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
   // While an agent is busy/queued, user can pick Direct (CLI default) vs Queue (wait for turn end).
   const [deliveryMode, setDeliveryMode] = useState<"direct" | "queue">("direct");
@@ -524,11 +618,31 @@ export const ChatView = ({
   // null follows the live tail. Otherwise remember the last item the reader has seen.
   const [pausedAt, setPausedAt] = useState<string | null>(null);
   const anchor = useRef<{ row: Element; top: number } | null>(null);
+  const openedReply = useRef<string | null>(null);
 
   const revRef = useRef<string | null>(initial?.rev ?? null);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (placement !== "side" && !readFrom) viewRef.current?.focus({ preventScroll: true });
+  }, [placement, readFrom]);
+
+  useEffect(() => {
+    if (!finding) return;
+    const outside = (e: Event) => {
+      // WebKit focuses the enclosing panel when a button is pressed.
+      if (e.type === "focusin" && e.target === viewRef.current) return;
+      if (!finder.current?.contains(e.target as Node)) setFinding(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [finding]);
 
   // Phone keyboards can resize and pan just the visual viewport, leaving a
   // fixed footer underneath the keyboard. Leave pinch zoom to the browser.
@@ -615,17 +729,20 @@ export const ChatView = ({
     return () => window.clearInterval(id);
   }, [load, initial, effectivePollMs]);
 
-  const items = useMemo(() => {
+  const transcript = useMemo(() => {
     const base = snap?.items ?? [];
-    const combined = optimistic.length
+    return optimistic.length
       ? [...base, ...optimistic.map((o): ChatItem => ({ id: o.id, kind: "user", at: o.at, text: o.text, origin: "you" }))]
       : base;
-    if (filter === "replies") return combined.filter((it) => it.kind === "user" || it.kind === "assistant");
-    if (filter === "edits") return combined.filter((it) => it.kind === "tool" && (it.category === "edit" || !!it.diff));
-    return combined;
-  }, [snap?.items, optimistic, filter]);
+  }, [snap?.items, optimistic]);
 
-  const grouped = useMemo(() => groupItems(items), [items]);
+  const items = useMemo(() => {
+    if (filter === "replies") return transcript.filter((it) => it.kind === "user" || it.kind === "assistant");
+    if (filter === "edits") return transcript.filter((it) => it.kind === "tool" && (it.category === "edit" || !!it.diff));
+    return transcript;
+  }, [transcript, filter]);
+
+  const grouped = useMemo(() => groupItems(items, filter === "all", pausedAt), [items, filter, pausedAt]);
 
   // Tail cluster is live when it sits at the very end while the agent is still working or a tool is still running.
   const lastEntry = grouped[grouped.length - 1];
@@ -635,6 +752,8 @@ export const ChatView = ({
     (isWorking || lastEntry.items.some((i) => i.kind === "tool" && i.status === "running"));
 
   const tailId = items[items.length - 1]?.id ?? "";
+  const readyReply = !isWorking && !snap?.pendingAsk && lastEntry?.kind === "message" &&
+    lastEntry.item.kind === "assistant" && !lastEntry.item.progress ? tailId : null;
   const jumpBottom = useCallback(() => {
     setPausedAt(null);
     if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
@@ -645,12 +764,68 @@ export const ChatView = ({
     const saved = anchor.current;
     anchor.current = null;
     if (!feed) return;
+    const firstLook = readyReply && openedReply.current !== readyReply;
+    if (readyReply) openedReply.current = readyReply;
     if (pausedAt === null) {
       feed.scrollTop = feed.scrollHeight;
+      // Open a long answer at its beginning once. Latest, live output and
+      // subsequent polls must never send the reader back to the first line.
+      if (firstLook && feed.clientHeight && feed.scrollTop > 0) {
+        const row = feed.lastElementChild;
+        if (row?.matches(".chat-msg.assistant")) {
+          const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+          if (offset < 0) {
+            // Include a brief question when it leaves most of the screen for the answer.
+            const before = row.previousElementSibling;
+            const prompt = before?.matches(".chat-activity.folded") ? before.previousElementSibling : before;
+            const context = prompt?.matches(".chat-msg.user") ? row.getBoundingClientRect().top - prompt.getBoundingClientRect().top : 0;
+            feed.scrollTop += offset - 14 - (context < feed.clientHeight / 4 ? context : 0);
+            setPausedAt(tailId);
+          }
+        }
+      }
     } else if (saved && feed.contains(saved.row)) {
       feed.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
     }
-  }, [snap, items, pausedAt]);
+  }, [snap, items, pausedAt, tailId, readyReply]);
+
+  const selectFilter = (next: ChatFilter) => {
+    if (next === filter) return;
+    setDestination(null);
+    const feed = feedRef.current;
+    if (feed && pausedAt !== null && next !== "edits" && filter !== "edits") {
+      const top = feed.getBoundingClientRect().top;
+      const row = Array.from(feed.children).find((el) =>
+        el.matches(".chat-msg:not(.progress)") && el.getBoundingClientRect().bottom > top);
+      if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
+    } else {
+      openedReply.current = null;
+      setPausedAt(null);
+    }
+    setFilter(next);
+  };
+
+  const closeFind = () => {
+    setFinding(false);
+    finder.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
+  const goToMessage = (jump: ChatJump) => {
+    setFinding(false);
+    const { item } = jump;
+    if (filter === "edits" || (item.kind === "assistant" && item.progress)) setFilter("replies");
+    if (item.kind === "user" && jump.query) setExpandedPrompts((prev) => new Set(prev).add(item.id));
+    setDestination(jump);
+  };
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!destination || !feed) return;
+    feed.focus({ preventScroll: true });
+    const clear = revealMessage(feed, destination);
+    setPausedAt(feed.scrollHeight - feed.clientHeight - feed.scrollTop > 2 ? tailId : null);
+    const id = window.setTimeout(() => setDestination(null), 5000);
+    return () => { window.clearTimeout(id); clear?.(); };
+  }, [destination]); // Jump once, never again on subsequent polls.
 
   // Keep the tail visible as the input or queue grows. Expanding a tool
   // inside the transcript should never pull the reader away from that tool.
@@ -793,6 +968,8 @@ export const ChatView = ({
   const inSession = placement === "tab";
 
   const queueMode = canChooseDelivery && deliveryMode === "queue";
+  const loadEarlier = snap?.hasMore && snap.totalItems > snap.items.length && limit < 1000
+    ? () => setLimit((n) => Math.min(1000, n + 200)) : undefined;
 
   return (
     <div
@@ -800,7 +977,20 @@ export const ChatView = ({
       className={"place-page chat-view" + (inSession ? " in-session" : "") + (side ? " side" : "") + (sheet ? " sheet" : "") + (readFrom ? " read-only" : "")}
       data-agent={snap?.agent}
       role="region"
+      tabIndex={-1}
       aria-label={`Chat view for ${sessionLabel}`}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.defaultPrevented) return;
+        if (e.key === "Escape" && finding) {
+          e.preventDefault();
+          closeFind();
+        }
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          setFinding(true);
+          finder.current?.querySelector("input")?.select();
+        }
+      }}
     >
       {side && onResizeSide && <SideHandle label="Resize chat column" onResize={onResizeSide} />}
       <header className="chat-head">
@@ -820,10 +1010,18 @@ export const ChatView = ({
         <div className="chat-filter" role="radiogroup" aria-label="Filter items">
           {(["all", "replies", "edits"] as ChatFilter[]).map((f) => (
             <button key={f} type="button" role="radio" aria-checked={filter === f}
-                    onClick={() => { setFilter(f); setPausedAt(null); }}>
+                    onClick={() => selectFilter(f)}>
               {f === "all" ? "All" : f === "replies" ? "Replies" : "Edits"}
             </button>
           ))}
+        </div>
+        <div className="chat-find" ref={finder}>
+          <button type="button" className="chat-term-btn" aria-label="Find in chat" title="Find in chat (⌘F or Ctrl+F)"
+                  aria-haspopup="dialog" aria-expanded={finding} onClick={() => setFinding(!finding)}>
+            <ChatIcon name="find" /><span>Find</span>
+          </button>
+          {finding && <ChatFind items={transcript} agent={agentBadge || "Agent"} readOnly={!!readFrom}
+                               onGo={goToMessage} onClose={closeFind} onEarlier={loadEarlier} />}
         </div>
         <div className="chat-head-right">
           <button type="button" className="chat-term-btn" onClick={onOpenTerminal} title="Switch to Terminal">
@@ -837,9 +1035,9 @@ export const ChatView = ({
       </header>
 
       <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll}>
-        {snap?.hasMore && filter === "all" && limit < 1000 && (
+        {loadEarlier && (
           <div className="chat-more-row">
-            <button type="button" className="chat-more-btn" onClick={() => setLimit((n) => Math.min(1000, n + 200))}>
+            <button type="button" className="chat-more-btn" onClick={loadEarlier}>
               Load earlier messages
             </button>
           </div>
@@ -873,7 +1071,7 @@ export const ChatView = ({
         {snap && snap.transcriptFound && items.length === 0 && filter !== "all" && (
           <div className="chat-empty">
             <p>No {filter === "edits" ? "file edits" : "replies"} in the messages shown.</p>
-            <button type="button" className="chat-term-btn" onClick={() => { setFilter("all"); setPausedAt(null); }}>Show all</button>
+            <button type="button" className="chat-term-btn" onClick={() => selectFilter("all")}>Show all</button>
           </div>
         )}
 
@@ -896,24 +1094,15 @@ export const ChatView = ({
           }
           const it = entry.item;
           if (it.kind === "user") {
-            return <UserMessage key={it.id} item={it} />;
+            return <UserMessage key={it.id} item={it} readOnly={!!readFrom} expanded={expandedPrompts.has(it.id)}
+              onToggle={() => setExpandedPrompts((prev) => {
+                const next = new Set(prev);
+                if (next.has(it.id)) next.delete(it.id); else next.add(it.id);
+                return next;
+              })} />;
           }
           return (
-            <article key={it.id} className="chat-msg assistant">
-              <div className="chat-msg-meta">
-                <strong className="chat-agent-name">{agentBadge || "Agent"}</strong>
-                {it.at > 0 && <span className="chat-time">{fmtTime(it.at)}</span>}
-                <CopyReply text={it.markdown} />
-              </div>
-              <ReplyBody className="chat-assistant-body" text={it.markdown} />
-              {!!it.views?.length && (
-                <div className="chat-views-strip">
-                  {it.views.map((v) => (
-                    <ViewButton key={v.href} view={v} onOpen={onOpenView} full />
-                  ))}
-                </div>
-              )}
-            </article>
+            <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} onOpenView={onOpenView} />
           );
         })}
 

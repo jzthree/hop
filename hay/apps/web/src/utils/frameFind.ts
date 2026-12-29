@@ -22,9 +22,8 @@ export const findPattern = (query: string): RegExp | null => {
 };
 
 /** Every match in the document, in reading order (at most MAX_MATCHES), as ranges. Unrendered text is left out. */
-export const findRanges = (doc: Document, query: string): Range[] => {
+export const findRanges = (doc: Document, query: string, root: Element = doc.body): Range[] => {
   const re = findPattern(query);
-  const root = doc.body;
   if (!re || !root) return [];
   const nodes: Text[] = [];
   const starts: number[] = [];

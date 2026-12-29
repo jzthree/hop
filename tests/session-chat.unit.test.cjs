@@ -183,6 +183,27 @@ test('parses Antigravity transcript: unwraps USER_REQUEST, pairs PLANNER_RESPONS
     assert.equal(res.items[3].kind, 'assistant');
 });
 
+test('only text identified as progress is eligible to fold into Chat activity', () => {
+    const progress = (agent, records) => chat.parseTranscriptLines(records.map((x) => JSON.stringify(x)), { agent })
+        .items.filter((x) => x.kind === 'assistant').map((x) => !!x.progress);
+    const msg = (text, phase) => ({ type: 'response_item', payload: { type: 'message', role: 'assistant', phase, content: [{ text }] } });
+    const event = (message) => ({ type: 'event_msg', payload: { type: 'agent_message', phase: 'commentary', message } });
+    assert.deepEqual(progress('codex', [
+        msg('Looking.', 'commentary'), event('Checking.'), msg('Checking.'),
+        event('Different.'), msg('A reply.'), event('Finished.'), msg('Finished.', 'final_answer')
+    ]), [true, true, false, false]);
+
+    const claude = (id, ...content) => ({ type: 'assistant', message: { id, content } });
+    const text = { type: 'text', text: 'A message.' };
+    const tool = { type: 'tool_use', name: 'Read' };
+    assert.deepEqual(progress('claude', [
+        claude('first', text), claude('second', text), claude('second', tool),
+        claude('third', text, tool), claude('fourth', text)
+    ]), [false, true, true, false]);
+    const agy = (tool_calls) => ({ type: 'PLANNER_RESPONSE', content: 'A message.', tool_calls });
+    assert.deepEqual(progress('antigravity', [agy([{ name: 'read_file' }]), agy([]), agy()]), [true, false, false]);
+});
+
 test('readSessionChat caches by rev and returns unchanged when file has not moved', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-test-'));
     const f = path.join(tmp, 'transcript.jsonl');
@@ -203,5 +224,26 @@ test('readSessionChat caches by rev and returns unchanged when file has not move
         assert.equal(next.items.length, 2);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('Chat keeps generated message IDs stable as the byte window advances', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-window-'));
+    const file = path.join(dir, 'rollout-demo.jsonl');
+    const line = (n) => JSON.stringify({ type: 'response_item', payload: {
+        type: 'message', role: 'assistant', content: [{ text: '測試 ' + n }]
+    } }) + '\r\n\n';
+    const read = () => chat.readSessionChat(file, { agent: 'codex', maxBytes: 600 }).items;
+    try {
+        fs.writeFileSync(file, Array.from({ length: 9 }, (_, i) => line(i)).join(''));
+        const before = read();
+        fs.appendFileSync(file, line(9));
+        const after = read();
+        assert.notEqual(before[0].markdown, after[0].markdown);
+        const same = after.find((it) => it.markdown === '測試 8');
+        assert.equal(same.id, before.at(-1).id);
+        assert.ok(!before.some((it) => it.id === after.at(-1).id));
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

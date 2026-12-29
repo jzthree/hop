@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useState, type ComponentType, type ReactNode } from "react";
 import { parseInline, parseMarkdown, type MdBlock, type MdInline } from "./markdown";
 
 // An agent's markdown — a reply, a pulse, a briefing — drawn as React
@@ -60,14 +60,15 @@ const CodeBlock = ({ text, lang }: { text: string; lang: string }) => {
 
 const FIGURE_LINE = /^\*Figure: (.+)\*$/;
 type Figure = { caption: string; src: string };
+type ProseOptions = { figures?: Figure[]; tableFrame?: ComponentType<{ children: ReactNode }> };
 
-const drawBlocks = (bs: MdBlock[], key: string, figures?: Figure[], tight = false): ReactNode[] =>
+const drawBlocks = (bs: MdBlock[], key: string, options: ProseOptions, tight = false): ReactNode[] =>
   bs.map((b, i) => {
     const k = key + i;
     switch (b.kind) {
       case "p": {
         const cap = FIGURE_LINE.exec(b.text)?.[1]?.trim();
-        const fig = cap && figures?.find((f) => f.caption.trim() === cap);
+        const fig = cap && options.figures?.find((f) => f.caption.trim() === cap);
         if (fig) {
           return (
             <figure key={k} className="prose-figure">
@@ -85,12 +86,12 @@ const drawBlocks = (bs: MdBlock[], key: string, figures?: Figure[], tight = fals
       }
       case "code": return <CodeBlock key={k} text={b.text} lang={b.lang} />;
       case "hr": return <hr key={k} />;
-      case "quote": return <blockquote key={k}>{drawBlocks(b.blocks, k + ".", figures)}</blockquote>;
+      case "quote": return <blockquote key={k}>{drawBlocks(b.blocks, k + ".", options)}</blockquote>;
       case "list": {
         const items = b.items.map((it, j) => (
           <li key={j} className={it.check === null ? undefined : "prose-task"}>
             {it.check !== null && <span className={"prose-box" + (it.check ? " done" : "")} aria-label={it.check ? "done" : "not done"} role="img">{it.check ? "✓" : ""}</span>}
-            {drawBlocks(it.blocks, `${k}.${j}.`, figures, true)}
+            {drawBlocks(it.blocks, `${k}.${j}.`, options, true)}
           </li>
         ));
         return b.ordered
@@ -100,7 +101,7 @@ const drawBlocks = (bs: MdBlock[], key: string, figures?: Figure[], tight = fals
       case "table": {
         const style = (c: number) => (b.align[c] ? { textAlign: b.align[c]! } : undefined);
         const cls = (c: number) => [b.numeric[c] && "num", b.short[c] && "nw"].filter(Boolean).join(" ") || undefined;
-        return (
+        const table = (
           <div key={k} className="prose-table" tabIndex={0} role="region" aria-label="Table">
             <table>
               <thead><tr>{b.head.map((h, c) => <th key={c} style={style(c)} className={cls(c)}>{inline(h, `${k}.h${c}.`)}</th>)}</tr></thead>
@@ -112,6 +113,8 @@ const drawBlocks = (bs: MdBlock[], key: string, figures?: Figure[], tight = fals
             </table>
           </div>
         );
+        const Frame = options.tableFrame;
+        return Frame ? <Frame key={k}>{table}</Frame> : table;
       }
     }
   });
@@ -119,8 +122,8 @@ const drawBlocks = (bs: MdBlock[], key: string, figures?: Figure[], tight = fals
 /** Prose as paragraphs, headings, lists, tables and code; a
  *  "*Figure: caption*" line whose figure is given is drawn as the image
  *  with its caption. */
-export const Prose = ({ text, className, figures }: { text: string; className?: string; figures?: Figure[] }) => (
-  <div className={"prose" + (className ? " " + className : "")}>{drawBlocks(parseMarkdown(text), "", figures)}</div>
+export const Prose = ({ text, className, ...options }: { text: string; className?: string } & ProseOptions) => (
+  <div className={"prose" + (className ? " " + className : "")}>{drawBlocks(parseMarkdown(text), "", options)}</div>
 );
 
 /** Plain text of a piece of prose (for copying): markup removed. */

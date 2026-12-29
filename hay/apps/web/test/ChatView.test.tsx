@@ -363,3 +363,157 @@ describe("ChatView", () => {
     expect(onQueueOp).toHaveBeenCalledWith("now", "q_1", undefined);
   });
 });
+
+describe("Reading a conversation", () => {
+  const conversation: ChatSnapshot = {
+    ...SAMPLE, agent: "codex", totalItems: 9,
+    items: [
+      { id: "u", kind: "user", at: 0, text: "Compare startup times", origin: "you" },
+      { id: "a", kind: "assistant", at: 0, markdown: "Checking **cold** starts.", progress: true },
+      { id: "t", kind: "tool", at: 0, name: "Run", label: "Run first build", status: "error", output: "Try again" },
+      { id: "b", kind: "assistant", at: 0, markdown: "Retrying with the cache.", progress: true,
+        views: [{ session: "demo", name: "run.html", href: "/view/demo/run.html/inline" }] },
+      { id: "t2", kind: "tool", at: 0, name: "Run", label: "Run next build", status: "done" },
+      { id: "c", kind: "assistant", at: 0, markdown: "A separate result." },
+      { id: "d", kind: "assistant", at: 0, markdown: "Faster.\n\n| Build | Peak time |\n| --- | ---: |\n| `New` | **14 ms** |" },
+      { id: "v", kind: "user", at: 0, text: "Report progress", origin: "agent", by: "Reviewer" },
+      { id: "e", kind: "assistant", at: 0, markdown: "Validating the fix.", progress: true }
+    ]
+  };
+  const show = (initial = conversation, readFrom?: string) =>
+    render(<ChatView session="demo" sessionLabel="Review" placement="tab" initial={initial}
+                     onClose={() => {}} onOpenTerminal={() => {}} readFrom={readFrom} />);
+  const find = () => fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
+
+  it("keeps the latest update and all unmarked replies, folds earlier updates with the work and keeps failures and views visible", () => {
+    const { container } = show();
+    const trail = screen.getByRole("button", { name: /2 updates, 2 steps/ });
+    expect(trail).toHaveTextContent("1 failed");
+    expect(screen.getByText("run.html")).toBeVisible();
+    expect(screen.getByText("Validating the fix.")).toBeVisible();
+    expect(screen.getByText("A separate result.")).toBeVisible();
+    expect(screen.queryByText("Retrying with the cache.")).toBeNull();
+    fireEvent.click(trail);
+    expect(screen.getByText("Retrying with the cache.")).toBeVisible();
+    expect(screen.getByText("Run first build")).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "Replies" }));
+    expect(container.querySelectorAll(".chat-msg.assistant")).toHaveLength(5);
+    expect(screen.queryByText("Run first build")).toBeNull();
+  });
+
+  it("never folds a last update across another prompt", () => {
+    const [prompt, update, , , , , answer, second] = conversation.items;
+    show({ ...conversation, items: [prompt, update, second, answer] });
+    expect(screen.getByText("cold")).toBeVisible();
+    expect(screen.getByText("14 ms")).toBeVisible();
+  });
+
+  it("opens at the beginning of a long new reply once, then respects Latest on subsequent polls", async () => {
+    let data: ChatSnapshot = { ...SAMPLE, phase: "working", items: [] };
+    const poll = vi.fn(async () => ({ ok: true, json: async () => data }));
+    vi.stubGlobal("fetch", poll);
+    const bounds = HTMLElement.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".chat-msg.assistant") ? new DOMRect(0, -400, 600, 800) : bounds.call(this);
+    });
+    try {
+      render(<ChatView session="demo" sessionLabel="Review" placement="tab" pollMs={40}
+                       onClose={() => {}} onOpenTerminal={() => {}} />);
+      const feed = screen.getByRole("region", { name: "Conversation" });
+      await screen.findByText("Working");
+      Object.defineProperties(feed, { scrollHeight: { value: 1300 }, clientHeight: { value: 400 } });
+      data = { ...SAMPLE, items: [{ id: "long", kind: "assistant", markdown: "A long report", at: 0 }] };
+      const latest = await screen.findByRole("button", { name: "Jump to latest" });
+      expect(feed.scrollTop).toBe(1300 - 400 - 14);
+      fireEvent.click(latest);
+      data = { ...data, rev: "later", model: "next" };
+      await screen.findByText("next");
+      expect(feed.scrollTop).toBe(feed.scrollHeight);
+      expect(screen.queryByText("Latest")).toBeNull();
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("jumps from a draft to a recent prompt or a folded update and leaves the draft intact", () => {
+    show();
+    const draft = screen.getByRole("textbox", { name: "Message Review" });
+    fireEvent.change(draft, { target: { value: "One more thing" } });
+    fireEvent.keyDown(draft, { key: "f", metaKey: true });
+    const input = screen.getByRole("combobox", { name: "Search messages" });
+    expect(input).toHaveFocus();
+    const preview = screen.getAllByRole("option");
+    expect(preview[0]).toHaveTextContent("From Reviewer");
+    expect(preview[1]).toHaveTextContent("Compare startup times");
+    expect(preview[1]).toHaveTextContent("Faster.");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(preview[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Only mine" }));
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.change(input, { target: { value: "Validating" } });
+    expect(screen.queryByRole("option")).toBeNull();
+    fireEvent.change(input, { target: { value: "COLD starts" } });
+    expect(screen.getByRole("option").querySelector("mark")).toHaveTextContent("cold starts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("cold")).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Replies" })).toHaveAttribute("aria-checked", "true");
+    expect(draft).toHaveValue("One more thing");
+  });
+
+  it("expands a long prompt on a search hit and closes with Escape without changing filters", () => {
+    show({ ...conversation, items: [{ id: "log", kind: "user", at: 0, text: "lines\n".repeat(20) + "target" }] });
+    find();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "target" } });
+    fireEvent.click(screen.getByRole("option"));
+    expect(screen.getByRole("button", { name: "Show less" })).toBeVisible();
+    find();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "no matching word" } });
+    expect(screen.getByText("No matches in loaded messages.")).toBeVisible();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByRole("radio", { name: "All" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("searches read-only conversations without calling the other person's prompts yours", () => {
+    show(conversation, "/api/partners/look?what=chat");
+    find();
+    expect(screen.getAllByRole("option")[1]).toHaveTextContent("User");
+    expect(screen.queryByRole("button", { name: "Only mine" })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("navigates by rendered headings, skipping code and allowing sections with identical names", () => {
+    const markdown = [
+      "## Results", "First group", "~~~sh\n# a comment\n~~~", "## Results", "Second group", "### **Follow-up**"
+    ].join("\n\n");
+    const { container } = show({ ...conversation, items: [{ id: "sections", kind: "assistant", markdown, at: 0 }] });
+    const picker = screen.getByRole("combobox", { name: "Jump to section" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Jump to section", "Start of reply", "Results", "Results", "Follow-up"
+    ]);
+    const heading = screen.getAllByRole("heading", { name: "Results" })[1];
+    const row = container.querySelector<HTMLElement>(".chat-msg.assistant")!;
+    heading.scrollIntoView = vi.fn();
+    row.scrollIntoView = vi.fn();
+    fireEvent.change(picker, { target: { value: "1" } });
+    expect(heading.scrollIntoView).toHaveBeenCalled();
+    fireEvent.change(picker, { target: { value: "top" } });
+    expect(row.scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("copies the visible cell values as rows with tabs, leaving full reply Markdown intact", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const reply = conversation.items[6];
+      show({ ...conversation, items: [reply] });
+      fireEvent.click(screen.getByRole("button", { name: "Copy table" }));
+      expect(await screen.findByText("Copied")).toBeVisible();
+      expect(writeText).toHaveBeenCalledWith("Build\tPeak time\nNew\t14 ms");
+      fireEvent.click(screen.getByRole("button", { name: "Copy reply" }));
+      expect(writeText).toHaveBeenLastCalledWith(reply.kind === "assistant" && reply.markdown);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});

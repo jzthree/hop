@@ -504,6 +504,15 @@ async function main() {
             res.end(JSON.stringify(result));
             return;
         }
+        // Have the program paint its whole screen again (Room.redraw).
+        const redrawMatch = reqUrl.pathname.match(/^\/rooms\/([^/]+)\/redraw$/);
+        if (redrawMatch && req.method === 'POST') {
+            const roomId = hay.sanitizeRoom(decodeURIComponent(redrawMatch[1]));
+            const ok = !!roomId && typeof rooms.redrawRoom === 'function' && rooms.redrawRoom(roomId);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok }));
+            return;
+        }
         // Relaunch a room's program in place (Room.respawn): the daemon moving
         // a session to another account. Viewers stay attached and keep the
         // screen; closing the room for this told each of them it had ended.

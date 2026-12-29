@@ -495,3 +495,21 @@ test("Claude's box scrolled by a tall message (top rule '↑ N more', no ❯ on 
   assert.equal(n.state.strategy, 'scrolled');
   assert.match(n.full.text, /^the third paragraph[\s\S]*Signed: lane B\.$/);
 });
+
+test("Claude's box under a top rule filled by the conversation's title is read", async () => {
+  const composer = require('../lib/composer.js');
+  const title = ' a long title that leaves the rule hardly any room at all, cut… ─';
+  const draw = (top, cursorRow) => {
+    const rows = ['  an earlier answer', '', top, '❯ [hop message from another session] the first line'];
+    for (let i = 0; i < 14; i++) rows.push(`  and row ${i} of it`);
+    rows.push('─'.repeat(66), '  ⏵⏵ auto mode on (shift+tab to cycle)');
+    return '\x1b[2J\x1b[H' + rows.join('\r\n') + `\x1b[${cursorRow};12H`;
+  };
+  const r = await composer.readComposerFromSerialized(draw(title, 18), 66, 22);
+  assert.equal(r.state.found, true);
+  assert.equal(r.state.isEmpty, false);
+  assert.match(r.full.text, /the first line[\s\S]*and row 13 of it$/);
+  // The same rows with the cursor elsewhere, or with no rule above: not a box.
+  assert.equal((await composer.readComposerFromSerialized(draw(title, 1), 66, 22)).state.found, false);
+  assert.equal((await composer.readComposerFromSerialized(draw('  plain words', 18), 66, 22)).state.found, false);
+});

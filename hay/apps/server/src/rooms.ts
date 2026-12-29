@@ -1636,7 +1636,36 @@ export class Room extends EventEmitter {
   resumeAfterAdopt() {
     this.startTuiGrid();
     this.content.baseline();
+    // The replay is only the end of what the app wrote: Codex draws its input
+    // box once and then only what changes, so a busy one came back from a
+    // host restart with no box on hop's screen, and every message to it
+    // waited (2026-12-29). Not all rooms in the same moment.
+    const timer = setTimeout(() => this.redraw(), 1_000 + Math.random() * 6_000);
+    timer.unref?.();
   }
+
+  /**
+   * Have a full-screen app paint its whole screen again (a one-column resize
+   * and back). What an app drew once and never since is on no screen rebuilt
+   * from the end of its output. → whether it was asked to.
+   */
+  redraw(): boolean {
+    if (this.ended || this.respawning || this.activeCols <= 4) return false;
+    if (!this.alternateScreen && !this.mouseReporting) return false;
+    if (now() - this.redrawnAt < 5_000) return false;
+    this.redrawnAt = now();
+    const cols = this.activeCols;
+    const rows = this.activeRows;
+    this.content.resized();
+    try { this.pty.resize(cols - 1, rows); } catch { return false; }
+    setTimeout(() => {
+      // A size claimed meanwhile has the app painting already.
+      if (this.ended || this.respawning || this.activeCols !== cols || this.activeRows !== rows) return;
+      try { this.pty.resize(cols, rows); } catch { /* pty may be gone */ }
+    }, 250);
+    return true;
+  }
+  private redrawnAt = 0;
 
   private startTuiGrid() {
     if (!SERIALIZED_ATTACH_ENABLED || this.grid || this.gridStartPending || this.gridUnavailable || this.ended) return;
@@ -1933,6 +1962,11 @@ export class RoomManager {
     const room = this.rooms.get(roomId);
     if (!room || room.hasEnded()) return Promise.resolve({ ok: false, error: "no such session" });
     return room.respawn(this.ptyFactory, options);
+  }
+
+  /** Room.redraw for one room; false when there is none or it is not a full-screen app. */
+  redrawRoom(roomId: string): boolean {
+    return this.rooms.get(roomId)?.redraw() ?? false;
   }
 
   closeRoom(roomId: string) {

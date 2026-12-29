@@ -11322,6 +11322,16 @@ async function readComposerScreen(internalName) {
     const res = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
     return res?.data;
 }
+const redrawAskedAt = new Map(); // internalName -> ms
+/** Ask a full-screen agent to paint its whole screen again, at most every ten minutes. → asked. */
+async function askForRedraw(internalName) {
+    if (Date.now() - (redrawAskedAt.get(internalName) || 0) < 10 * 60_000) return false;
+    redrawAskedAt.set(internalName, Date.now());
+    try {
+        const r = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/redraw`, 'POST', {});
+        return r?.data?.ok === true;
+    } catch (e) { return false; }
+}
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
         const d = await readComposerScreen(internalName);
@@ -11961,7 +11971,11 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                 // Any other list to choose from (a permission prompt, a
                 // question the agent asks): its person's to answer. No key goes in.
                 if (a.state.menu) return { ok: false, reason: 'waiting: the agent is asking a question on screen (a list to choose from)' };
-                if (!a.state.found) return { ok: false, reason: "waiting: the agent's input box isn't on screen" };
+                if (!a.state.found) {
+                    // Perhaps only hop's copy of the screen lacks it: have the agent paint it again, then look.
+                    if (await askForRedraw(cb.session)) return { ok: false, quiet: !cb.lastError, reason: cb.lastError || null };
+                    return { ok: false, reason: "waiting: the agent's input box isn't on screen" };
+                }
                 // This very message, already sitting in the box typed and never
                 // sent (an earlier delivery, an agent's `hopa send` before it
                 // pressed Enter): send that rather than wait behind it forever.

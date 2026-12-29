@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RoomManager } from "../src/rooms";
 import type { PtyFactory } from "../src/pty";
 
@@ -40,5 +40,29 @@ describe("the screen grid of an adopted room", () => {
     const out = await new Promise<string>((resolve) =>
       manager.serializeRoomScreen("codex", (r) => resolve(r?.data ?? ""), 0));
     expect(out).toContain("\x1b[?1049h");
+  });
+});
+
+describe("an app's whole screen after a host restart", () => {
+  class SizedPty extends FakePty {
+    sizes: number[] = [];
+    resize(cols?: number) { this.sizes.push(cols!); }
+  }
+  it("a full-screen app is asked to paint it again, a plain shell is not", () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new RoomManager((() => new FakePty()) as unknown as PtyFactory);
+      const app = new SizedPty();
+      const shell = new SizedPty();
+      manager.adoptRoom("codex", { cols: 80, rows: 24 }, "/tmp", app, "the end of it", "\x1b[?1049h");
+      manager.adoptRoom("shell", { cols: 80, rows: 24 }, "/tmp", shell, "$ ");
+      vi.advanceTimersByTime(8_000);
+      expect(app.sizes).toEqual([79, 80]);
+      expect(shell.sizes).toEqual([]);
+      vi.advanceTimersByTime(10_000);
+      expect(manager.redrawRoom("codex")).toBe(true);
+      expect(manager.redrawRoom("codex")).toBe(false);
+      expect(manager.redrawRoom("none")).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 });

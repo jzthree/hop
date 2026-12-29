@@ -32,7 +32,7 @@ const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: s
       {p.paired && (<>
         <details className="partner-set-line">
           <summary>They can message {shared.length === 0 ? "none of your sessions" : shared.length === 1 ? "1 of your sessions" : `${shared.length} of your sessions`}{shared.length > 0 && `, and view ${sees.length === 0 ? "none" : sees.length === shared.length ? "all" : sees.length} of them`}</summary>
-          <p className="partner-set-line">Viewing shows them what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything, and their agents can't look. hop hides what looks like a key or password, but can't catch every one.</p>
+          <p className="partner-set-line">Viewing shows them what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything, and their agents can't look. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
           <ul className="partner-set-list">
             {shared.map((k) => (
               <li key={k}><span className="partner-set-name">{label(k)}</span>

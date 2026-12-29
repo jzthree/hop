@@ -44,7 +44,7 @@ const Detail = ({ a }: { a: PartnerApproval }) => {
   if (a.kind === "share") return <p>Their agents will be able to send messages to this session. It keeps all the access it has now, so share one made for the job.{a.about ? <> They see it as: “{a.about}”</> : null}</p>;
   if (a.kind === "view") return (
     <>
-      <p>They will see what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything. hop hides what looks like a key or password, but can't catch every one.</p>
+      <p>They will see what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
       <pre className="partner-ask-text" tabIndex={0} aria-label="Sessions to view">{a.sessions?.join("\n")}</pre>
     </>
   );

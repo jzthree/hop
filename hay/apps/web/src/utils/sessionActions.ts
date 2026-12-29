@@ -212,7 +212,7 @@ export const shareWithPartner = async ({ notice }: ActionContext, s: ActionTarge
 };
 /** Let someone also see a session shared with them (sharing it first), or no longer. */
 export const letPartnerView = async ({ notice }: ActionContext, s: ActionTarget, partner: string, on: boolean, shared: boolean): Promise<boolean> => {
-  if (on && !window.confirm(`Let ${partner} see ${labelOf(s)} as you do: its terminal, conversation, views, calendar and pulse? They can't type in it or change anything. hop hides what looks like a key or password, but can't catch every one.`)) return false;
+  if (on && !window.confirm(`Let ${partner} see ${labelOf(s)} as you do: its terminal, conversation, views, calendar and pulse? They can't type in it or change anything. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.`)) return false;
   try {
     for (const [path, body] of [...(on && !shared ? [["share", { session: keyOf(s), partner, on: true }] as const] : []), ["view", { session: keyOf(s), partner, on }] as const]) {
       const res = await post(`/api/partners/${path}`, body);

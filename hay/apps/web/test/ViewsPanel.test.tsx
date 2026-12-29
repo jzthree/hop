@@ -318,6 +318,23 @@ describe("ViewsPanel", () => {
       expect(onClose).toHaveBeenCalled();
     });
 
+    it("keeps Command-C in the search field when an image is open", async () => {
+      render(<ViewsPanel placement="page" onClose={() => {}} />);
+      await waitFor(() => expect(document.querySelectorAll(".vg-row").length).toBe(3));
+      fireEvent.click(document.querySelectorAll(".vg-row")[2]);
+      expect(onRow()).toBe("shot.png");
+      const search = screen.getByLabelText("Search views") as HTMLInputElement;
+      fireEvent.change(search, { target: { value: "shot" } });
+      search.focus();
+      search.select();
+      expect(search.selectionEnd).toBe(4);
+      const selection = vi.spyOn(window, "getSelection").mockReturnValue(null);
+      expect(fireEvent.keyDown(search, { key: "c", metaKey: true })).toBe(true);
+      search.blur();
+      expect(fireEvent.keyDown(window, { key: "c", metaKey: true })).toBe(false);
+      selection.mockRestore();
+    });
+
     it("keeps the global index and filter intact with App's capture handler installed", async () => {
       const reopen = vi.fn();
       const remove = installViewLinkClicks(document, reopen);
@@ -374,7 +391,8 @@ describe("ViewsPanel", () => {
 
     it("the grid is one click away, and stays chosen", async () => {
       const { unmount } = render(<ViewsPanel placement="page" onClose={() => {}} />);
-      await waitFor(() => expect(document.querySelectorAll(".vg-row").length).toBe(3));
+      await waitFor(() => expect(onRow()).toBe("Views end-to-end"));
+      expect(document.querySelectorAll(".vg-row")).toHaveLength(3);
       fireEvent.click(screen.getByRole("button", { name: "Grid" }));
       expect(document.querySelectorAll(".vg-card").length).toBe(3);
       expect(document.querySelector(".vg-reader")).toBeNull();

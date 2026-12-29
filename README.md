@@ -159,6 +159,8 @@ hop workspace show dev
 hop workspace delete dev
 ```
 
+On Mac, select terminal text and press ⌘C or choose **Edit → Copy**. This works in the main terminal, split panes, and live tiles. A selection in Chat, Views, or a text field takes priority. Ctrl+C still goes to the terminal.
+
 ### Read and reply in Chat
 
 Open **Chat** in a session to read the conversation. **All** includes expandable activity, **Replies** shows the conversation, and **Edits** opens file changes for review. Use the copy button beside a reply to copy its Markdown. Scroll up to pause automatic scrolling, then choose **Latest** or **New activity** to return to the live conversation.

@@ -20,6 +20,7 @@ import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
 import { cellAtPoint } from "./utils/urlAtCell";
 import { installTerminalLinks, terminalUrlAtPoint } from "./utils/terminalLinks";
+import { codexDraftSelection, installTerminalCopy } from "./utils/terminalCopy";
 import { enableMathHover } from "./utils/mathLinkProvider";
 import { enablePathLinks } from "./utils/pathLinks";
 import { getMathTip } from "./utils/mathTooltip";
@@ -2815,6 +2816,8 @@ const App = () => {
     (terminal as any).__viewBlocksCleanup = enableViewBlocks(terminal as never, (b) => setViewsOpen({ session: b.session, item: b.name }));
     terminal.open(containerRef.current);
     (terminal as any).__linksCleanup = installTerminalLinks(terminal, openView);
+    (terminal as any).__copyCleanup = installTerminalCopy(terminal, () =>
+      currentSessionAgentRef.current?.() === "codex" ? codexDraftSelection(terminal) : "");
     // Plain drag selects in Claude/Codex sessions even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     // Hooked on the SCROLL wrapper, not xterm's host: a press in the gutter
@@ -3797,6 +3800,7 @@ const App = () => {
           (terminal as any).__overlayScrollbarCleanup = null;
         }
         (terminal as any).__linksCleanup?.();
+        (terminal as any).__copyCleanup?.();
         typeAheadRef.current?.dispose();
         typeAheadRef.current = null;
         if ((terminal as any).__viewBlocksCleanup) {

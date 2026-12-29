@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { installTerminalLinks } from "../utils/terminalLinks";
+import { codexDraftSelection, installTerminalCopy } from "../utils/terminalCopy";
 import type { OpenView } from "../utils/viewLinks";
 import { attachScrollFlywheel, batchWheelInput } from "../utils/scrollFlywheel";
 import { installDragSelect } from "../utils/dragSelect";
@@ -106,6 +107,8 @@ export const SecondaryPane = ({
     enableMathHover(term, getMathTip());
     term.open(hostRef.current);
     const uninstallLinks = installTerminalLinks(term, onOpenView);
+    const uninstallCopy = installTerminalCopy(term, () =>
+      /^codex$/i.test(procLabelRef.current || "") ? codexDraftSelection(term) : "");
     // Plain drag selects in Claude/Codex panes even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, hostRef.current, () =>
@@ -262,6 +265,7 @@ export const SecondaryPane = ({
       dataSub.dispose();
       try { wsRef.current?.close(); } catch { /* ignore */ }
       uninstallLinks();
+      uninstallCopy();
       uninstallDragSelect();
       term.dispose();
       termRef.current = null;

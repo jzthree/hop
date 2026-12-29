@@ -23,6 +23,7 @@ import { cardPhase, phaseLabel, phaseTitle } from "../utils/agentPhase";
 import { installDragSelect } from "../utils/dragSelect";
 import { enableViewBlocks } from "../utils/viewBlocks";
 import { installTerminalLinks, terminalUrlAtPoint } from "../utils/terminalLinks";
+import { codexDraftSelection, installTerminalCopy } from "../utils/terminalCopy";
 import { attachScrollFlywheel, batchWheelInput } from "../utils/scrollFlywheel";
 import { ContextMenu, menuIsOpen, type MenuRequest } from "./ContextMenu";
 import * as actions from "../utils/sessionActions";
@@ -653,6 +654,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
     const uninstallViewBlocks = enableViewBlocks(term as never, (b) => onOpenViewRef.current?.(b.session, b.name));
     term.open(box);
     const uninstallLinks = installTerminalLinks(term, (session, name) => onOpenViewRef.current?.(session, name));
+    const uninstallCopy = installTerminalCopy(term, () => codexAppRef.current ? codexDraftSelection(term) : "");
     // Plain drag selects in Claude/Codex tiles even though they track the
     // mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, box, () => looksLikeClaude() || codexAppRef.current);
@@ -891,6 +893,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       ro?.disconnect();
       sub.dispose();
       uninstallLinks();
+      uninstallCopy();
       uninstallViewBlocks();
       uninstallDragSelect();
       term.dispose();

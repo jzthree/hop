@@ -761,7 +761,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         // ⌘C / Ctrl-C on an open image with nothing selected: the picture.
         if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "c"
             && open.kind !== "server" && open.kind !== "link" && isImage(open.name)
-            && !(window.getSelection()?.toString())) {
+            && !typingIn(typing) && !window.getSelection()?.toString()) {
           event.preventDefault();
           event.stopPropagation();
           copyImage(open);

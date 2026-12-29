@@ -5707,6 +5707,9 @@ function hopSessionExists(name) {
 // seconds and a directory listing plus ~100 small reads each time is waste.
 let stoppedDurableCache = { mtimeMs: -1, names: [] };
 function listStoppedDurableSessions() {
+    return finishScan(scanStoppedDurableSessions());
+}
+function* scanStoppedDurableSessions() {
     let st;
     try { st = fs.statSync(CLAUDE_SESSIONS_DIR); } catch (e) { return []; }
     if (st.mtimeMs === stoppedDurableCache.mtimeMs) return stoppedDurableCache.names;
@@ -5716,6 +5719,7 @@ function listStoppedDurableSessions() {
     for (const f of files) {
         const name = f.slice(0, -'.meta'.length);
         if (!SESSION_NAME_RE.test(name)) continue;
+        yield;
         if (readClaudeSessionMeta(name)?.archived === true) names.push(name);
     }
     stoppedDurableCache = { mtimeMs: st.mtimeMs, names };
@@ -5939,16 +5943,21 @@ function listAllSessionEntries() {
     return buildSessionEntries(listActiveSessions(), { includeStoredTerminalSessions: true });
 }
 
+const sessionListStartup = { pending: null, first: false };
 async function listAllSessionEntriesRuntimeFirst() {
-    // Until the first index is ready, each model lookup would synchronously
-    // walk every Codex home again. Later refreshes serve the existing index.
-    if (codexRolloutIndex.initial) await codexRolloutIndex.initial;
+    // Early polls share the startup scan. Later polls use the current
+    // index without waiting for a refresh.
+    const requested = Date.now();
+    if (sessionListStartup.pending) await sessionListStartup.pending;
     const __t0 = Date.now();
     const runtime = await listActiveSessionsRuntimeFirst();
     const __t1 = Date.now();
     const entries = buildSessionEntries(runtime.sessions, { includeStoredTerminalSessions: true });
     const __t2 = Date.now();
-    if (__t2 - __t0 > 200) log(`[perf] sessions: runtime=${__t1-__t0}ms build=${__t2-__t1}ms`, YELLOW);
+    if (sessionListStartup.first) {
+        sessionListStartup.first = false;
+        log(`[perf] first session list: wait=${__t0-requested}ms runtime=${__t1-__t0}ms build=${__t2-__t1}ms`, DIM);
+    } else if (__t2 - __t0 > 200) log(`[perf] sessions: runtime=${__t1-__t0}ms build=${__t2-__t1}ms`, YELLOW);
     // Derive the active list from the ENTRIES we just built, so a session's
     // name is answered by exactly one rule. This used to resolve names
     // independently via getEffectiveSessionConfig (saved-config-first) while
@@ -9099,7 +9108,7 @@ function sessionAgentHome(internalName, agent, config, claudeRecord) {
  * turn_context model), so a mid-session /model switch shows. Paths are cached
  * per session id, the answer per file size — the list is polled.
  */
-const agentModelPathCache = new Map(); // sessionId -> transcript path | null
+const agentModelPathCache = new Map(); // sessionId -> { file, retryAt? }
 const agentModelCache = new Map();     // path -> { size, model }
 function lastModelIn(fd, from, to) {
     const len = to - from;
@@ -9161,31 +9170,38 @@ function tailModel(file) {
                 if (found) model = found;
             }
         } else {
-            // First look: walk back from the end. Codex rollouts run to
-            // hundreds of MB with the model once per turn, so a fixed tail
-            // missed it; give up after 32 MB and read the head instead.
-            model = null;
+            // Most replies name the model close to the end. Try a small read
+            // first, then the original overlapping scan for long turns.
+            const tail = 32 * 1024;
+            model = st.size > tail ? lastModelIn(fd, st.size - tail, st.size) : null;
+            // On very long Codex turns stop at 32 MB and try the head.
             for (let end = st.size; end > 0 && st.size - end < 32 * CHUNK && !model; end -= CHUNK) {
                 model = lastModelIn(fd, Math.max(0, end - CHUNK - 512), end);
             }
-            if (!model) model = lastModelIn(fd, 0, Math.min(st.size, CHUNK));
+            if (!model && st.size > CHUNK) model = lastModelIn(fd, 0, CHUNK);
         }
     } catch (e) { /* keep what we had */ }
     finally { if (fd !== null) try { fs.closeSync(fd); } catch (e) { } }
     agentModelCache.set(file, { size: st.size, model });
     return model;
 }
+// A hook may arrive before its transcript. Retry misses without making
+// every client poll search all the account folders again.
+function modelTranscript(id, lookup) {
+    const hit = agentModelPathCache.get(id);
+    if (hit && (hit.file ? fs.existsSync(hit.file) : hit.retryAt > Date.now())) return hit.file;
+    const file = lookup() || null;
+    agentModelPathCache.set(id, file ? { file } : { file: null, retryAt: Date.now() + 15_000 });
+    return file;
+}
+
 function sessionAgentModel(internalName, source) {
     const { agent } = source;
     try {
         if (agent === 'claude') {
             const rec = source.claude;
             if (!rec || !rec.sessionId) return null;
-            let file = agentModelPathCache.get(rec.sessionId);
-            if (file === undefined || (file && !fs.existsSync(file))) {
-                file = resolveClaudeTranscriptPath(rec) || null;
-                agentModelPathCache.set(rec.sessionId, file);
-            }
+            const file = modelTranscript(rec.sessionId, () => resolveClaudeTranscriptPath(rec, { recentMiss: true }));
             return file ? tailModel(file) : null;
         }
         if (agent === 'antigravity') {
@@ -9200,16 +9216,52 @@ function sessionAgentModel(internalName, source) {
         if (agent === 'codex') {
             const turn = source.turn;
             if (!turn || !turn.sessionId) return null;
-            let file = agentModelPathCache.get(turn.sessionId);
-            if (file === undefined || (file && !fs.existsSync(file))) {
-                file = findCodexRolloutById(turn.sessionId) || null;
-                agentModelPathCache.set(turn.sessionId, file);
-            }
+            const file = modelTranscript(turn.sessionId, () => findCodexRolloutById(turn.sessionId));
             return file ? tailModel(file) : null;
         }
     } catch (e) { /* unknown */ }
     return null;
 }
+// Ordinary lookups need an answer now. Startup can run the same scans
+// in small slices, yielding to terminal input between them.
+function finishScan(scan) {
+    let step;
+    do { step = scan.next(); } while (!step.done);
+    return step.value;
+}
+
+async function warmSessionModels() {
+    const scan = scanSessionModels();
+    for (;;) {
+        const deadline = performance.now() + 4;
+        do {
+            if (scan.next().done) return;
+        } while (performance.now() < deadline);
+        await new Promise(resolve => setImmediate(resolve));
+    }
+}
+
+// Warm only sessions the list can show. Each poll still reads
+// the current hook record and rechecks the transcript size.
+function* scanSessionModels() {
+    const parked = yield* scanStoppedDurableSessions();
+    const names = new Set([...runtimeSessionMetadata.keys(), ...Object.keys(sessionStore.sessions), ...parked]);
+    for (const name of names) {
+        yield;
+        const source = sessionAgentSource(name);
+        if (!source.agent) continue;
+        if (source.agent === 'claude' && source.claude?.sessionId) {
+            const id = source.claude.sessionId;
+            if (agentModelPathCache.has(id)) continue;
+            const file = yield* claudeTranscriptSearch(source.claude, { recentMiss: true });
+            // A foreground lookup may have finished while we yielded.
+            if (!file || agentModelPathCache.has(id)) continue;
+            agentModelPathCache.set(id, { file });
+        }
+        sessionAgentModel(name, source);
+    }
+}
+
 /** The list's agent fields for one session: the tool, the account it runs as, the model. */
 function sessionAgentFields(internalName, config, foregroundProcess) {
     // The record that identified the agent has the account or conversation
@@ -9255,7 +9307,7 @@ const CODEX_ROLLOUT_FIND_TTL_MS = 15_000;
 // 2026-12-12: "typing lag very often"; profiled). Built with async reads; a
 // lookup is a map hit, plus a look at the newest day folders for a thread
 // started since the last build.
-const codexRolloutIndex = { map: null, at: 0, building: false, initial: null };
+const codexRolloutIndex = { map: null, at: 0, building: false };
 const ROLLOUT_NAME_ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 async function rebuildCodexRolloutIndex() {
     if (codexRolloutIndex.building) return;
@@ -12548,12 +12600,14 @@ function claudeTranscriptLivesUnder(rec, cwd) {
     }
     return false;
 }
-// What the walk over every project folder found, per conversation: thousands
-// of folders, half a second of the event loop. A find is used while the file
-// is there; "nowhere" is believed for a minute, and only by a caller that
-// asks again anyway (`recentMiss`: the account sweep).
+// Cache alternate project paths while the file exists. Only callers
+// that retry on their own can reuse a recent miss.
 const transcriptWalks = new Map(); // key -> { file, at }
-function resolveClaudeTranscriptPath(rec, { recentMiss = false } = {}) {
+function resolveClaudeTranscriptPath(rec, options) {
+    return finishScan(claudeTranscriptSearch(rec, options));
+}
+
+function* claudeTranscriptSearch(rec, { recentMiss = false } = {}) {
     if (!rec || !rec.sessionId || !rec.cwd) return null;
     const findIn = (base) => findClaudeTranscriptIn(base, rec.sessionId);
     for (const root of claudeConfigRootsForRestore(rec.configDir)) {
@@ -12571,8 +12625,8 @@ function resolveClaudeTranscriptPath(rec, { recentMiss = false } = {}) {
     const walkKey = `${rec.configDir || ''}\n${rec.sessionId}`;
     const walked = transcriptWalks.get(walkKey);
     if (walked && walked.file && fs.existsSync(walked.file)) return walked.file;
-    // (A sweep's question. A walk looks into some 2,400 folders, 100 ms with the
-    // event loop held; a file that turns up where it belongs is found above.)
+    // The model label and account sweep can retry. A file that turns up
+    // in its expected directory is always found above.
     if (walked && !walked.file && recentMiss && Date.now() - walked.at < walked.again) return null;
     if (transcriptWalks.size > 1000) transcriptWalks.clear();
     const found = (file) => { transcriptWalks.set(walkKey, { file, at: Date.now(), again: (10 + 10 * Math.random()) * 60_000 }); return file; };
@@ -12581,6 +12635,7 @@ function resolveClaudeTranscriptPath(rec, { recentMiss = false } = {}) {
         let slugs = [];
         try { slugs = fs.readdirSync(projects); } catch (e) { continue; }
         for (const slug of slugs) {
+            yield;
             const hit = findIn(path.join(projects, slug));
             if (hit) return found(hit);
         }
@@ -30401,11 +30456,17 @@ async function main() {
             startTime: Date.now()
         }));
         // Overlap the first scan with host and tunnel startup.
-        codexRolloutIndex.initial = rebuildCodexRolloutIndex().finally(() => { codexRolloutIndex.initial = null; });
+        sessionListStartup.pending = rebuildCodexRolloutIndex();
     }
 
     await ensureExternalHayHostReady();
     await reconcileExternalRuntimeSessions();
+    if (DAEMON_FLAG) {
+        sessionListStartup.first = true;
+        sessionListStartup.pending = sessionListStartup.pending.then(warmSessionModels)
+            .catch(() => { /* normal lookups remain available */ })
+            .finally(() => { sessionListStartup.pending = null; });
+    }
     const authEmitter = new EventEmitter();
 
     const proxyServer = startAuthProxy(authEmitter);

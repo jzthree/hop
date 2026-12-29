@@ -214,22 +214,23 @@ test("a moved Codex session is read from the copy it writes, not the one it left
   assert.equal(find('ffffffff-0000-7000-8000-00000000ffff'), null);
 });
 
-test('concurrent session lists wait for the first rollout index and use it during refreshes', async () => {
+test('concurrent session lists share the startup scan and stay available during index refreshes', async () => {
   let ready;
-  const codexRolloutIndex = { initial: new Promise((resolve) => { ready = resolve; }), building: true };
+  const sessionListStartup = { pending: new Promise((resolve) => { ready = resolve; }), first: true };
   let builds = 0;
   const list = vm.runInNewContext(`${fnSource('listAllSessionEntriesRuntimeFirst')}; listAllSessionEntriesRuntimeFirst`, {
-    codexRolloutIndex, log() {}, YELLOW: '',
+    sessionListStartup, log() {}, DIM: '', YELLOW: '',
     listActiveSessionsRuntimeFirst: async () => ({ sessions: [], runtimeAvailable: true }),
     buildSessionEntries: () => { builds++; return []; }
   });
   const polls = Promise.all([list(), list()]);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(builds, 0);
-  codexRolloutIndex.initial = null;
+  sessionListStartup.pending = null;
   ready();
   await polls;
   assert.equal(builds, 2);
+  assert.equal(sessionListStartup.first, false);
   await list();
   assert.equal(builds, 3);
 });

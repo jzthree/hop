@@ -11,7 +11,7 @@ const { createSingleFlight } = require('../lib/hay-host-watchdog');
 const source = fs.readFileSync(path.join(__dirname, '..', 'hop'), 'utf8');
 function functions(names, context) {
     const code = names.map(name => {
-        const start = source.search(new RegExp('^(?:async )?function ' + name + '\\(', 'm'));
+        const start = source.search(new RegExp('^(?:async )?function[*]? ' + name + '\\(', 'm'));
         assert.notEqual(start, -1, name);
         return source.slice(start, source.indexOf('\n}', start) + 2);
     }).join('\n');
@@ -105,7 +105,7 @@ test('an empty healthy host is valid and recovery gets a fresh room list', async
 test('a session row reads each agent record once and the next row sees a changed conversation', () => {
     const hits = { turn: 0, claude: 0, agy: 0 };
     let claude = null, agy = null;
-    const api = functions(['sessionAgentFields', 'sessionAgentKind', 'sessionAgentSource', 'sessionAgentModel', 'sessionAgentHome'], {
+    const api = functions(['sessionAgentFields', 'sessionAgentKind', 'sessionAgentSource', 'modelTranscript', 'sessionAgentModel', 'sessionAgentHome'], {
         getRuntimeSessionMetadata: () => null,
         agyRecordIsCurrent: () => { hits.agy++; return agy; },
         readClaudeSessionRecord: () => { hits.claude++; return claude; },
@@ -145,4 +145,106 @@ test('phase checks use the known host, sharing a screen read and falling back wh
     assert.equal(await api.screenWorkingOf('second'), false);
     assert.deepEqual(reads, ['first', 'second']);
     assert.deepEqual(probes, ['/rooms/second/serialized']);
+});
+
+function modelReader() {
+    let data, bytes;
+    const api = functions(['tailModel', 'lastModelIn'], {
+        agentModelCache: new Map(), Buffer,
+        fs: {
+            statSync: () => ({ size: data.length }),
+            openSync: () => 1, closeSync() {},
+            readSync(fd, dst, offset, count, start) {
+                bytes += count;
+                return data.copy(dst, offset, start, start + count);
+            }
+        }
+    });
+    return text => {
+        data = Buffer.from(text);
+        bytes = 0;
+        return { model: api.tailModel('log'), bytes };
+    };
+}
+
+test('first model read is small and a later switch is visible without rescanning the file', () => {
+    const read = modelReader();
+    const text = '{"model":"first"}' + ' '.repeat(2 * 1024 * 1024) +
+        '{"model":"second"}\n{"model":"<synthetic>"}\n{"model":"auto-review"}';
+    assert.deepEqual(read(text), { model: 'second', bytes: 32 * 1024 });
+    assert.deepEqual(read(text), { model: 'second', bytes: 0 });
+    const next = read(text + '\n{"model":"third"}');
+    assert.equal(next.model, 'third');
+    assert.ok(next.bytes < 1024);
+    assert.equal(read('{"model":"after-truncation"}').model, 'after-truncation');
+});
+
+test('the small read falls back across chunk boundaries and long stretches of tool output', () => {
+    for (const length of [32 * 1024 - 8, 1024 * 1024 - 8, 3 * 1024 * 1024]) {
+        const read = modelReader();
+        const text = '{"model":"previous"}\n{"model":"current"}' + ' '.repeat(length);
+        assert.equal(read(text).model, 'current');
+    }
+});
+
+function startupFixture() {
+    const state = { turns: 0, scanned: 0, labels: [], files: new Set(), now: 0 };
+    const agentModelPathCache = new Map();
+    const records = new Map([['live', { sessionId: 'a', cwd: 'expected' }], ['parked', { sessionId: 'b', cwd: 'expected' }]]);
+    const folders = Array.from({ length: 90 }, (_, i) => 'dir-' + i);
+    const api = functions(['warmSessionModels', 'scanSessionModels', 'scanStoppedDurableSessions', 'finishScan',
+        'listStoppedDurableSessions', 'resolveClaudeTranscriptPath', 'claudeTranscriptSearch', 'modelTranscript', 'sessionAgentModel'], {
+        runtimeSessionMetadata: new Map([['live', {}]]), sessionStore: { sessions: { live: {}, saved: {} } },
+        stoppedDurableCache: {}, CLAUDE_SESSIONS_DIR: 'meta', SESSION_NAME_RE: /^\w+$/,
+        readClaudeSessionMeta: name => ({ archived: name === 'parked' }),
+        fs: {
+            statSync: () => ({ mtimeMs: 9 }),
+            readdirSync: dir => dir === 'meta' ? ['parked.meta', 'other.meta'] : folders,
+            existsSync: file => state.files.has(file)
+        },
+        path, agentModelPathCache, transcriptWalks: new Map(),
+        sessionAgentSource(name) {
+            return records.has(name) ? { agent: 'claude', claude: records.get(name) }
+                : { agent: 'codex', turn: { sessionId: name } };
+        },
+        claudeProjectDirCandidates: cwd => [cwd], claudeConfigRootsForRestore: () => ['/base'],
+        findClaudeTranscriptIn(dir, id) {
+            state.scanned++;
+            const file = path.join(dir, id);
+            return state.files.has(file) ? file : null;
+        },
+        findCodexRolloutById: id => '/codex/' + id,
+        tailModel: file => { state.labels.push(file); return file; },
+        Date: { now: () => state.now }, performance: { now: () => state.scanned },
+        setImmediate: fn => { state.turns++; setImmediate(fn); }
+    });
+    return { api, state, records, agentModelPathCache };
+}
+
+test('startup yields during a long search and covers live, saved and parked sessions once', async () => {
+    const { api, state, records } = startupFixture();
+    state.files.add('/base/projects/dir-89/a');
+    state.files.add('/base/projects/expected/b');
+    await api.warmSessionModels();
+    assert.ok(state.turns > 1);
+    assert.deepEqual(state.labels, ['/base/projects/dir-89/a', '/codex/saved', '/base/projects/expected/b']);
+    assert.deepEqual([...api.listStoppedDurableSessions()], ['parked']);
+    assert.equal(api.resolveClaudeTranscriptPath(records.get('live')), '/base/projects/dir-89/a');
+});
+
+test('a warmup miss neither masks a new transcript nor changes a full restore search', async () => {
+    const { api, state, records } = startupFixture();
+    await api.warmSessionModels();
+    const rec = records.get('live');
+    const source = { agent: 'claude', claude: rec };
+    const before = state.scanned;
+    assert.equal(api.sessionAgentModel('live', source), null);
+    assert.equal(state.scanned - before, 1, 'reuse the deep miss but check the expected folder');
+    assert.equal(api.sessionAgentModel('live', source), null);
+    assert.equal(state.scanned - before, 1, 'ordinary polls do not repeat the miss');
+    state.files.add('/base/projects/dir-55/a');
+    assert.equal(api.resolveClaudeTranscriptPath(rec), '/base/projects/dir-55/a');
+    state.files.add('/base/projects/expected/a');
+    state.now += 15_001;
+    assert.equal(api.sessionAgentModel('live', source), '/base/projects/expected/a');
 });

@@ -75,4 +75,18 @@ describe("what a page in the reader may ask of hop", () => {
     await say(w, { hopView: 1, op: "key", key: "f", mod: true });
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".frame-find input")));
   });
+
+  it("in Views: a link view with a non-http(s) target does not render a clickable javascript href", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({
+        items: url === "/api/views"
+          ? [{ session: "s_1", name: "bad.html", title: "Bad link", kind: "link", target: "javascript:void(0)", path: "/view/s_1/bad.html/inline", bytes: 1, mtime: 1 }]
+          : []
+      })
+    })));
+    const { container } = render(<ViewsPanel session="s_1" item="bad.html" onClose={() => {}} />);
+    await waitFor(() => expect(container.querySelector(".views-link-card")).toBeTruthy());
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+  });
 });

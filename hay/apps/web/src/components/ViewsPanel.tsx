@@ -223,8 +223,20 @@ const formatBytes = (n?: number) => {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+const safeTarget = (raw?: string): string | null => {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/^\/(?!\/)/.test(s)) return s;
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+};
+
 const hrefFor = (item: ViewItem) =>
-  (item.kind === "server" || item.kind === "link") && item.target ? item.target : item.path;
+  (item.kind === "server" || item.kind === "link") && safeTarget(item.target) ? safeTarget(item.target)! : item.path;
 
 // The stored file itself, as an attachment (the markdown an agent wrote, not
 // the page it renders into). Only files — a server has nothing to save.
@@ -1125,8 +1137,10 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
           ) : liveSrc ? (
             <button type="button" className="views-notebook-open" onClick={() => setLiveNotebook(open.path)} title="Run it here, in Nebula">Open in Nebula</button>
           ) : null}
-          <a className={liveSrc ? "views-notebook-out" : "views-notebook-open"} href={liveSrc || open.target} target="_blank" rel="noopener"
-             title="Nebula in its own tab">{liveSrc ? "↗" : "Open in Nebula ↗"}</a>
+          {(liveSrc || safeTarget(open.target)) && (
+            <a className={liveSrc ? "views-notebook-out" : "views-notebook-open"} href={liveSrc || safeTarget(open.target)!} target="_blank" rel="noopener"
+               title="Nebula in its own tab">{liveSrc ? "↗" : "Open in Nebula ↗"}</a>
+          )}
         </div>
         {isLive
           ? <iframe className="views-frame" key={"live:" + open.path + ":" + reloadN} src={liveSrc!} title={`${open.title || open.name} — Nebula`} allow="clipboard-read; clipboard-write" />
@@ -1137,9 +1151,11 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
         <div className="views-link-app">{open.app === "nebula" ? "Nebula notebook" : "Link"}</div>
         <div className="views-link-title">{open.title || open.name}</div>
         {linkFile && <code className="views-link-path">{linkFile}</code>}
-        <a className="views-link-open" href={open.target} target="_blank" rel="noopener">
-          Open in {open.app === "nebula" ? "Nebula" : inMacApp() ? "your browser" : "a new tab"} ↗
-        </a>
+        {safeTarget(open.target) && (
+          <a className="views-link-open" href={safeTarget(open.target)!} target="_blank" rel="noopener">
+            Open in {open.app === "nebula" ? "Nebula" : inMacApp() ? "your browser" : "a new tab"} ↗
+          </a>
+        )}
         <div className="views-link-host">{(() => { try { return new URL(open.target || "").host; } catch { return ""; } })()}</div>
       </div>
     ) : open.kind !== "server" && isImage(open.name) ? (

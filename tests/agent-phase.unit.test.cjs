@@ -67,3 +67,15 @@ test('screenSaysWorking reads both TUIs\' in-flight line', () => {
   assert.equal(screenSaysWorking('see ⣾ in the docs'), false);
   assert.equal(screenSaysWorking(''), false);
 });
+
+test('the preliminary activity check includes every potentially working session, even near both time boundaries', () => {
+  const { mayBeWorking, WORKING_RECENT_MS, PROMPT_STALE_MS } = require('../lib/agent-phase');
+  assert.equal(mayBeWorking(undefined, NOW), false);
+  assert.equal(mayBeWorking(0, NOW), false);
+  for (const age of [-1, 0, WORKING_RECENT_MS - 1, WORKING_RECENT_MS, PROMPT_STALE_MS - 1, PROMPT_STALE_MS, PROMPT_STALE_MS + 1]) {
+    const lastActivityAt = NOW - age;
+    const possible = [0, NOW - 1].some(promptAt =>
+      s({ promptAt, lastActivityAt, turnAt: NOW - 100000 }).phase === 'working');
+    assert.equal(mayBeWorking(lastActivityAt, NOW), possible);
+  }
+});

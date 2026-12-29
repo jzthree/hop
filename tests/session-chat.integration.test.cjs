@@ -100,11 +100,18 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.ok(internalName);
 
         const userHeaders = { 'X-Hop-Actor': 'user' };
+        // Even a very recent hop notify is a bell, not an open dialog.
+        const claudeDir = path.join(hopHome, 'claude-sessions');
+        await fs.mkdir(claudeDir, { recursive: true });
+        await fs.writeFile(path.join(claudeDir, `${internalName}.ask`), JSON.stringify({
+            count: 1, at: new Date().toISOString(), type: 'notify', message: 'Build complete'
+        }));
         // Before any transcript exists, chat returns cleanly with transcriptFound: false
         const emptyRes = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders);
         assert.equal(emptyRes.status, 200);
         assert.equal(emptyRes.data.ok, true);
         assert.equal(emptyRes.data.transcriptFound, false);
+        assert.equal(emptyRes.data.pendingAsk, null);
         assert.deepEqual(emptyRes.data.items, []);
 
         // Plant a Claude session record + real project slug transcript under an isolated configDir
@@ -118,8 +125,6 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
             JSON.stringify({ type: 'assistant', timestamp: '2026-12-28T05:00:02Z', requestedModel: 'claude-sonnet-4-6', message: { role: 'assistant', content: [{ type: 'text', text: 'Hi! Ready to help.' }] } })
         ].join('\n') + '\n');
 
-        const claudeDir = path.join(hopHome, 'claude-sessions');
-        await fs.mkdir(claudeDir, { recursive: true });
         await fs.writeFile(path.join(claudeDir, `${internalName}.json`), JSON.stringify({
             sessionId: 'sess-chat-1',
             configDir: claudeConfigDir,
@@ -132,6 +137,7 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.equal(populated.data.transcriptFound, true);
         assert.equal(populated.data.agent, 'claude');
         assert.equal(populated.data.items.length, 2);
+        assert.equal(populated.data.pendingAsk, null);
         assert.equal(populated.data.items[0].text, 'Hello from chat test');
         assert.equal(populated.data.items[1].markdown, 'Hi! Ready to help.');
 
@@ -139,6 +145,18 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         const cached = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}&rev=${encodeURIComponent(populated.data.rev)}`, null, userHeaders);
         assert.equal(cached.status, 200);
         assert.equal(cached.data.unchanged, true);
+
+        const pageUrl = `/api/sessions/chat?name=${encodeURIComponent(internalName)}&limit=1`;
+        const latest = await requestJson(state.port, secret, 'GET', pageUrl, null, userHeaders);
+        assert.equal(latest.data.items.length, 1);
+        assert.ok(latest.data.older);
+        const historyUrl = pageUrl + '&before=' + encodeURIComponent(latest.data.older);
+        const earlier = await requestJson(state.port, secret, 'GET', historyUrl, null, userHeaders);
+        assert.equal(earlier.status, 200);
+        assert.equal(earlier.data.items[0].text, 'Hello from chat test');
+        assert.equal(earlier.data.older, null);
+        assert.equal((await requestJson(state.port, secret, 'GET', pageUrl + '&before=stale', null, userHeaders)).status, 409);
+        assert.equal((await requestJson(state.port, secret, 'GET', historyUrl, null, { 'X-Hop-Actor': 'agent' })).status, 403);
 
         // Agent actor is refused (private human UI)
         const denied = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, { 'X-Hop-Actor': 'agent' });

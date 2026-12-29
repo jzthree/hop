@@ -134,8 +134,10 @@ describe("seeing a partner's session", () => {
   });
   it("then shows its conversation with nothing to write in", async () => {
     look(true);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Terminal", "Chat", "Views", "Calendar", "Pulse", "Messages"]);
-    fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Views", "Calendar", "Pulse", "Messages"]);
+    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("region", { name: "Chat view for tooling" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
     await waitFor(() => expect(calls.some((c) => c.url.startsWith("/api/partners/look?partner=ada&session=tooling&what=chat"))).toBe(true));

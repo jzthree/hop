@@ -44,7 +44,7 @@ const drawInline = (nodes: MdInline[], key: string): ReactNode[] =>
 /** Inline markdown as elements. */
 export const inline = (text: string, key = ""): ReactNode[] => drawInline(parseInline(text), key);
 
-const CodeBlock = ({ text, lang }: { text: string; lang: string }) => {
+export const CodeBlock = ({ text, lang, display = text }: { text: string; lang: string; display?: string }) => {
   const [copied, setCopied] = useState(false);
   const copy = () => {
     const done = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); };
@@ -52,7 +52,7 @@ const CodeBlock = ({ text, lang }: { text: string; lang: string }) => {
   };
   return (
     <div className="prose-code">
-      <pre data-lang={lang || undefined}><code>{text}</code></pre>
+      <pre data-lang={lang || undefined}><code>{display}</code></pre>
       <button type="button" className="prose-copy" onClick={copy} aria-label="Copy code">{copied ? "Copied" : "Copy"}</button>
     </div>
   );
@@ -119,11 +119,13 @@ const drawBlocks = (bs: MdBlock[], key: string, options: ProseOptions, tight = f
     }
   });
 
+export const proseBlocks = (text: string, options: ProseOptions) => drawBlocks(parseMarkdown(text), "", options);
+
 /** Prose as paragraphs, headings, lists, tables and code; a
  *  "*Figure: caption*" line whose figure is given is drawn as the image
  *  with its caption. */
 export const Prose = ({ text, className, ...options }: { text: string; className?: string } & ProseOptions) => (
-  <div className={"prose" + (className ? " " + className : "")}>{drawBlocks(parseMarkdown(text), "", options)}</div>
+  <div className={"prose" + (className ? " " + className : "")}>{proseBlocks(text, options)}</div>
 );
 
 /** Plain text of a piece of prose (for copying): markup removed. */

@@ -20,9 +20,11 @@ export const sendToSession = async (
       body: JSON.stringify({ internalName, text, from, ...(mode ? { mode } : {}) })
     });
     const data = await res.json().catch(() => ({})) as { status?: string; id?: string; reason?: string; error?: string };
-    if (!res.ok) return { status: false, error: data.error };
+    if (!res.ok || (data?.status !== "sent" && data?.status !== "queued")) {
+      return { status: false, error: data?.error || "Delivery wasn’t confirmed. Check the session before sending again." };
+    }
     return {
-      status: data.status === "queued" ? "queued" : "sent",
+      status: data.status,
       ...(typeof data.id === "string" ? { id: data.id } : {}),
       ...(typeof data.reason === "string" ? { reason: data.reason } : {})
     };

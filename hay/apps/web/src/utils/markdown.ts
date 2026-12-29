@@ -94,7 +94,7 @@ const shortColumns = (head: string[], rows: string[][]): boolean[] =>
   head.map((h, c) => [h, ...rows.map((r) => r[c] ?? "")].every((v) => plainCell(v).length <= 24));
 
 /** Columns of figures, to set right-aligned in tabular numbers. */
-const numericColumns = (rows: string[][], width: number): boolean[] =>
+export const numericColumns = (rows: string[][], width: number): boolean[] =>
   Array.from({ length: width }, (_, c) => {
     const vals = rows.map((r) => (r[c] ?? "").replace(/[*`_~]/g, "").trim()).filter((v) => !NOTHING.test(v));
     return vals.length > 0 && vals.every((v) => NUMBER.test(v));

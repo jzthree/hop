@@ -945,7 +945,8 @@ const partnerViewSources = {
         const cfg = getEffectiveSessionConfig(id);
         const probe = entry || (cfg ? { internalName: id, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
         const d = sessionChat.readSessionChat(probe ? resolveSessionTranscriptPathForSearch(id, probe) : null, { agent: entry?.agent || undefined, limit });
-        return { ...d, agent: d.agent || entry?.agent || null, model: d.model || entry?.agentModel || null, phase: entry ? agentPhaseFields(entry, null, readSessionActivity(id)).agentPhase || null : null, asking: !!askOf(id) };
+        const { phase, pendingAsk } = await chatStatus(entry);
+        return { ...d, agent: d.agent || entry?.agent || null, model: d.model || entry?.agentModel || null, phase, asking: !!pendingAsk };
     },
     // Published files only: not a link, nor a live server's page.
     views: (id) => {
@@ -6789,6 +6790,14 @@ async function agentPhaseFieldsForAll(entries) {
     const out = new Map();
     for (const s of entries) out.set(s.internalName, agentPhaseFields(s, verdicts.get(s.internalName)));
     return out;
+}
+async function chatStatus(entry) {
+    if (!entry || entry.live === false || entry.active === false) return { phase: null, pendingAsk: null };
+    const id = entry.internalName;
+    const activity = readSessionActivity(id);
+    const pendingAsk = await sessionChat.pendingChatAsk(askOf(id), activity, () => readRoomComposer(id, entry.agent));
+    const { agentPhase } = agentPhaseFields(entry, null, activity);
+    return { phase: agentPhase, pendingAsk };
 }
 // WHY a session wants attention — the thing Jian could not find when the UI
 // said a Codex session "needs your input" and the screen showed a finished
@@ -20770,11 +20779,13 @@ happens until someone clicks it.
             const rawName = typeof parsedUrl.query.name === 'string' ? parsedUrl.query.name.trim() : '';
             const sinceRev = typeof parsedUrl.query.rev === 'string' ? parsedUrl.query.rev : null;
             const limit = Number(parsedUrl.query.limit) || 200;
+            const before = typeof parsedUrl.query.before === 'string' ? parsedUrl.query.before : null;
             const remote = machines.parseRemote(rawName);
             if (remote) {
                 try {
                     const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
                     if (sinceRev) qs.set('rev', sinceRev);
+                    if (before) qs.set('before', before);
                     const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
                     const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
                     res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -20797,9 +20808,15 @@ happens until someone clicks it.
                 const cfg = getEffectiveSessionConfig(resolved);
                 const probe = entry || (cfg ? { internalName: resolved, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
                 const tPath = probe ? resolveSessionTranscriptPathForSearch(resolved, probe) : null;
-                const activity = readSessionActivity(resolved);
-                const phaseInfo = entry ? agentPhaseFields(entry, null, activity) : { agentPhase: null };
-                const ask = askOf(resolved);
+                if (before) {
+                    const page = sessionChat.readSessionChat(tPath, { agent: entry?.agent || undefined, before, limit });
+                    const expired = page.expired || !page.transcriptFound;
+                    res.writeHead(expired ? 409 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify(expired ? { error: 'This conversation changed. Refresh to load its history.' } :
+                        { ok: true, items: page.items, older: page.older, hasMore: page.hasMore }));
+                    return;
+                }
+                const { phase, pendingAsk } = await chatStatus(entry);
                 const qInfo = queuedForList(resolved, loadCheckbacks().items);
                 const qList = Array.isArray(qInfo.queued) ? qInfo.queued : [];
                 const qSig = qList.map((q) => `${q.id}:${q.sending ? 1 : 0}:${q.failed ? 1 : 0}:${q.paused || ''}:${(q.message || '').length}`).join(',');
@@ -20808,7 +20825,7 @@ happens until someone clicks it.
                     sinceRev,
                     limit
                 });
-                const stateSig = `${data.rev}|${phaseInfo.agentPhase || ''}|${ask?.at || 0}|${qSig}`;
+                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}|${qSig}`;
                 if (sinceRev && sinceRev === stateSig) {
                     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify({ ok: true, rev: stateSig, unchanged: true }));
@@ -20824,13 +20841,14 @@ happens until someone clicks it.
                     displayName: getSessionDisplayName(resolved) || entry?.displayName || resolved,
                     agent: fullData.agent || entry?.agent || null,
                     model: fullData.model || entry?.agentModel || null,
-                    phase: phaseInfo.agentPhase || null,
+                    phase,
                     rev: stateSig,
                     transcriptFound: fullData.transcriptFound,
                     items: fullData.items || [],
                     totalItems: fullData.totalItems || 0,
                     hasMore: !!fullData.hasMore,
-                    pendingAsk: ask ? { reason: ask.reason || 'Waiting for input', at: ask.at || Date.now() } : null,
+                    older: fullData.older || null,
+                    pendingAsk,
                     queued: qList,
                     ...(qInfo.queuedCount ? { queuedCount: qInfo.queuedCount } : {})
                 }));

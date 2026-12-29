@@ -72,6 +72,7 @@ import { usageMarks } from "./utils/usage";
 import { MessagesPage } from "./components/MessagesPage";
 import { AnswersPage } from "./components/AnswersPage";
 import { ChatView } from "./components/ChatView";
+import { SessionModeSwitch, type SessionMode } from "./components/SessionMode";
 import { PartnerChat } from "./components/PartnerChat";
 import { readPartnerKey, usePartners } from "./utils/partnerRoster";
 import { noteNamesRev, useSay } from "./utils/sessionNames";
@@ -322,6 +323,7 @@ type SavedUi = {
   /** The app open when the place is "app" (its port session's name). */
   app?: string | null;
   views?: { session?: string; dock?: boolean; item?: string; page?: boolean; side?: boolean } | null;
+  mode?: SessionMode;
   sideTab?: "calendar" | "briefing" | "pulse" | "answers" | "chat" | null; calendar?: string | null;
   sideFeed?: SideFeed | null;
 };
@@ -901,7 +903,7 @@ const App = () => {
   // A delayed focus after a session switch or overlay dismissal must follow
   // the visible panel. Keep an active Chat search or draft where it is.
   const focusSession = useCallback(() => {
-    const chat = document.querySelector<HTMLElement>(".app > .chat-view:not(.side)");
+    const chat = document.querySelector<HTMLElement>(".app > .chat-view:not(.side):not([inert])");
     if (!chat) termRef.current?.focus();
     else if (!chat.contains(document.activeElement)) chat.focus({ preventScroll: true });
   }, []);
@@ -1104,10 +1106,14 @@ const App = () => {
   }, [switcherOpen]);
   // The ⏰ chip's window: what is waiting on a session.
   const [checkbacksOpen, setCheckbacksOpen] = useState<string | null>(() => savedUi().calendar ?? null);
-  // A full-screen session's Calendar tab (Views is its other tab).
-  // Full screen, the tab other than Terminal and Views: Calendar, or the
-  // session's share of the briefing or the pulse.
-  const [sideTab, setSideTab] = useState<null | "calendar" | "briefing" | "pulse" | "answers" | "chat">(() => savedUi().sideTab ?? null);
+  // The session has a mode underneath Views, Calendar and the other tabs.
+  // Older windows saved Chat as a tab.
+  const [sessionMode, setSessionMode] = useState<SessionMode>(() =>
+    savedUi().mode === "chat" || savedUi().sideTab === "chat" ? "chat" : "terminal");
+  const [sideTab, setSideTab] = useState<null | "calendar" | "briefing" | "pulse" | "answers">(() => {
+    const tab = savedUi().sideTab;
+    return tab === "chat" ? null : tab ?? null;
+  });
   // Briefing, Pulse or Calendar in the column beside the session.
   const [sideFeed, setSideFeed] = useState<SideFeed | null>(() => savedUi().sideFeed ?? null);
   // A refresh comes back to exactly this: the place, Views (and the result
@@ -1115,9 +1121,9 @@ const App = () => {
   // wall's filter, focus and scroll already are.
   useEffect(() => {
     try {
-      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, app: place === "app" ? appOpen : null, partner: place === "partner" ? partnerOpen : null, views: viewsOpen, sideTab, calendar: checkbacksOpen, sideFeed }));
+      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, app: place === "app" ? appOpen : null, partner: place === "partner" ? partnerOpen : null, views: viewsOpen, mode: sessionMode, sideTab, calendar: checkbacksOpen, sideFeed }));
     } catch { /* private window */ }
-  }, [place, appOpen, viewsOpen, sideTab, checkbacksOpen, sideFeed]);
+  }, [place, appOpen, viewsOpen, sessionMode, sideTab, checkbacksOpen, sideFeed]);
   const schedTab = sideTab === "calendar";
   const setSchedTab = (on: boolean) => setSideTab(on ? "calendar" : null);
   // The session header's height: a tab's page sits under it.
@@ -5078,10 +5084,6 @@ const App = () => {
   // Views, the session it shows; on the wall, the engaged tile; full
   // screen, the session on screen.
   const wallUnder = !session || switcherOpen;
-  // Full screen, a session is a set of TABS — Terminal, Views, Calendar,
-  // more to come — each a different kind of thing the session has. Tabs
-  // are kinds, never documents: results open one at a time in Views'
-  // reader, not a tab each (that would be the browser's job, redone).
   const sessionTabs = railDocked && !!session && !switcherOpen && isEmbeddedInHop();
   const schedTabNow = sessionTabs && schedTab && !placePage;
   const feedTabNow = sessionTabs && !placePage && !viewsPage && (sideTab === "briefing" || sideTab === "pulse") ? sideTab : null;
@@ -5108,17 +5110,28 @@ const App = () => {
   // should not discard a draft, filter or the conversation being read.
   const chatSide = sideFeedNow?.kind === "chat" ? sideFeedNow : null;
   const foldedChat = !railDocked && sideFeed?.kind === "chat" && sessionKeyOf(sideFeed.session) === currentKey;
-  const chatPage = !wallUnder && !placePage && !viewsPage && isEmbeddedInHop() && (sideTab === "chat" || foldedChat);
+  const chatPage = !wallUnder && !placePage && !viewsPage && !schedTabNow && !feedTabNow && !answersTabNow &&
+    isEmbeddedInHop() && !chatSide && (sessionMode === "chat" || foldedChat);
   const chatTabNow = sessionTabs && chatPage;
-  const chatKey = chatSide ? chatSide.session || sessionKeyOf(selectedRoom) : chatPage ? currentKey : null;
-  const dismissChat = () => {
+  const visibleChatKey = chatSide ? sessionKeyOf(chatSide.session || selectedRoom) : chatPage ? currentKey : null;
+  // Preserve the reader and its scroll position for this session alone.
+  // A hidden reader is inert and does not poll.
+  const [lastChatKey, setLastChatKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (visibleChatKey) setLastChatKey(visibleChatKey);
+    else if (lastChatKey !== currentKey) setLastChatKey(null);
+  }, [visibleChatKey, currentKey, lastChatKey]);
+  const chatKey = visibleChatKey ?? (lastChatKey === currentKey ? currentKey : null);
+  const chooseMode = (next: SessionMode) => {
     if (chatSide || foldedChat) setSideFeed(null);
-    else setSideTab(null);
-  };
-  const closeChat = () => {
-    dismissChat();
+    if (viewsPage) setViewsOpen(null);
+    setSideTab(null);
+    setSessionMode(next);
     if (!wallUnder && !touchKeyboard) focusTerminalSoon();
   };
+  const closeChat = () => chooseMode("terminal");
+  const modeSwitch = session && !switcherOpen && isEmbeddedInHop() && (sessionTabs || !chatPage)
+    ? <SessionModeSwitch mode={chatSide ? "terminal" : sessionMode} onChange={chooseMode} /> : null;
   // This session was stopped with "Stop & park" and is not running.
   const parkedHere = !!currentKey && !!currentInfo && !!(currentInfo.parked || currentInfo.archived) && !currentInfo.active;
   // A session picked in the sidebar, opened where the page is.
@@ -5152,12 +5165,6 @@ const App = () => {
   // phone, no sidebar) a pill in its header, there however much it has done
   // since.
   const answersHere = currentInfo?.answersUnread || 0;
-  const chatPill = session && !sessionTabs && isEmbeddedInHop() ? (
-    <button type="button" className={isMobile ? "chat-toggle-pill" : "topbar-sessions-btn"} title="Open Chat"
-            onClick={() => setSideTab("chat")}>
-      Chat
-    </button>
-  ) : null;
   const answerPill = session && !sessionTabs && answersHere > 0 ? (
     <button type="button" className="answer-pill" title="Its reply to your question, kept until you read it"
             onClick={() => openAnswers(currentInfo!.internalName || currentInfo!.name)}>
@@ -5227,6 +5234,7 @@ const App = () => {
   // Briefing, Pulse or Calendar from its page or tab into the column (a
   // tab keeps to its session, a place shows everything), and back.
   const feedToSide = (kind: SideFeed["kind"], scope: string | null) => {
+    if (kind === "chat") setSessionMode("terminal");
     setPlace(null);
     setSideTab(null);
     setSideFeed({ kind, session: scope });
@@ -5234,7 +5242,7 @@ const App = () => {
   const feedToPage = (f: SideFeed) => {
     toPageRef.current = true;
     setSideFeed(null);
-    if (f.kind === "chat") { setSideTab("chat"); return; }
+    if (f.kind === "chat") { setSideTab(null); setSessionMode("chat"); return; }
     if (f.session && sessionTabs && sessionKeyOf(f.session) === currentKey) setSideTab(f.kind);
     else { if (f.kind === "answers") setAnswersScope(f.session); setPlace(f.kind); }
   };
@@ -5485,6 +5493,7 @@ const App = () => {
     setPlace(null);
     setSideTab(null);
     setSchedTab(false);
+    setSessionMode("terminal");
     goToSession(key);
     focusTerminalSoon();
   };
@@ -5711,7 +5720,11 @@ const App = () => {
 
   return (
     <div className={"app" + (railDocked ? " rail-docked" : "") + (sideNow ? " views-side" : "")}
-         style={railDocked ? ({ "--rail-w": `${railWidth}px`, "--views-w": `${viewsSideW}px`, "--topbar-h": `${topbarH}px` } as CSSProperties) : undefined}>
+         style={railDocked ? ({
+           "--rail-w": sideNow ? `min(${railWidth}px, 100vw - 700px)` : `${railWidth}px`,
+           "--views-w": `min(${viewsSideW}px, 100vw - var(--rail-w) - 360px)`,
+           "--topbar-h": `${topbarH}px`
+         } as CSSProperties) : undefined}>
       {switchHud && (() => {
         const curKey = session?.room ?? sessionLabel;
         const SLOT = 152; // card 140 + gap 12; must match .switch-hud CSS
@@ -5768,13 +5781,9 @@ const App = () => {
             </div>
           )}
           {answerPill}
+          {modeSwitch}
           {sessionTabs && (
             <nav className="session-tabs" role="tablist" aria-label="Session">
-              <button type="button" role="tab" aria-selected={!viewsPage && !schedTabNow && !feedTabNow && !answersTabNow && !chatTabNow}
-                      onClick={() => { setSideTab(null); if (viewsPage) setViewsOpen(null); focusTerminalSoon(); }}>Terminal</button>
-              <button type="button" role="tab" aria-selected={chatTabNow || sideFeedNow?.kind === "chat"}
-                      title="Structured Chat / GUI view of this session's conversation"
-                      onClick={() => { setSideTab("chat"); if (viewsPage) setViewsOpen(null); }}>Chat</button>
               <button type="button" role="tab" aria-selected={viewsPage || viewsSideNow}
                       title={`This session's results (${isMacPlatform ? "⌘⇧V" : "Views"})`}
                       onClick={() => {
@@ -5842,7 +5851,7 @@ const App = () => {
           ))}
           {sortedPresence.length === 0 && <span className="presence-empty">No viewers yet</span>}
         </div>
-        {isMobile && chatPill}
+        {isMobile && modeSwitch}
         {!isMobile && session && isEmbeddedInHop() && (
           <div className="topbar-actions">
             {/* Docked, the sidebar is always there and "All sessions" is
@@ -5866,7 +5875,7 @@ const App = () => {
               Sessions
               <kbd>{isMacPlatform ? "⌘K" : "⌃⇧K"}</kbd>
             </button>
-            {chatPill}
+            {modeSwitch}
             </>)}
             {/* Docked, results are the sidebar's Views (this session is a
                 filter there); the per-session button is for narrow windows. */}
@@ -6091,7 +6100,7 @@ const App = () => {
                 {currentInfo && <SessionActivity session={currentInfo} className="phone-term-time" compact />}
                 {isEmbeddedInHop() && <span className="phone-term-caret" aria-hidden="true">▾</span>}
               </button>
-              {chatPill}
+              {modeSwitch}
               {answerPill}
               <span className="phone-term-divider" aria-hidden="true" />
               <button type="button" className="phone-term-btn" aria-label="Open menu" onClick={() => setDrawerOpen(true)}>
@@ -6804,7 +6813,6 @@ const App = () => {
             // From Views: back to where you were, on the selected session.
             if (viewsPage || placePage) { backToSessions(); return; }
             // On a session's other tab: its terminal, as from its Views.
-            if (chatPage) { closeChat(); return; }
             if (schedTabNow || feedTabNow || answersTabNow) { setSideTab(null); focusTerminalSoon(); return; }
             // Full screen: out to the wall (a column beside stays). On the
             // wall already: nothing to do.
@@ -6832,13 +6840,12 @@ const App = () => {
         const info = chatSide ? sessions.find((x) => (x.internalName || x.name) === chatKey) : currentInfo;
         return (
           <ChatView key={"chat-" + chatKey} session={chatKey} sessionLabel={chatSide ? info?.displayName || chatKey : sessionLabel}
-                    placement={chatSide ? "side" : chatTabNow ? "tab" : "sheet"}
+                    placement={chatSide ? "side" : sessionTabs ? "tab" : "sheet"} hidden={!visibleChatKey}
                     queued={info?.queued} queuedCount={info?.queuedCount} onQueueOp={queueOp}
                     onToggleSide={() => chatSide ? feedToPage(chatSide) : feedToSide("chat", chatKey)}
                     onResizeSide={resizeViewsSide} onOpenTerminal={closeChat} onClose={closeChat}
                     onOpenView={(s, item) => {
                       if (chatSide) { setViewsOpen({ session: s, item, side: true }); return; }
-                      dismissChat();
                       setViewsOpen({ session: s, item, page: chatTabNow && !viewsSide });
                     }}
                     onSent={() => { void fetchSessions({ showLoading: false }); }} />

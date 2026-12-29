@@ -72,10 +72,23 @@ const checkChat = async (browser) => {
     window.__HOP_SESSION__ = { room: "chat-test", name: "Reader", wsUrl: "/ws" };
     sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
   });
+  let olderLoads = 0;
   await page.route("**/api/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/api/sessions/chat" && url.searchParams.has("before")) {
+      olderLoads++;
+      return route.fulfill({ json: { ok: true, older: null, hasMore: false, items: [
+        { id: "earlier", kind: "user", at: 0, text: "Explain the earlier result" },
+        { id: "detail", kind: "assistant", at: 0, markdown: "This run used a cold cache. ".repeat(120) },
+        { id: "automatic", kind: "user", at: 0, origin: "checkback", text: "[hop check-back] [test-watch] Check the comparison." }
+      ] } });
+    }
+    if (path === "/api/sessions/chat" && url.searchParams.has("rev")) {
+      return route.fulfill({ json: { ok: true, rev: "1", unchanged: true } });
+    }
     if (path === "/api/sessions/chat") return route.fulfill({ json: {
-      ok: true, rev: "1", agent: "codex", phase: "done", transcriptFound: true, totalItems: items.length, items
+      ok: true, rev: "1", agent: "codex", phase: "done", transcriptFound: true, totalItems: items.length, items, older: "previous", hasMore: true
     } });
     return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
   });
@@ -102,11 +115,32 @@ const checkChat = async (browser) => {
     await seesSection();
     assert.equal(await draft.inputValue(), "Unsent draft");
   }
-  await page.getByRole("tab", { name: "Terminal" }).click();
+  const mode = (name) => page.getByRole("group", { name: "Session mode" }).getByRole("button", { name, exact: true });
+  assert.equal(await mode("Chat").getAttribute("aria-pressed"), "true");
+  await mode("Terminal").click();
+  assert.equal(await mode("Terminal").getAttribute("aria-pressed"), "true");
   await page.waitForFunction(() => window.__hay.terminal.textarea === document.activeElement);
   await page.setViewportSize({ width: 900, height: 720 });
-  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await mode("Chat").click();
   await page.locator(".chat-view.sheet").waitFor();
+  await seesSection();
+  assert.equal(await draft.inputValue(), "Unsent draft");
+  const question = page.locator('[data-chat-id="question"]');
+  const before = await question.evaluate((row) => {
+    row.parentElement.scrollTop = 16;
+    return row.getBoundingClientRect().top;
+  });
+  await page.locator('[data-chat-id="earlier"]').waitFor({ state: "attached" });
+  assert.equal(olderLoads, 1);
+  assert.ok(Math.abs(await question.evaluate((row) => row.getBoundingClientRect().top) - before) < 2);
+  await page.getByRole("button", { name: "Chapters" }).click();
+  const chapters = page.getByRole("listbox", { name: "Jump to chapter" });
+  assert.equal(await chapters.getByRole("option").count(), 2);
+  await chapters.getByRole("option", { name: /Explain the earlier result/ }).click();
+  await page.waitForFunction(() => document.querySelector(".chat-feed").scrollTop < 15);
+  await page.reload();
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(), "Unsent draft");
   await page.close();
 };
 

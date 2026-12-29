@@ -6,6 +6,27 @@ const os = require('node:os');
 const path = require('node:path');
 const chat = require('../lib/session-chat');
 
+test('chat distinguishes a live decision from the last notification without reading unrelated screens', async () => {
+    const now = Date.now();
+    const ask = { type: 'question', at: now - 2000, message: 'Which build?' };
+    const activity = { turnAt: now - 10_000, promptAt: now - 5000 };
+    const noRead = () => assert.fail('unrelated screen read');
+    for (const skip of [null, { ...ask, type: 'notify' }, { ...ask, type: 'notification' },
+        { ...ask, at: null }, { ...ask, at: now - 6000 }]) {
+        assert.equal(await chat.pendingChatAsk(skip, activity, noRead, now), null);
+    }
+    assert.equal(await chat.pendingChatAsk(ask, { turnAt: now }, noRead, now), null);
+    const read = (state, working) => () => ({ state, working });
+    assert.equal(await chat.pendingChatAsk(ask, activity, read({ found: true }), now), null);
+    assert.equal(await chat.pendingChatAsk(ask, activity, read({}, true), now), null);
+    for (const type of ['permission', 'question', 'permission_prompt', 'plan', 'elicitation_dialog']) {
+        const pending = await chat.pendingChatAsk({ ...ask, type }, activity, read({ menu: true }), now);
+        assert.deepEqual(pending, { type, reason: 'Which build?', at: ask.at });
+    }
+    assert.equal(await chat.pendingChatAsk(ask, activity, () => null, now + 3600_000), null);
+    assert.ok(await chat.pendingChatAsk(ask, activity, read({ menu: true }), now + 3600_000));
+});
+
 test('parses Claude Code transcript: user, thinking, tool_use + tool_result diff, assistant, views, origins', () => {
     const lines = [
         JSON.stringify({
@@ -246,4 +267,44 @@ test('Chat keeps generated message IDs stable as the byte window advances', () =
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('older pages keep each prompt once across byte boundaries and concurrent appends', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-pages-'));
+    const file = path.join(dir, 'rollout-demo.jsonl');
+    const line = (text) => JSON.stringify({ type: 'response_item', payload: {
+        type: 'message', role: 'user', content: [{ text }]
+    } }) + '\r\n';
+    const prompts = Array.from({ length: 65 }, (_, i) => 'Check 項目 ' + i);
+    try {
+        for (const maxBytes of [248, 529, 683, 4850, 20000]) {
+            fs.writeFileSync(file, prompts.map(line).join(''));
+            const read = (before) => chat.readSessionChat(file, { maxBytes, before, limit: 3 });
+            let page = read();
+            const seen = page.items;
+            const cursor = page.older;
+            assert.ok(cursor);
+            fs.appendFileSync(file, line('New question'));
+            for (let i = 0; page.older && i < 80; i++) {
+                page = read(page.older);
+                assert.ok(page.items.length <= 3);
+                seen.unshift(...page.items);
+            }
+            assert.equal(page.hasMore, false);
+            assert.deepEqual(seen.map((m) => m.text), prompts);
+            assert.equal(new Set(seen.map((m) => m.id)).size, seen.length);
+            assert.equal(read('invalid').expired, true);
+            fs.writeFileSync(file, '');
+            assert.equal(read(cursor).expired, true);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('chat attributes tagged check-backs to automation and keeps the original text', () => {
+    const text = '[hop check-back] [build-watch] Read the test results';
+    const message = chat.parseTranscriptLines([JSON.stringify({ type: 'USER_INPUT', content: text })]).items[0];
+    assert.equal(message.origin, 'checkback');
+    assert.equal(message.text, text);
 });

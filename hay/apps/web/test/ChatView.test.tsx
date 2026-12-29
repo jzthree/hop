@@ -24,6 +24,8 @@ const SAMPLE: ChatSnapshot = {
   ]
 };
 
+beforeEach(() => sessionStorage.clear());
+
 describe("ChatView", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -226,7 +228,8 @@ describe("ChatView", () => {
     fireEvent.click(moreBtn);
     expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
 
-    expect(screen.getByText("Waiting for your input")).toBeInTheDocument();
+    expect(screen.getByText("Question in Terminal")).toBeInTheDocument();
+    expect(screen.getByText("Allow running rm -rf?")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Answer in Terminal"));
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);
 
@@ -515,5 +518,120 @@ describe("Reading a conversation", () => {
       fireEvent.click(screen.getByRole("button", { name: "Copy reply" }));
       expect(writeText).toHaveBeenLastCalledWith(reply.kind === "assistant" && reply.markdown);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("Session modes and reading history", () => {
+  const show = (session: string, initial: ChatSnapshot = SAMPLE) =>
+    render(<ChatView key={session} session={session} sessionLabel={session} placement="sheet" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+  const box = (session: string) => screen.getByRole("textbox", { name: "Message " + session });
+
+  it("remembers each draft separately and recalls only personal prompts from an empty input", () => {
+    const data: ChatSnapshot = { ...SAMPLE, items: [
+      ...SAMPLE.items, { id: "auto", at: 0, kind: "user", text: "Scheduled work", origin: "loop" },
+      { id: "other", at: 0, kind: "user", text: "Instruction", origin: "agent" }
+    ] };
+    const first = show("a", data);
+    const draft = "  A draft\nsecond line  ";
+    fireEvent.change(box("a"), { target: { value: draft } });
+    fireEvent.keyDown(box("a"), { key: "ArrowUp" });
+    expect(box("a")).toHaveValue(draft);
+    first.unmount();
+    const second = show("b");
+    expect(box("b")).toHaveValue("");
+    fireEvent.change(box("b"), { target: { value: "A different note" } });
+    second.unmount();
+    show("a", data);
+    expect(box("a")).toHaveValue(draft);
+    fireEvent.change(box("a"), { target: { value: "" } });
+    fireEvent.keyDown(box("a"), { key: "ArrowUp" });
+    expect(box("a")).toHaveValue("Check why tests fail");
+    fireEvent.keyDown(box("a"), { key: "ArrowDown" });
+    expect(box("a")).toHaveValue("");
+  });
+
+  it("keeps an unconfirmed send through a remount, without overwriting a new draft", async () => {
+    let resolve!: (r: unknown) => void;
+    const delayed = new Promise((done) => { resolve = done; });
+    const send = vi.fn().mockReturnValueOnce(delayed).mockResolvedValueOnce({ ok: true, json: async () => ({ status: "sent" }) });
+    vi.stubGlobal("fetch", send);
+    try {
+      const first = show("a");
+      fireEvent.change(box("a"), { target: { value: "Original" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(box("a")).toHaveValue("");
+      expect(Object.values(sessionStorage)).toContain("Original");
+      first.unmount();
+      const second = show("a");
+      fireEvent.change(box("a"), { target: { value: "Follow-up" } });
+      resolve({ ok: true, json: async () => ({}) });
+      await waitFor(() => expect(box("a")).toHaveValue("Original\nFollow-up"));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(Object.values(sessionStorage)).toHaveLength(0));
+      second.unmount();
+      show("a");
+      expect(box("a")).toHaveValue("");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("shows the actual decision with a specific action, and hides a generic stale notification", () => {
+    const first = show("demo", { ...SAMPLE, pendingAsk: { type: "permission", at: Date.now(), reason: "Run the test suite?" } });
+    expect(screen.getByText("Approval requested")).toBeVisible();
+    expect(screen.getByText("Run the test suite?")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review in Terminal" })).toBeVisible();
+    first.unmount();
+    show("demo", { ...SAMPLE, pendingAsk: { at: 1, reason: "Waiting for input" } });
+    expect(screen.queryByText("Waiting for input")).toBeNull();
+    expect(screen.queryByText("Answer in Terminal")).toBeNull();
+  });
+
+  it("renders check-back labels separately, keeps them searchable, and lists only personal chapters", () => {
+    const data: ChatSnapshot = { ...SAMPLE, items: [
+      { id: "a", at: 1, kind: "user", text: "First question" },
+      { id: "r", at: 2, kind: "assistant", markdown: "First **reply**" },
+      { id: "b", at: 3, kind: "user", origin: "agent", text: "[hop check-back] [report-watch] Read the report." },
+      { id: "c", at: 4, kind: "user", origin: "loop", text: "[review] Periodic job" },
+      { id: "d", at: 5, kind: "user", origin: "you", text: "[Reply on view example] Second question" }
+    ] };
+    const { container } = show("demo", data);
+    expect(screen.getByText("Check-back")).toBeVisible();
+    expect(screen.getByText("report-watch")).toHaveClass("chat-prompt-tag");
+    expect(screen.getByText("Read the report.")).toBeVisible();
+    expect(container.querySelector(".chat-feed")).not.toHaveTextContent("[hop check-back]");
+    fireEvent.click(screen.getByRole("button", { name: "Chapters" }));
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]).toHaveTextContent("First question");
+    expect(options[0]).toHaveTextContent("First reply");
+    expect(options[1]).toHaveAttribute("aria-current", "location");
+    expect(options[1]).toHaveTextContent("[Reply on view example] Second question");
+    fireEvent.click(options[0]);
+    expect(container.querySelector(".chat-picked")).toHaveTextContent("First question");
+    fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "report-watch" } });
+    expect(screen.getByRole("option")).toHaveTextContent("Read the report.");
+  });
+
+  it("renders data as properties and tables, including tools, search previews and queued messages", () => {
+    const payload = JSON.stringify({ running_jobs: 12 });
+    const reply = JSON.stringify([{ question: "Keep which?", answer: "Both", questionItemId: "private-route" }]);
+    const data: ChatSnapshot = { ...SAMPLE, queued: [{ message: payload, id: "preview" }], items: [
+      { id: "a", at: 1, kind: "user", text: "<send_user_message_question_reply>\n" + reply + "\n</send_user_message_question_reply>" },
+      { id: "t", at: 2, kind: "tool", name: "run", label: "Checked " + payload, input: { source_dir: "src" }, status: "done", output: payload },
+      { id: "b", at: 3, kind: "assistant", markdown: "## Results\n\n" + JSON.stringify([{ task: "One" }, { task: "Two" }]) }
+    ] };
+    const { container } = show("demo", data);
+    expect(screen.getByText("Both").tagName).toBe("DD");
+    expect(screen.getByRole("table")).toHaveTextContent("TaskOneTwo");
+    fireEvent.click(screen.getByRole("button", { name: /Checked/ }));
+    expect(screen.getByText("Source dir")).toBeVisible();
+    expect(screen.getByText("Running jobs")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(screen.getByRole("textbox", { name: "Replace queued message" })).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
+    expect(screen.getByRole("option")).toHaveTextContent("Keep which?");
+    expect(container.textContent).not.toMatch(/private-route|questionItemId|[{}]|send_user_message_question_reply/);
+    expect(container.querySelector('[title*="{"]')).toBeNull();
   });
 });

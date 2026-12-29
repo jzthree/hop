@@ -5,6 +5,7 @@ import { partnerKey, partnerNote, type Partner } from "../utils/partnerRoster";
 import type { AgentMessage } from "../utils/messageThreads";
 import { relativeTime } from "../utils/switcherModel";
 import { ChatView } from "./ChatView";
+import { SessionModeSwitch } from "./SessionMode";
 import { PartnerCalendar, PartnerPulse, PartnerScreen, PartnerViews, lookUrl } from "./PartnerLook";
 import type { ITheme } from "@xterm/xterm";
 
@@ -34,7 +35,7 @@ type Props = {
 };
 const AGENT: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 type Tab = "terminal" | "chat" | "messages" | "views" | "calendar" | "pulse";
-const TABS: [Tab, string][] = [["terminal", "Terminal"], ["chat", "Chat"], ["views", "Views"], ["calendar", "Calendar"], ["pulse", "Pulse"], ["messages", "Messages"]];
+const TABS: [Tab, string][] = [["views", "Views"], ["calendar", "Calendar"], ["pulse", "Pulse"], ["messages", "Messages"]];
 const drafts = new Map<string, string>();
 const POLL_MS = 5000;
 
@@ -129,8 +130,11 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
       </header>
       {them?.about && <p className="partner-chat-about">{them.about}</p>}
       {canView && (
-        <div className="partner-tabs" role="tablist" aria-label={`What to see of ${name}`}>
-          {TABS.map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => { setTab(k); if (k === "views") setPage(null); }}>{label}</button>)}
+        <div className="partner-modes">
+          <SessionModeSwitch mode={tab === "terminal" || tab === "chat" ? tab : null} onChange={setTab} />
+          <div className="partner-tabs" role="tablist" aria-label={`What to see of ${name}`}>
+            {TABS.map(([k, label]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => { setTab(k); if (k === "views") setPage(null); }}>{label}</button>)}
+          </div>
         </div>
       )}
       {tab === "terminal" && <PartnerScreen key={id} id={id} theme={terminalTheme} />}

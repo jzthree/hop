@@ -290,6 +290,25 @@ after(async () => {
   if (tempDir) await fs.rm(tempDir, { recursive: true, force: true });
 });
 
+test('a new terminal is live on the first poll even when the previous room list is warm', async () => {
+  // Let any earlier snapshot expire, then fetch one right before creating.
+  await delay(350);
+  const before = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+  assert.equal(before.status, 200);
+  const created = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', {
+    name: 'first-poll', cwd: tempDir
+  }, userHeaders);
+  assert.equal(created.status, 200);
+  try {
+    const after = await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions');
+    const entry = after.data.sessions.find(s => s.internalName === created.data.sessionName);
+    assert.equal(entry?.live, true);
+  } finally {
+    await requestJson(state.port, state.sessionSecret, 'DELETE',
+      `/api/terminals/${created.data.id}?killSession=true`, null, userHeaders);
+  }
+});
+
 test('agent terminal create + stream', async () => {
   const res = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', {
     name: 'agent1',
@@ -861,7 +880,16 @@ test('bare token API creations default to agent origin', async () => {
 // crashed or forgetful agent otherwise parks an "agent" in the session's
 // presence forever. Needs a daemon with a short TTL, so this test relaunches
 // (declaration order puts it last; nothing later depends on daemon state).
-test('an idle agent terminal attach is reaped after the TTL', async () => {
+test('an idle agent terminal attach is reaped after the TTL', async (t) => {
+  // Later tests run CLI commands between writes to the same terminal.
+  // Leave the short idle timeout confined to this test, even on failure.
+  const previousEnv = daemonEnv;
+  t.after(async () => {
+    const current = state;
+    daemonEnv = previousEnv;
+    await stopDaemon(true);
+    await launchDaemon(current);
+  });
   const previousState = state;
   daemonEnv = {
     ...daemonEnv,

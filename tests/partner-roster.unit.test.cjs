@@ -60,3 +60,54 @@ test('names a partner gives its sessions carry no control or invisible character
     const [s] = clean([{ name: 'or\x1b]52;c;eA==\x07bit\u202e\u200b\n\x9bx', about: '\u2066a\x07' }]);
     assert.doesNotMatch(s.name + s.about, /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/);
 });
+
+test('one outgoing roster uses one runtime list and checks only shared live sessions', async () => {
+    const { sharedSessions } = require('../lib/partner-roster');
+    const shares = Array.from({ length: 90 }, (_, i) => ({ internalName: 's' + i, about: 'note ' + i, view: i === 2 }));
+    const entries = shares.map(({ internalName }, i) => ({ internalName, live: i !== 0, cwd: 'private' })).reverse();
+    entries.push({ internalName: 'unshared', live: true });
+    let lists = 0, checks = 0;
+    const rows = await sharedSessions({
+        shared: () => shares,
+        snapshot: async () => { lists++; return { entries }; },
+        phases: async active => {
+            checks++;
+            assert.equal(active.length, 89);
+            assert.ok(active.every(e => e.live && e.internalName !== 'unshared'));
+            return new Map([['s1', { agentPhase: 'working' }]]);
+        },
+        describe: id => ({ name: id, agent: 'codex' })
+    });
+    assert.equal(lists, 1);
+    assert.equal(checks, 1);
+    assert.deepEqual(rows.map(r => r.name), shares.map(s => s.internalName));
+    assert.deepEqual(rows[0], { name: 's0', about: 'note 0', agent: 'codex', running: false, presence: 'offline' });
+    assert.equal(rows[1].presence, 'busy');
+    assert.deepEqual(rows[2], { name: 's2', about: 'note 2', view: true, agent: 'codex', running: true, presence: 'free' });
+});
+
+test('no work for an empty roster, and changes to sharing while waiting are respected', async () => {
+    const { sharedSessions } = require('../lib/partner-roster');
+    assert.deepEqual(await sharedSessions({ shared: () => [] }), []);
+    let shares = [{ internalName: 'a' }, { internalName: 'b', view: true }, { internalName: 'c' }];
+    const rows = await sharedSessions({
+        shared: () => shares,
+        snapshot: async () => ({ entries: [{ internalName: 'b', live: true }] }),
+        phases: async () => {
+            shares = [{ internalName: 'b', about: 'changed' }, { internalName: 'c' }];
+            return new Map();
+        },
+        describe: id => id === 'c' ? null : { name: id, agent: null }
+    });
+    assert.deepEqual(rows, [{ name: 'b', about: 'changed', agent: null, running: true, presence: 'free' }]);
+});
+
+test('missing runtime still reports known shared sessions offline', async () => {
+    const { sharedSessions } = require('../lib/partner-roster');
+    const rows = await sharedSessions({
+        shared: () => [{ internalName: 'one', about: '' }],
+        snapshot: async () => { throw new Error('host stopped'); },
+        describe: () => ({ name: 'one', agent: null })
+    });
+    assert.deepEqual(rows, [{ name: 'one', about: '', agent: null, running: false, presence: 'offline' }]);
+});

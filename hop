@@ -20,7 +20,7 @@ const { generateSessionName, getThemeChoices, isValidTheme, DEFAULT_THEME } = re
 const webGuard = require('./lib/web-guard');
 const { AuthSessionStore, isSessionToken: isAuthSessionToken } = require('./lib/auth-sessions');
 const { HOST_TOKEN_HEADER, hostToken } = require('./lib/host-token');
-const { agentPhase, screenSaysWorking } = require('./lib/agent-phase');
+const { agentPhase, mayBeWorking, screenSaysWorking } = require('./lib/agent-phase');
 const { readCached } = require('./lib/read-cached');
 const { snapshotFromMetas, planRefiles, pruneList, snapshotFileName } = require('./lib/identity-snapshot');
 const recentlyClosed = require('./lib/recently-closed');
@@ -894,6 +894,7 @@ const keeperUpdate = require('./lib/keeper-update');
 const machines = require('./lib/machines').createMachines({ home: HOME_DIR, WebSocket, log: (m) => log(m, CYAN) });
 const sessionNamesLib = require('./lib/session-names');
 const partnersLib = require('./lib/partners');
+const partnerRosterLib = require('./lib/partner-roster');
 const partners = partnersLib.createPartners({ home: HOME_DIR });
 /** This hop's public address and the name it gives itself to partners. */
 function partnerSelf() {
@@ -906,13 +907,16 @@ function partnerSelf() {
 const partnerLink = require('./lib/partner-link').createPartnerLink({
     partners, home: HOME_DIR, self: partnerSelf, log: (m) => log(m, CYAN),
     // The sessions shared with a partner, as it may see them.
-    listShared: async (partner) => (await Promise.all(partners.sharedFor(partner).map(async (x) => {
-        const cfg = getEffectiveSessionConfig(x.internalName);
-        if (!cfg) return null;
-        const { entry, phase } = await sessionEntryAndPhase(x.internalName).catch(() => ({}));
-        const running = !!(entry && entry.live === true);
-        return { name: getSessionDisplayName(x.internalName) || x.internalName, about: x.about, ...(x.view ? { view: true } : {}), agent: sessionAgentKind(x.internalName) || null, running, presence: !running ? 'offline' : phase === 'working' ? 'busy' : 'free' };
-    }))).filter(Boolean),
+    listShared: (partner) => partnerRosterLib.sharedSessions({
+        shared: () => partners.sharedFor(partner),
+        snapshot: listAllSessionEntriesRuntimeFirst,
+        phases: agentPhaseFieldsForAll,
+        describe: (id) => {
+            const cfg = getEffectiveSessionConfig(id);
+            if (!cfg) return null;
+            return { name: cfg.displayName || getSessionDisplayName(id) || id, agent: sessionAgentKind(id) || null };
+        }
+    }),
     view: (partner, input) => partnerView.answer(partnerViewSources, partner, input),
     // Its message: into a session shared with it, and a new sender's first one
     // only once this hop's person has seen it.
@@ -965,7 +969,7 @@ const partnerViewSources = {
 const partnerReader = partnerView.createReader({ call: (partner, body) => partnerLink.call(partner, '/view', body), dir: path.join(HOME_DIR, 'partner-pages') });
 // Their sessions as last heard, for the session list (lib/partner-roster.js).
 const PARTNER_ROSTER_FILE = path.join(HOME_DIR, 'partner-roster.json');
-const partnerRoster = require('./lib/partner-roster').createRoster({
+const partnerRoster = partnerRosterLib.createRoster({
     partners,
     safety: (fp) => partnerLink.safetyNumber(fp),
     ask: async (name) => {
@@ -6614,8 +6618,7 @@ function screenWorkingOf(internalName) {
     if (hit && now - hit.t < 4000) return hit.p;
     const p = (async () => {
         try {
-            const hostRes = await callExternalHayHostApi(`/rooms/${encodeURIComponent(internalName)}/serialized`);
-            const raw = hostRes?.data?.data;
+            const raw = (await readComposerScreen(internalName))?.data;
             if (typeof raw !== 'string' || !raw) return null;
             return screenSaysWorking(stripAnsiForSearch(raw));
         } catch (e) { return null; }
@@ -6627,11 +6630,13 @@ function screenWorkingOf(internalName) {
 // Phase for every entry of a list, the screen consulted where it matters.
 async function screenVerdictsFor(entries) {
     const verdicts = new Map();
-    await Promise.all(entries.map(async (s) => {
-        if (!s.agent) return;
-        if (agentPhaseFields(s).agentPhase !== 'working') return;
-        verdicts.set(s.internalName, await screenWorkingOf(s.internalName));
-    }));
+    const checks = [];
+    for (const s of entries) {
+        if (!s.agent || !mayBeWorking(s.lastActivityAt)) continue;
+        if (agentPhaseFields(s).agentPhase !== 'working') continue;
+        checks.push(screenWorkingOf(s.internalName).then(value => verdicts.set(s.internalName, value)));
+    }
+    await Promise.all(checks);
     return verdicts;
 }
 async function agentPhaseFieldsForAll(entries) {
@@ -9072,9 +9077,9 @@ function codexRolloutRoots() {
  * record saw (CLAUDE_CONFIG_DIR at launch; null = default), else the one the
  * session was created with. Codex: CODEX_HOME from the session's env.
  */
-function sessionAgentHome(internalName, agent, config) {
+function sessionAgentHome(internalName, agent, config, claudeRecord) {
     if (agent === 'claude') {
-        const rec = readClaudeSessionRecord(internalName);
+        const rec = claudeRecord === undefined ? readClaudeSessionRecord(internalName) : claudeRecord;
         const dir = rec ? (rec.configDir || null) : (config?.env?.CLAUDE_CONFIG_DIR || null);
         return agentHomesLib.describeAgentHome(dir, 'claude', os.homedir());
     }
@@ -9170,10 +9175,11 @@ function tailModel(file) {
     agentModelCache.set(file, { size: st.size, model });
     return model;
 }
-function sessionAgentModel(internalName, agent) {
+function sessionAgentModel(internalName, source) {
+    const { agent } = source;
     try {
         if (agent === 'claude') {
-            const rec = readClaudeSessionRecord(internalName);
+            const rec = source.claude;
             if (!rec || !rec.sessionId) return null;
             let file = agentModelPathCache.get(rec.sessionId);
             if (file === undefined || (file && !fs.existsSync(file))) {
@@ -9185,14 +9191,14 @@ function sessionAgentModel(internalName, agent) {
         if (agent === 'antigravity') {
             // What its hooks last said (every hook payload names the model),
             // else the model its transcript says it was switched to.
-            const rec = readAgyRecord(internalName);
+            const rec = source.agy || readAgyRecord(internalName);
             if (!rec) return null;
             if (rec.model && rec.model !== 'auto') return rec.model;
             const file = trajectoryExtract.antigravityTranscript(rec.sessionId, { recorded: rec.transcriptPath, dataDir: AGY_DATA_DIR });
             return (file && agyTranscriptModel(file)) || rec.model || null;
         }
         if (agent === 'codex') {
-            const turn = readTurnInfo(internalName);
+            const turn = source.turn;
             if (!turn || !turn.sessionId) return null;
             let file = agentModelPathCache.get(turn.sessionId);
             if (file === undefined || (file && !fs.existsSync(file))) {
@@ -9206,23 +9212,31 @@ function sessionAgentModel(internalName, agent) {
 }
 /** The list's agent fields for one session: the tool, the account it runs as, the model. */
 function sessionAgentFields(internalName, config, foregroundProcess) {
-    const agent = sessionAgentKind(internalName, foregroundProcess);
+    // The record that identified the agent has the account or conversation
+    // too. Use it for this row only, without caching across hook updates.
+    const source = sessionAgentSource(internalName, foregroundProcess);
+    const agent = source.agent;
     return {
         agent,
-        agentHome: agent ? sessionAgentHome(internalName, agent, config) : null,
-        agentModel: agent ? sessionAgentModel(internalName, agent) : null
+        agentHome: agent ? sessionAgentHome(internalName, agent, config, source.claude) : null,
+        agentModel: agent ? sessionAgentModel(internalName, source) : null
     };
 }
 
-function sessionAgentKind(internalName, foregroundProcess = getRuntimeSessionMetadata(internalName)?.foregroundProcess) {
-    if (agyRecordIsCurrent(internalName)) return 'antigravity';
+function sessionAgentKind(internalName, foregroundProcess) {
+    return sessionAgentSource(internalName, foregroundProcess).agent;
+}
+
+function sessionAgentSource(internalName, foregroundProcess = getRuntimeSessionMetadata(internalName)?.foregroundProcess) {
+    const agy = agyRecordIsCurrent(internalName);
     // agy files its conversation only with the first prompt (its SessionStart
     // fires then), so a freshly started agy is known by its process until
     // that record lands — in time for a message queued into its first turn.
-    if (/^agy$/.test(String(foregroundProcess || '').trim())) return 'antigravity';
-    if (readClaudeSessionRecord(internalName)?.sessionId) return 'claude';
+    if (agy || /^agy$/.test(String(foregroundProcess || '').trim())) return { agent: 'antigravity', agy };
+    const claude = readClaudeSessionRecord(internalName);
+    if (claude?.sessionId) return { agent: 'claude', claude };
     const turn = readTurnInfo(internalName);
-    return turn ? turn.agent : null;
+    return { agent: turn?.agent || null, turn, claude };
 }
 
 /** A codex rollout by its session id: the id is in the file's name. */
@@ -16838,14 +16852,21 @@ function markExternalHayHostResponsive(host) {
 }
 
 async function ensureExternalHayHostReadyOnce() {
+    // A poll can join a check that started before the room list changed.
+    const cacheAtStart = reconcileCached;
     const existing = hayHostState || readHayHostStateFile();
     const inspectedExisting = await inspectExternalHayHosts();
     const relevantExisting = inspectedExisting.filter((entry) => hostBelongsToCurrentHome(entry, existing));
     const preferredExisting = choosePreferredHayHost(relevantExisting, existing);
     if (preferredExisting) {
-        return markExternalHayHostResponsive(preferredExisting);
+        // The health check already fetched every room. Share that exact
+        // inspection with this reconciliation, never with a later poll.
+        return { host: markExternalHayHostResponsive(preferredExisting), inspected: relevantExisting, cacheAtStart };
     }
+    return { host: await recoverExternalHayHost(existing) };
+}
 
+async function recoverExternalHayHost(existing) {
     let stateCleared = false;
     let watchdogKilledLiveHost = false;
     if (existing && isProcessAlive(existing.pid)) {
@@ -17101,7 +17122,7 @@ async function ensureExternalHayHostReadyOnce() {
 
 async function ensureExternalHayHostReady() {
     if (!isExternalTerminalBackend()) return null;
-    return await hayHostEnsureFlight.run(ensureExternalHayHostReadyOnce);
+    return (await hayHostEnsureFlight.run(ensureExternalHayHostReadyOnce)).host;
 }
 
 async function callExternalHayHostApi(apiPath, method = 'GET', body = null, timeoutMs = 2000) {
@@ -17242,6 +17263,11 @@ async function ensureExternalRuntimeSession(sessionName, cwd, displayName, opts 
         throw new Error(`Failed to start external session "${displayName || sessionName}": ${reason}`);
     }
 
+    // POST /rooms also attaches to an existing room. Keep the short cache
+    // for that case, but a new room must be live on the very next send.
+    if (reconcileInflight || !reconcileCached.value?.rooms?.some(r => r.id === sessionName)) {
+        reconcileCached = { at: 0, value: null };
+    }
     const room = response.data.room || {};
     const resolvedCwd = typeof room.cwd === 'string' && room.cwd ? room.cwd : effectiveConfig.cwd;
     rememberRuntimeSessionMetadata(sessionName, { ...effectiveConfig, cwd: resolvedCwd });
@@ -17295,9 +17321,13 @@ async function reconcileExternalRuntimeSessions() {
 async function reconcileExternalRuntimeSessionsUncached() {
     if (!isExternalTerminalBackend()) return { rooms: [], runtimeAvailable: false };
     const __r0 = Date.now();
-    await ensureExternalHayHostReady();
+    const { inspected, cacheAtStart = reconcileCached } = await hayHostEnsureFlight.run(ensureExternalHayHostReadyOnce);
     const __r1 = Date.now();
-    const rooms = await fetchExternalHayRuntimeRooms();
+    // After recovery the initial inspection was empty. Ask the new host.
+    const rooms = await fetchExternalHayRuntimeRooms(inspected);
+    // A room opened, closed or restarted while the host was answering.
+    // Discard the old list before it can remove the new room's metadata.
+    if (cacheAtStart !== reconcileCached) return reconcileExternalRuntimeSessionsUncached();
     const __r2 = Date.now();
     if (__r2 - __r0 > 200) log(`[perf] reconcile: ensure=${__r1-__r0}ms fetchRooms=${__r2-__r1}ms`, YELLOW);
     if (!Array.isArray(rooms)) {
@@ -25090,10 +25120,10 @@ async function callLocalApi(existingTunnel, apiPath, method = 'GET', body = null
     });
 }
 
-async function fetchExternalHayRuntimeRooms() {
+async function fetchExternalHayRuntimeRooms(inspected) {
     if (!isExternalTerminalBackend()) return null;
     const preferredHost = hayHostState || readHayHostStateFile();
-    const inspectedHosts = (await inspectExternalHayHosts())
+    const inspectedHosts = (inspected ?? await inspectExternalHayHosts())
         .filter((entry) => hostBelongsToCurrentHome(entry, preferredHost));
     if (inspectedHosts.length === 0) {
         return null;

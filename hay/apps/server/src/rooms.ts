@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { watchDarwinCwd } from "./darwinCwd";
 import { readlink } from "node:fs";
-import type { IPty } from "node-pty-prebuilt-multiarch";
+import type { IPty } from "@homebridge/node-pty-prebuilt-multiarch";
 import { clientMessageSchema, pickPresenceColor, safeParseClientMessage } from "hay-shared";
 import type { ClientMessage, PresenceClient, ServerMessage } from "hay-shared";
 import { ChunkRing } from "./chunkRing";

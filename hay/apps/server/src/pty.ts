@@ -1,6 +1,6 @@
 import os from "node:os";
 import { EventEmitter } from "node:events";
-import pty, { IPty } from "node-pty-prebuilt-multiarch";
+import pty, { IPty } from "@homebridge/node-pty-prebuilt-multiarch";
 import { applyShellIntegration } from "./shellIntegration";
 
 export type PtyFactoryOptions = {

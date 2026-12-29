@@ -37,6 +37,10 @@ Most users only need the npm install. Source install is mainly for development o
 npm install -g hop2
 ```
 
+Node 20 or newer, on macOS or Linux; no compiler needed. (Alpine is the
+exception: `apk add python3 make g++ bash`, then
+`npm_config_build_from_source=true npm install -g hop2`.)
+
 That installs the **nightly** — a build from the latest green `main`, which
 is usually what you want here since almost every commit is a fix. To hold
 still on a version that was deliberately cut and used:

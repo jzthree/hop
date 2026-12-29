@@ -87,11 +87,21 @@ jobs:
         if: env.SKIP != '1'
         run: npm ci || npm install
 
+      # The package carries hop built (hay-web, and the terminal server and
+      # CLI): nobody who installs it needs a compiler or this source.
+      - name: Build
+        if: env.SKIP != '1'
+        run: npm --prefix hay ci && npm run build
+
       # Gate: the nightly ships only if main is green. This is the whole
       # safety story for @next, so it runs BEFORE the version is chosen.
       - name: Test
         if: env.SKIP != '1'
         run: npm test
+
+      - name: Install it on a bare machine
+        if: env.SKIP != '1'
+        run: bash tests/install-smoke.sh
 
       - name: Choose the version and channel
         if: env.SKIP != '1'

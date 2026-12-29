@@ -103,7 +103,18 @@ let hayHostDiscoveryCache = { expiresAt: 0, hosts: [] };
 
 function ensureHayBuilt() {
     if (didBuildHay) return;
-    if (!fs.existsSync(HAY_ROOT)) return;
+    // Installed from npm: it comes built (hay-web, and the server and CLI in
+    // hay/apps), without the source to build from.
+    if (!fs.existsSync(path.join(HAY_ROOT, 'apps/server/src'))) {
+        // Alpine: the terminal library's ready-made file is for other Linuxes
+        // and crashes there. Compiled on the machine, it works.
+        if (fs.existsSync('/etc/alpine-release')
+            && ![__dirname, path.join(__dirname, '..', '..')].some((d) => fs.existsSync(path.join(d, 'node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node')))) {
+            console.error('On Alpine, hop has to be compiled when it is installed:\n  apk add python3 make g++ bash\n  npm_config_build_from_source=true npm install -g hop2');
+            process.exit(1);
+        }
+        return;
+    }
     const webDistDir = path.join(HAY_ROOT, 'apps/web/dist');
     const serverDistFile = path.join(HAY_ROOT, 'apps/server/dist/lib.js');
     const cliDistFile = path.join(HAY_ROOT, 'apps/cli/dist/index.js');
@@ -7576,7 +7587,7 @@ const SIGNIN_DIR = path.join(USAGE_PROBE_DIR, 'signin');
 let signInJob = null;
 let signInPty = null;
 function signInPtyLib() {
-    if (!signInPty) signInPty = require('node-pty-prebuilt-multiarch');
+    if (!signInPty) signInPty = require('@homebridge/node-pty-prebuilt-multiarch');
     return signInPty;
 }
 /** What the page sees of a sign-in. */
@@ -26837,7 +26848,7 @@ async function main() {
             ? ok('2FA secret configured')
             : warn('2FA secret not yet created (created on first start)');
 
-        const webOk = fs.existsSync(path.join(HAY_ROOT, 'apps/web/dist/index.html'));
+        const webOk = fs.existsSync(path.join(HAY_WEB_DIR, 'index.html'));
         const serverOk = fs.existsSync(path.join(HAY_ROOT, 'apps/server/dist/lib.js'));
         const cliOk = fs.existsSync(path.join(HAY_ROOT, 'apps/cli/dist/index.js'));
         if (webOk && serverOk && cliOk) {

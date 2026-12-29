@@ -1,0 +1,3 @@
+# npm reads this instead of .gitignore, which leaves out the built dist
+# folders the package needs. What ships is listed in ../package.json "files".
+node_modules

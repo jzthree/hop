@@ -5,7 +5,7 @@
 // place, restarting the host restarts NOTHING the agents run in.
 import net from "node:net";
 import { execFile } from "node:child_process";
-import type { IPty } from "node-pty-prebuilt-multiarch";
+import type { IPty } from "@homebridge/node-pty-prebuilt-multiarch";
 import { resolveSpawn, type PtyFactory, type PtyFactoryOptions } from "./pty";
 
 type Listener<T> = (v: T) => void;

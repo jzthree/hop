@@ -37,14 +37,13 @@ const RING_BYTES = Number(process.env.HOP_PTY_KEEPER_RING) > 0 ? Number(process.
 
 const ptyLib = (() => {
     const candidates = [
-        path.join(__dirname, '..', 'hay', 'node_modules', 'node-pty-prebuilt-multiarch'),
-        path.join(__dirname, '..', 'node_modules', 'node-pty-prebuilt-multiarch'),
-        'node-pty-prebuilt-multiarch'
+        path.join(__dirname, '..', 'hay', 'node_modules', '@homebridge', 'node-pty-prebuilt-multiarch'),
+        '@homebridge/node-pty-prebuilt-multiarch'
     ];
     for (const c of candidates) {
         try { return require(c); } catch (e) { /* next */ }
     }
-    throw new Error('node-pty-prebuilt-multiarch not found');
+    throw new Error('@homebridge/node-pty-prebuilt-multiarch not found');
 })();
 
 const log = (m) => process.stdout.write(`[${new Date().toISOString()}] [pty-keeper] ${m}\n`);

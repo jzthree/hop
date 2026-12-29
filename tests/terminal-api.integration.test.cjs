@@ -2246,6 +2246,10 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   await until(async () => (await got()).includes('untangle me please'), 20000, 'the message sent on its own');
   assert.equal((await got()).filter((l) => l.startsWith('untangle me please')).length, 1, 'sent once, without the typing');
   await until(async () => (await box()) === 'o', 8000, 'the typing back in the box');
+  // The fake agent redraws before Hop verifies the restored draft. Clearing
+  // it early leaves this delivery pending ahead of the menu check below.
+  await until(async () => (await queued()).length === 0, 8000, 'Hop to confirm the untangled delivery');
+  assert.deepEqual(await setAside(), [], 'the restored typing is no longer kept as a lost draft');
   await typeIn('\x15');
   await until(async () => (await box()) === '', 5000, 'the box cleared');
 

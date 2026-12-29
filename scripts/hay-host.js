@@ -179,19 +179,22 @@ function loadRoomModes(id) {
     if (!/^[A-Za-z0-9_.-]+$/.test(String(id || ''))) return '';
     try { return fs.readFileSync(roomModesFile(id), 'utf8'); } catch (e) { return ''; }
 }
-function saveRoomModes(id, prefix) {
+const modeSaves = require('../lib/room-mode-saves').createModeSaves((id, prefix) => {
     try {
-        if (!prefix) { fs.unlinkSync(roomModesFile(id)); return; }
-        fs.mkdirSync(ROOM_MODES_DIR, { recursive: true });
-        fs.writeFileSync(roomModesFile(id), prefix);
-    } catch (e) { /* best effort */ }
-}
+        if (!prefix) {
+            fs.unlinkSync(roomModesFile(id));
+        } else {
+            fs.mkdirSync(ROOM_MODES_DIR, { recursive: true });
+            fs.writeFileSync(roomModesFile(id), prefix);
+        }
+        return true;
+    } catch (e) { return !prefix && e.code === 'ENOENT'; }
+});
 function watchRoomEnd(room) {
     if (!room || typeof room.on !== 'function' || watchedRooms.has(room)) return room;
     watchedRooms.add(room);
     if (/^[A-Za-z0-9_.-]+$/.test(String(room.id || ''))) {
-        room.on('modes', (prefix) => saveRoomModes(String(room.id), String(prefix || '')));
-        if (typeof room.modePrefix === 'function') saveRoomModes(String(room.id), room.modePrefix());
+        modeSaves.watch(room);
     }
     room.on('session_end', () => {
         if (shuttingDown) return;
@@ -701,6 +704,7 @@ async function main() {
 
     const shutdown = () => {
         shuttingDown = true; // keep restore records for rooms killed by this shutdown
+        modeSaves.flush();
         // Persist tail buffers BEFORE closeAll() kills the PTYs, so a graceful
         // `hop stop --all` leaves something for `hop restore` to replay.
         try {

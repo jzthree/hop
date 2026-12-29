@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSay } from "../utils/sessionNames";
 import { currentNames, renamer, threadFor, type BriefingItem, type Edition } from "../utils/briefingFeed";
 import { createReadWitness, wordCount } from "../utils/readWitness";
 import { Prose } from "../utils/prose";
@@ -126,7 +127,8 @@ export const BriefingPage = ({ editions, read, sessions, session, inSession = fa
   const label = (key: string) => { const s = find(key); return s ? (s.displayName || s.name) : key; };
   // The prose names sessions as they were called when it was written (or by
   // id); it reads in the names they have now.
-  const say = useMemo(() => renamer(currentNames(sessions)), [sessions]);
+  const sayWas = useSay();
+  const say = useMemo(() => { const own = renamer(currentNames(sessions)); return (t?: string) => sayWas(own(t)); }, [sessions, sayWas]);
   const keyOf = (key: string) => { const s = find(key); return s ? (s.internalName || s.name) : key; };
   const isRead = (edition: string, key: string) => read.has(edition + "|" + key);
 

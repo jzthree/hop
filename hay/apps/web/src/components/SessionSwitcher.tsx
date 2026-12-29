@@ -1,3 +1,4 @@
+import { partnerNote, partnerRows, type Partner } from "../utils/partnerRoster";
 import {
   useEffect,
   useLayoutEffect,
@@ -140,8 +141,6 @@ type Props = {
   /** Replies to your questions, kept until read; how many are unread. */
   onOpenAnswers?: () => void;
   answersUnread?: number;
-  /** Connected machines & partner hops workspace. */
-  onOpenPartners?: () => void;
   // The Slack-style sidebar is docked beside the wall: it carries the
   // fleet-wide entries (Views, Scheduled, Codex app, Desktop, theme,
   // settings), so the header drops them, and the wall's filter box is
@@ -149,6 +148,9 @@ type Props = {
   // keyboard's focus home), just shown there. onFilterChange lets the
   // sidebar's list filter by what is typed.
   sidebarDocked?: boolean;
+  /** Other people's hops, listed here where there is no sidebar; a session of theirs opens its conversation. */
+  partners?: Partner[];
+  onOpenPartnerSession?: (id: string) => void;
   searchPortal?: HTMLElement | null;
   // Another page (Views) is shown over the wall: the wall keeps its state
   // but stops answering keys, so typing reaches what is on top.
@@ -1439,7 +1441,6 @@ export const SessionSwitcher = ({
   messagesFresh,
   onOpenAnswers,
   answersUnread = 0,
-  onOpenPartners,
   themeMode,
   onThemeChange,
   onToggleKeyboard,
@@ -1449,6 +1450,8 @@ export const SessionSwitcher = ({
   onOpenDesktop,
   onOpenCheckbacks,
   sidebarDocked = false,
+  partners,
+  onOpenPartnerSession,
   covered = false,
   wallLead,
   searchPortal = null,
@@ -3582,7 +3585,6 @@ export const SessionSwitcher = ({
                 {onOpenCheckbacks && menuItem("Calendar", () => onOpenCheckbacks("*"), { icon: "clock", note: scheduledTotal > 0 ? String(scheduledTotal) : undefined })}
                 {onOpenAnswers && menuItem("Answers", onOpenAnswers, { icon: "reply", note: answersUnread > 0 ? String(answersUnread) : undefined })}
                 {onOpenMessages && menuItem("Messages", onOpenMessages, { icon: "chat", note: messagesFresh ? "new" : undefined })}
-                {onOpenPartners && menuItem("Machines & Partners", onOpenPartners, { icon: "link" })}
                 {onOpenCodexApp && menuItem("Codex app threads", onOpenCodexApp, { icon: "window" })}
                 {onOpenDesktop && menuItem("Desktop", onOpenDesktop, { icon: "display" })}
                 {onFind && menuItem("Find in terminal", onFind, { icon: "search" })}
@@ -3786,13 +3788,6 @@ export const SessionSwitcher = ({
               {unseenViewSessions > 0
                 ? <span className="views-entry-count fresh">{unseenViewSessions} new</span>
                 : (() => { const n = visibleSessions.reduce((k, s) => k + (s.views?.count || 0), 0); return n > 0 ? <span className="views-entry-count">{n}</span> : null; })()}
-            </button>
-          )}
-          {!sidebarDocked && onOpenPartners && (
-            <button type="button" className="switcher-action views-entry" aria-label="Machines and partners"
-                    title="Your linked machines and partner hops" onClick={onOpenPartners}>
-              <span className="switcher-action-icon"><PhoneIcon name="link" size={15} /></span>
-              Hops
             </button>
           )}
           {!sidebarDocked && onOpenDesktop && (
@@ -4133,6 +4128,26 @@ export const SessionSwitcher = ({
             ))}
           </>
         )}
+        {/* No sidebar here (a phone, a narrow window): other people's sessions follow yours. */}
+        {!sidebarDocked && originScope !== "agent" && onOpenPartnerSession && partners?.map((x) => {
+          const q = filter.trim().toLowerCase();
+          const rows = partnerRows([x]).filter((s) => !q || s.displayName.toLowerCase().includes(q) || (s.tagline || "").toLowerCase().includes(q));
+          const note = q ? null : partnerNote(x);
+          if (!rows.length && !note) return null;
+          return (
+            <section key={"partner:" + x.name} className="switcher-group partner-group">
+              <h3 className="switcher-group-label">{x.name} <span className="hop-tag">their hop</span></h3>
+              {rows.map((s) => (
+                <button key={s.name} type="button" className="partner-row" onClick={() => onOpenPartnerSession(s.name)}>
+                  <span className={"rail-dot " + (s.active === false ? "off" : s.agentPhase === "working" ? "working" : "live")} aria-hidden="true" />
+                  <span className="partner-row-text"><b>{s.displayName}</b>{s.tagline && <span>{s.tagline}</span>}</span>
+                  <span className="phone-row-chevron" aria-hidden="true">›</span>
+                </button>
+              ))}
+              {note && <p className="rail-note">{note}</p>}
+            </section>
+          );
+        })}
         {!searching && parkedSessions.length > 0 && (
           <section className="switcher-group switcher-parked">
             <button

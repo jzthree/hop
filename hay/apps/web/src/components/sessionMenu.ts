@@ -3,6 +3,7 @@ import * as actions from "../utils/sessionActions";
 import type { AgentHomes } from "../utils/switcherModel";
 import { describeAccount } from "../utils/switcherModel";
 import { newPlace } from "../utils/nativeApp";
+import type { Partner } from "../utils/partnerRoster";
 
 // The sidebar's right-click on a session: everything the wall's tile sheet
 // offers, in the same words (utils/sessionActions.ts does the work), plus what
@@ -16,6 +17,7 @@ export type MenuSession = actions.ActionTarget & {
   archived?: boolean;
   folderId?: string | null;
   cwd?: string;
+  machine?: string;
   agent?: "claude" | "codex" | "antigravity" | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
   views?: { count?: number } | null;
@@ -32,6 +34,8 @@ export type SessionMenuDeps = {
   onStartRename: (s: MenuSession) => void;
   /** A session's other views; absent where they cannot open (no sidebar). */
   onOpenPlace?: (s: MenuSession, place: SessionPlace) => void;
+  /** People this session can be shared with (their hops), and what to do once it was. */
+  sharing?: { partners: Partner[]; changed: () => void };
   /** First in the menu: the open terminal's own actions. */
   lead?: MenuItem[];
   /** First in Copy: the open terminal's text. */
@@ -56,7 +60,7 @@ export const newFolderThen = async (ctx: actions.ActionContext, then?: (f: { id:
 };
 
 export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[] => {
-  const { ctx, folders, homes, isCurrent, onOpen, onStartRename, onOpenPlace, lead, copyFirst } = d;
+  const { ctx, folders, homes, isCurrent, onOpen, onStartRename, onOpenPlace, sharing, lead, copyFirst } = d;
   const terminal = s.type !== "port";
   const name = s.displayName || s.name;
   const current = s.folderId || null;
@@ -83,6 +87,14 @@ export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[]
     sep,
     { label: "New folder…", onSelect: () => { void newFolderThen(ctx, (f) => file(f.id, f.name)); } }
   ] });
+  // Its agent and theirs can then message each other. Not one on another machine: that is its own hop's to share.
+  const people = (sharing?.partners || []).filter((p) => p.paired);
+  if (people.length && terminal && !s.machine) {
+    items.push({ label: "Share with", items: people.map((p): MenuItem => {
+      const on = p.shared.includes(s.internalName || s.name);
+      return { label: p.name, checked: on, onSelect: () => { void actions.shareWithPartner(ctx, s, p.name, !on).then((ok) => { if (ok) sharing!.changed(); }); } };
+    }) });
+  }
   items.push({ label: "Copy", items: [
     ...(copyFirst?.length ? [...copyFirst, sep] : []),
     { label: "Name", onSelect: () => copyText(ctx, "the name", name) },
@@ -120,4 +132,23 @@ export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[]
   items.push(sep);
   items.push({ label: "Kill session", danger: true, onSelect: () => { void actions.killSession(ctx, s); } });
   return items;
+};
+
+/** A session on another person's hop: its place in your list, and nothing of theirs to act on. */
+export const partnerSessionMenuItems = (s: MenuSession & { partner: string }, d: { ctx: actions.ActionContext; folders: Array<{ id: string; name: string }>; onOpen: () => void; onSettings?: () => void }): MenuItem[] => {
+  const current = d.folders.some((f) => f.id === s.folderId) ? s.folderId! : null;
+  const own = s.name.slice(s.partner.length + 1);
+  const file = (id: string | null, label: string) => { if (id !== current) void actions.filePartnerSession(d.ctx, s.partner, own, id, label); };
+  return [
+    { label: "Open conversation", onSelect: d.onOpen },
+    { kind: "separator" },
+    { label: "Move to folder", items: [
+      { label: `With ${s.partner}'s others`, checked: current === null, onSelect: () => file(null, "") },
+      ...d.folders.map((f): MenuItem => ({ label: f.name, checked: current === f.id, onSelect: () => file(f.id, f.name) })),
+      { kind: "separator" },
+      { label: "New folder…", onSelect: () => { void newFolderThen(d.ctx, (f) => file(f.id, f.name)); } }
+    ] },
+    { label: "Copy address", onSelect: () => copyText(d.ctx, "its address, for hop send", s.name) },
+    ...(d.onSettings ? [{ kind: "separator" as const }, { label: `${s.partner} in Settings`, onSelect: d.onSettings }] : [])
+  ];
 };

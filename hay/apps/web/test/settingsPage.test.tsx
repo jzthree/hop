@@ -85,7 +85,7 @@ describe("Settings", () => {
     render(<SettingsPage {...base()} />);
     await settle();
     const heads = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(heads).toEqual(["Appearance", "Terminals", "Attention & help", "Agent accounts", "You", "Sign-in", "Other machines", "About"]);
+    expect(heads).toEqual(["Appearance", "Terminals", "Attention & help", "Agent accounts", "You", "Sign-in", "Other machines", "Partners", "About"]);
     // Nothing about one session lives here (that is its ⋯ menu).
     expect(screen.queryByText(/Kill|Redraw|Fit to this window/)).toBeNull();
   });

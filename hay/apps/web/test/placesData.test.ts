@@ -21,11 +21,11 @@ describe("briefing feed", () => {
   });
   it("prose reads in the names sessions have now, never their ids or born-with names", () => {
     const say = renamer(currentNames([
-      { name: "Meridian", displayName: "nebula", internalName: "Meridian" },
+      { name: "old-atlas", displayName: "nebula", internalName: "old-atlas" },
       { name: "s_e15f120ce7", displayName: "hop", internalName: "s_e15f120ce7" },
       { name: "room", displayName: "room" }
     ]));
-    expect(say("Meridian revert due; s_e15f120ce7 waits on Meridian-2 and room.")).toBe("nebula revert due; hop waits on Meridian-2 and room.");
+    expect(say("old-atlas revert due; s_e15f120ce7 waits on old-atlas-2 and room.")).toBe("nebula revert due; hop waits on old-atlas-2 and room.");
     expect(say(undefined)).toBe("");
     expect(renamer(new Map())("as is")).toBe("as is");
   });

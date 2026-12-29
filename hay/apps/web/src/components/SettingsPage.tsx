@@ -4,6 +4,7 @@ import { relativeTime } from "../utils/switcherModel";
 import { setTipsOff, tipsAreOff } from "./TipCard";
 import type { UpdateInfo } from "./UpdateNotice";
 import { AccountsSection } from "./AccountsSection";
+import { PartnersSection } from "./PartnersSection";
 
 // Settings: how hop looks and behaves in this browser, who you are to the
 // others watching, where you are signed in, and which hop this is. A place
@@ -58,6 +59,11 @@ type Props = {
   onNotice: (text: string) => void;
   /** Leave Settings for a session just made (an account's sign-in). */
   onOpenNewSession: (name: string) => void;
+  /** Your sessions, to name the ones shared with other people. */
+  sessions?: Array<{ name: string; displayName?: string; internalName?: string }>;
+  onPartnersChanged?: () => void;
+  /** Opened for this part of it. */
+  at?: string | null;
   now?: number;
 };
 
@@ -210,6 +216,7 @@ export const SettingsPage = (p: Props) => {
   // The page takes the keyboard from the terminal under it.
   const rootRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
+  useEffect(() => { if (p.at) document.getElementById(`set-${p.at}`)?.scrollIntoView?.({ block: "start" }); }, [p.at]);
 
   const loadLogins = () => {
     fetch("/api/auth/sessions", { cache: "no-store" })
@@ -402,6 +409,11 @@ export const SettingsPage = (p: Props) => {
         </Section>
 
         <MachinesSection say={say} copy={copy} />
+
+        <Section id="partners" title="Partners">
+          <PartnersSection sessions={p.sessions || []} say={say} copy={copy} onChanged={p.onPartnersChanged}
+                           frame={(title, note, children) => <Row wide title={title} note={note}>{children}</Row>} />
+        </Section>
 
         <Section id="about" title="About">
           <Row title="hop" note={<>build <code>{p.build}</code></>}>

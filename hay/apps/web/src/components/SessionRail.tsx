@@ -4,9 +4,10 @@ import { SessionActivity } from "./SessionActivity";
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ContextMenu, menuIsOpen, type MenuItem, type MenuRequest } from "./ContextMenu";
-import { copyText, newFolderThen, sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./sessionMenu";
+import { copyText, newFolderThen, partnerSessionMenuItems, sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./sessionMenu";
 import * as actions from "../utils/sessionActions";
 import type { AgentHomes } from "../utils/switcherModel";
+import { partnerNote, partnerRows, type Partner } from "../utils/partnerRoster";
 
 // The Slack-style side panel, as on the iOS app (SessionDrawer.swift): every
 // session filed by folder, what each one needs at a glance, and a jump to
@@ -46,14 +47,8 @@ export type RailSession = {
   views?: { count?: number } | null;
   /** Present when this session runs on another of your linked machines. */
   machine?: string;
-};
-
-/** Summary of a paired partner hop shown in the sidebar beside your own machines. */
-export type RailPartner = {
-  name: string;
-  paired: boolean;
-  paused: boolean;
-  sharedCount?: number;
+  /** Another person's hop it runs on: a conversation, never a terminal. */
+  partner?: string;
 };
 
 /** A session closed in the last two weeks (a kill, a stop, an exit). */
@@ -103,10 +98,12 @@ type Props = {
   onCreate?: (name: string) => void;
   /** Esc with the search already empty: back to whatever had the keys. */
   onSearchDone?: () => void;
-  /** Paired partner hops, listed beside your own linked machines with a Partner badge. */
-  partners?: RailPartner[];
-  /** Jump into Machines & Partners focused on a specific partner or machine. */
-  onOpenPartner?: (partnerName: string) => void;
+  /** People whose hops share sessions with this one: those sessions are rows like any other. */
+  partners?: Partner[];
+  /** Their setup, in Settings. */
+  onOpenPartners?: () => void;
+  /** One of their sessions was put in a folder, or yours shared: the list again. */
+  onPartnersChanged?: () => void;
 };
 
 /** How well a session answers a search: the name's start beats a word's
@@ -155,9 +152,12 @@ export const RailIcon = ({ name }: { name: keyof typeof ICON_PATHS | string }) =
 
 export type Scope = "user" | "agent" | "all";
 type Order = "folder" | "recent";
+type Group = { id: string; title: string; rows: RailSession[]; machine?: string; partner?: Partner };
 const FOLD_KEY = "hop_rail_folded";
 const SCOPE_KEY = "hop_rail_scope";
 const ORDER_KEY = "hop_rail_order";
+const HOP_KEY = "hop_rail_hop";
+const NOBODY: Partner[] = [];
 const CLOSED_OPEN_KEY = "hop_rail_closed_open";
 const closedAgo = (at: number): string => {
   const m = Math.max(0, Math.floor((Date.now() - at) / 60000));
@@ -179,11 +179,16 @@ const wantsYou = (s: RailSession) => !!s.attentionReason || !!s.bellUnseen;
 const dotClass = (s: RailSession) =>
   wantsYou(s) ? "wants" : s.agentPhase === "working" ? "working" : s.agentPhase === "done" && !s.turnSeen ? "done" : s.active === false ? "off" : "live";
 
-export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone, partners = [], onOpenPartner }: Props) => {
+export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone, partners = NOBODY, onOpenPartners, onPartnersChanged }: Props) => {
   const [ownFilter, setFilter] = useState("");
   const filter = searchSlot ? (externalFilter ?? "") : ownFilter;
   const [ownScope, setScope] = useState<Scope>(() => (load(SCOPE_KEY) as Scope) || "user");
   const scope = scopeProp ?? ownScope;
+  // Whose hop: everyone's, yours only, or one person's (and what you share with them).
+  const [hopPick, setHopPick] = useState<string>(() => load(HOP_KEY) || "");
+  const only = hopPick === "mine:" || partners.some((x) => x.name === hopPick) ? hopPick : "";
+  const pickHop = (v: string) => { setHopPick(v); save(HOP_KEY, v); };
+  const onePartner = partners.find((x) => x.name === only);
   const [order, setOrder] = useState<Order>(() => (load(ORDER_KEY) === "recent" ? "recent" : "folder"));
   const [menu, setMenu] = useState<MenuRequest>(null);
   const [homes, setHomes] = useState<AgentHomes>({ claude: [], codex: [] });
@@ -258,10 +263,12 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
 
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const inScope = sessions
+    const theirs = scope === "agent" || only === "mine:" ? [] : partnerRows(onePartner ? [onePartner] : partners);
+    const yours = onePartner ? sessions.filter((s) => onePartner.shared.includes(keyOf(s))) : sessions;
+    const inScope = [...yours, ...theirs]
       .filter((s) => s.type !== "port")
       // Your sessions take an agent's one you filed in a folder too, as the wall does.
-      .filter((s) => scope === "all" || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent" || !!s.folderId));
+      .filter((s) => scope === "all" || !!onePartner || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent" || !!s.folderId));
     if (!q) {
       return inScope.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name, undefined, { sensitivity: "base" }));
     }
@@ -274,7 +281,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
       .filter((x) => x.r >= 0)
       .sort((a, b) => here(a.s) - here(b.s) || a.r - b.r || (b.s.lastActivityAt || 0) - (a.s.lastActivityAt || 0))
       .map((x) => x.s);
-  }, [sessions, scope, filter, currentRoom]);
+  }, [sessions, scope, filter, currentRoom, partners, only]); // eslint-disable-line react-hooks/exhaustive-deps
   // The keyboard's choice among the matches (↑ ↓), reset as the query changes.
   const [sel, setSel] = useState(0);
   useEffect(() => { setSel(0); }, [filter, scope]);
@@ -288,20 +295,28 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
   const shelved = (s: RailSession) => s.parked || s.archived;
   const groups = useMemo(() => {
     const live = visible.filter((s) => searching || !shelved(s));
-    if (searching) return [{ id: "", title: "Matches", rows: live, machine: undefined as string | undefined }];
-    if (order === "recent") {
-      const rows = [...live].sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
-      return rows.length ? [{ id: "recent:", title: "Recent", rows, machine: undefined as string | undefined }] : [];
-    }
+    if (searching) return [{ id: "", title: "Matches", rows: live }] as Group[];
     const known = new Set(folders.map((f) => f.id));
-    const out: Array<{ id: string; title: string; rows: RailSession[]; machine?: string }> = [];
+    // Theirs, each person's together, unless you put one in a folder.
+    const ofPartners = partners.filter((x) => (only ? x.name === only : true)).map((x) => ({
+      id: `partner:${x.name}`, title: x.name, rows: live.filter((s) => s.partner === x.name && (!!only || order === "recent" || !s.folderId || !known.has(s.folderId))), partner: x
+    })).filter((g) => scope !== "agent" && only !== "mine:" && (g.rows.length > 0 || !live.some((s) => s.partner === g.title)));
+    if (onePartner) {
+      const yours = live.filter((s) => !s.partner);
+      return [...ofPartners, ...(yours.length ? [{ id: "shared:", title: `Yours, shared with ${onePartner.name}`, rows: yours }] : [])] as Group[];
+    }
+    if (order === "recent") {
+      const rows = live.filter((s) => !s.partner).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+      return [...(rows.length ? [{ id: "recent:", title: "Recent", rows }] : []), ...ofPartners] as Group[];
+    }
+    const out: Group[] = [];
     const localLive = live.filter((s) => !s.machine);
     const remoteLive = live.filter((s) => !!s.machine);
     for (const f of folders) {
       const rows = localLive.filter((s) => s.folderId === f.id);
       if (rows.length) out.push({ id: f.id, title: f.name, rows });
     }
-    const unfiled = localLive.filter((s) => !s.folderId || !known.has(s.folderId));
+    const unfiled = localLive.filter((s) => !s.partner && (!s.folderId || !known.has(s.folderId)));
     if (unfiled.length) out.push({ id: "", title: folders.length ? "Unfiled" : "Sessions", rows: unfiled });
     const byMachine = new Map<string, RailSession[]>();
     for (const s of remoteLive) {
@@ -313,23 +328,30 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     for (const [m, rows] of [...byMachine.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       out.push({ id: `machine:${m}`, title: m, rows, machine: m });
     }
-    return out;
-  }, [visible, folders, searching, order]);
+    return [...out, ...ofPartners] as Group[];
+  }, [visible, folders, searching, order, partners, only, scope]); // eslint-disable-line react-hooks/exhaustive-deps
   const parked = searching ? [] : visible.filter(shelved);
 
   // Right-click, the row's ⋯, or the keyboard's menu key: the same menu.
+  const partnerContext = actionContext && { ...actionContext, refresh: () => { actionContext.refresh(); onPartnersChanged?.(); } };
   const openSessionMenu = (s: RailSession, x: number, y: number) => {
-    if (!actionContext) return;
+    if (!actionContext || !partnerContext) return;
+    if (s.partner) {
+      setMenu({ x, y, title: s.displayName, subtitle: `on ${s.partner}'s hop`, items: partnerSessionMenuItems(s as MenuSession & { partner: string }, { ctx: partnerContext, folders, onOpen: () => onPick(s), onSettings: onOpenPartners }) });
+      return;
+    }
     setMenu({
       x, y, title: s.displayName || s.name, subtitle: s.cwd ? shortPath(s.cwd) : undefined,
       items: sessionMenuItems(s, {
-        ctx: actionContext, folders, homes, onOpen: (m) => onPick(m as RailSession), onOpenPlace: onOpenPlace as ((m: MenuSession, p: SessionPlace) => void) | undefined,
+        ctx: actionContext, folders, homes,
+        sharing: { partners, changed: () => onPartnersChanged?.() },
+        onOpen: (m) => onPick(m as RailSession), onOpenPlace: onOpenPlace as ((m: MenuSession, p: SessionPlace) => void) | undefined,
         isCurrent: (m) => (m.internalName || m.name) === currentRoom || m.name === currentRoom,
         onStartRename: (m) => setRenaming({ s: m as RailSession, draft: m.displayName || m.name })
       })
     });
   };
-  const openFolderMenu = (e: React.MouseEvent, g: { id: string; title: string }) => {
+  const openFolderMenu = (e: React.MouseEvent, g: Group) => {
     if (!actionContext) return;
     e.preventDefault();
     e.stopPropagation();
@@ -347,6 +369,11 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
       { label: "Collapse all", onSelect: () => setAll(true) },
       { label: "Expand all", onSelect: () => setAll(false) },
       { kind: "separator" },
+      ...(g.partner && onOpenPartners ? [{ label: "Set up in Settings", onSelect: () => onOpenPartners() }, { kind: "separator" as const }] : []),
+      ...(g.machine ? [{ label: `New session on ${g.machine}…`, onSelect: () => {
+        const name = window.prompt(`Name for the new session on ${g.machine}`)?.trim();
+        if (name) void actions.createOnMachine(actionContext, g.machine!, name);
+      } }, { kind: "separator" as const }] : []),
       ...(real ? [
         { label: "Rename folder…", onSelect: () => {
           const name = window.prompt("Rename folder", g.title)?.trim();
@@ -391,7 +418,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     if (await actions.renameSession(actionContext, renaming.s, renaming.draft)) setRenaming(null);
   };
 
-  const row = (s: RailSession, inMachineGroup?: string) => {
+  const row = (s: RailSession, inMachineGroup?: string, inPartnerGroup?: string) => {
     const current = keyOf(s) === currentRoom || s.name === currentRoom;
     const rawName = s.displayName || s.name;
     const shownName = inMachineGroup && rawName.endsWith(` (${inMachineGroup})`)
@@ -425,11 +452,12 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
                   openSessionMenu(s, r.left + 24, r.bottom);
                 }
               } : undefined}
-              title={[s.tagline || s.displayName || s.name, badgesTitle(s.badges)].filter(Boolean).join("\n")}>
+              title={[s.tagline || s.displayName || s.name, s.partner && `On ${s.partner}'s hop: opens your conversation with it`, badgesTitle(s.badges)].filter(Boolean).join("\n")}>
         <span className={`rail-dot ${dotClass(s)}`} aria-hidden="true" />
         <span className="rail-info">
           <span className={"rail-name" + (wantsYou(s) || s.unread ? " strong" : "")}>{shownName}</span>
           <span className="rail-marks">
+            {s.partner && !inPartnerGroup && <span className="hop-tag" title={`On ${s.partner}'s hop`}>{s.partner}</span>}
             {s.machine && !inMachineGroup && <span className="rail-mark rail-machine" title={`Your linked machine: ${s.machine}`}>{s.machine}</span>}
             {scope === "all" && s.createdBy === "agent" && <span className="rail-mark rail-agent" title="Started by an agent">agent</span>}
             {(s.parked || s.archived) && <span className="rail-mark" aria-label="parked" title="Parked">☾</span>}
@@ -506,44 +534,16 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
                     onContextMenu={(e) => openFolderMenu(e, g)}>
               <span className="rail-chev" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
               <span className="rail-folder-name">{g.title}</span>
-              {g.machine && <span className="rail-owner-tag own" title={`Your linked machine: ${g.machine}`}>Yours</span>}
+              {g.partner && <span className="hop-tag" title={`${g.title}'s hop: another person's`}>their hop</span>}
               {isFolded && wanting > 0
                 ? <span className="rail-count wants">{wanting}</span>
                 : <span className="rail-count">{g.rows.length}</span>}
             </button>
-            {!isFolded && g.rows.map((s) => row(s, g.machine))}
+            {!isFolded && g.rows.map((s) => row(s, g.machine, g.partner?.name))}
+            {!isFolded && g.partner && partnerNote(g.partner) && <p className="rail-note">{partnerNote(g.partner)}</p>}
           </section>
         );
       })}
-      {!searching && partners.length > 0 && onOpenPartner && (() => {
-        const isFolded = folded.has("partners:");
-        return (
-          <section className="rail-partners">
-            <button type="button" className="rail-folder" aria-expanded={!isFolded} onClick={() => toggle("partners:")}>
-              <span className="rail-chev" aria-hidden="true">{isFolded ? "▸" : "▾"}</span>
-              <span className="rail-folder-name">Partner hops</span>
-              <span className="rail-owner-tag partner" title="Collaborators’ hops (sealed boundary)">Partner</span>
-              <span className="rail-count">{partners.length}</span>
-            </button>
-            {!isFolded && partners.map((p) => (
-              <button key={p.name} type="button" className="rail-row rail-partner-row"
-                      title={`Partner hop: ${p.name}`}
-                      onClick={() => onOpenPartner(p.name)}>
-                <span className={"rail-dot " + (p.paused ? "off" : p.paired ? "live" : "off")} aria-hidden="true" />
-                <span className="rail-info">
-                  <span className="rail-name">{p.name}</span>
-                  <span className="rail-marks">
-                    <span className="rail-mark rail-partner-mark">partner</span>
-                  </span>
-                </span>
-                <span className="rail-time">
-                  {p.paused ? "paused" : p.paired ? (p.sharedCount ? `${p.sharedCount} shared` : "paired") : "pending"}
-                </span>
-              </button>
-            ))}
-          </section>
-        );
-      })()}
       {parked.length > 0 && (
         <section>
           <button type="button" className="rail-folder" aria-expanded={parkedOpen} onClick={() => setParkedOpen((o) => !o)}>
@@ -594,6 +594,15 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
           {searching ? <>No session matches “{filter.trim()}”.{onCreate && !searchSlot && <> <kbd>⏎</kbd> starts one with that name.</>}</> : "No sessions in this scope."}
         </p>
       )}
+    </div>
+  );
+  // A person's hop is a filter on the one list, and only once there is one.
+  const hops = partners.length > 0 && (
+    <div className="rail-hops" role="radiogroup" aria-label="Whose sessions">
+      {[["", "All"], ["mine:", "Mine"], ...partners.map((x) => [x.name, x.name])].map(([v, label]) => (
+        <button key={v} type="button" role="radio" aria-checked={only === v} className={only === v ? "on" : ""} onClick={() => pickHop(v)}
+                title={v === "" ? "Everyone's sessions" : v === "mine:" ? "Only the sessions on your own computers" : `${label}'s sessions, and yours shared with them`}>{label}</button>
+      ))}
     </div>
   );
   const stripButton = (n: { key: string; label: string; icon: ReactNode; count?: number; fresh?: boolean; active?: boolean; onClick: () => void }) => (
@@ -666,6 +675,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
               )}
             </div>
             {searchBox}
+            {hops}
             {list}
           </div>
           {onResize && (
@@ -699,6 +709,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
             <button type="button" className="rail-close" aria-label="Close sessions" onClick={onClose}>×</button>
           </div>
           {searchBox}
+          {hops}
           {list}
         </>)}
       </aside>

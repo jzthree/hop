@@ -71,3 +71,23 @@ test('a month is kept, at most KEEP_MAX, oldest first; a bad file reads as empty
   assert.deepEqual(normalizeLog({ messages: [{ id: 1 }, null, { id: 'ok', to: 's', at: NOW }] }).messages.map((m) => m.id), ['ok']);
   assert.deepEqual(normalizeLog('nonsense').messages, []);
 });
+
+test("a partner's session is a side of its own, also in what was logged before", () => {
+  const log = normalizeLog({ messages: [
+    { id: 'a', from: null, fromName: null, to: 's_1', toName: 'eval', text: "[from tooling on ada's hop] Built.", at: NOW, status: 'delivered' },
+    { id: 'b', from: 's_1', fromName: 'eval', to: 'null', toName: 'null', text: "[to tooling on ada's hop] Thanks", at: NOW + M, status: 'delivered' },
+    { id: 'c', from: 's_1', to: 's_2', text: "[to x on ada's hop] quoted", at: NOW, status: 'delivered' }
+  ] });
+  assert.deepEqual(log.messages.map((m) => [m.from, m.to, m.text]), [
+    ['ada/tooling', 's_1', 'Built.'], ['s_1', 'ada/tooling', 'Thanks'], ['s_1', 's_2', "[to x on ada's hop] quoted"]
+  ]);
+});
+
+test('many messages between own sessions do not push out what was said with a partner', () => {
+  const log = emptyLog();
+  log.messages.push({ id: 'p', from: 's_1', to: 'ada/tooling', text: 'hi', at: NOW });
+  for (let i = 0; i < KEEP_MAX + 5; i++) log.messages.push({ id: `m${i}`, from: 's_1', to: 's_2', text: 'x', at: NOW + 1 + i });
+  prune(log, NOW + M);
+  assert.equal(log.messages.length, KEEP_MAX + 1);
+  assert.equal(log.messages[0].id, 'p');
+});

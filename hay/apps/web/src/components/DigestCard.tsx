@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createReadWitness, wordCount } from "../utils/readWitness";
 import type { SwitcherSession } from "../utils/switcherModel";
+import { useSay } from "../utils/sessionNames";
 import { currentNames, renamer } from "../utils/briefingFeed";
 
 // The briefing, on the desktop wall — the same editions the iOS app renders,
@@ -107,7 +108,8 @@ export const DigestCard = ({ sessions, onOpen, phone = false, onReply }: {
   onReply?: (session: SwitcherSession, text: string) => Promise<boolean>;
 }) => {
   // Sessions in the prose by the names they have now (see utils/briefingFeed).
-  const say = useMemo(() => renamer(currentNames(sessions)), [sessions]);
+  const sayWas = useSay();
+  const say = useMemo(() => { const own = renamer(currentNames(sessions)); return (t?: string) => sayWas(own(t)); }, [sessions, sayWas]);
   const [editions, setEditions] = useState<Edition[]>([]);
   // The read witness: dwell on a visible story, with the human present,
   // reports glimpsed/read to the daemon; opening a session from a story

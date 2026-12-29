@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { readPartnerKey } from "../utils/partnerRoster";
 import { newestAt, OUTSIDE, statusLine, threadsOf, type AgentMessage, type Thread } from "../utils/messageThreads";
 
 /** Enough of a session to say whether its agent is there to talk to. */
@@ -36,7 +37,7 @@ const presenceOf = (s: SessionLite | undefined): { cls: string; label: string } 
   return { cls: "free", label: "free" };
 };
 
-const fmtTime = (at: number, now: number): string => {
+export const fmtTime = (at: number, now: number): string => {
   const d = new Date(at);
   const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const today = new Date(now);
@@ -46,7 +47,7 @@ const fmtTime = (at: number, now: number): string => {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 };
 
-const MessageText = ({ text }: { text: string }) => {
+export const MessageText = ({ text }: { text: string }) => {
   const long = text.length > LONG_TEXT || text.split("\n").length > 14;
   const [open, setOpen] = useState(false);
   return (
@@ -119,6 +120,8 @@ export const MessagesPage = (p: Props) => {
 
   const who = (t: Thread, key: string) => {
     if (key === OUTSIDE) return <span className="msg-party outside">{t.names[key]}</span>;
+    // On a partner's hop: its conversation, not a terminal.
+    if (readPartnerKey(key)) return <button type="button" className="msg-party" title={`Open the conversation with ${key}`} onClick={() => p.onOpenSession(key)}>{key}</button>;
     const pres = presenceOf(sessionBy(key));
     return (
       <button type="button" className="msg-party" title={`Open ${nameIn(t, key)} (${pres.label})`} onClick={() => p.onOpenSession(key)}>

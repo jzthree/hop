@@ -71,7 +71,9 @@ import { usageMarks } from "./utils/usage";
 import { MessagesPage } from "./components/MessagesPage";
 import { AnswersPage } from "./components/AnswersPage";
 import { ChatView } from "./components/ChatView";
-import { PartnersPage, type NodeSelection } from "./components/PartnersPage";
+import { PartnerChat } from "./components/PartnerChat";
+import { readPartnerKey, usePartners } from "./utils/partnerRoster";
+import { noteNamesRev, useSay } from "./utils/sessionNames";
 import { ContextMenu, type MenuItem, type MenuRequest } from "./components/ContextMenu";
 import { sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./components/sessionMenu";
 import type { AgentHomes } from "./utils/switcherModel";
@@ -313,7 +315,9 @@ const UI_KEY = "hop_ui_v1";
 // the whole of it (session null) or one session's share.
 type SideFeed = { kind: "briefing" | "pulse" | "calendar" | "answers" | "chat"; session: string | null };
 type SavedUi = {
-  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partners" | null;
+  place?: "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partner" | null;
+  /** The partner's session open when the place is "partner" ("<partner>/<name>"). */
+  partner?: string | null;
   /** The app open when the place is "app" (its port session's name). */
   app?: string | null;
   views?: { session?: string; dock?: boolean; item?: string; page?: boolean; side?: boolean } | null;
@@ -676,37 +680,24 @@ const App = () => {
   // The sidebar's own places beyond Sessions and Views: the briefing (with
   // the session it is narrowed to) and mybot's pulse; and the update panel.
   const [closedSessions, setClosedSessions] = useState<ClosedSession[]>([]);
-  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partners">(() => {
+  const [place, setPlace] = useState<null | "briefing" | "pulse" | "calendar" | "settings" | "messages" | "answers" | "app" | "partner">(() => {
     const u = savedUi();
-    return u.place === "app" && !u.app ? null : (u.place ?? null);
+    return (u.place === "app" && !u.app) || (u.place === "partner" && !u.partner) || (u.place as string) === "partners" ? null : (u.place ?? null);
   });
-  const [partnersInitial, setPartnersInitial] = useState<NodeSelection | null>(null);
-  const [partnersSummary, setPartnersSummary] = useState<Array<{ name: string; paired: boolean; paused: boolean; sharedCount: number }>>([]);
-  const loadPartnersSummary = useCallback(async () => {
-    try {
-      const r = await fetch("/api/partners", { cache: "no-store" });
-      if (!r.ok) return;
-      const d = await r.json();
-      if (!Array.isArray(d?.partners)) return;
-      setPartnersSummary(d.partners.map((p: any) => ({
-        name: String(p.name || ""),
-        paired: !!p.paired,
-        paused: !!p.paused,
-        sharedCount: Array.isArray(p.shared) ? p.shared.length : 0
-      })).filter((p: { name: string }) => !!p.name));
-    } catch { /* offline */ }
-  }, []);
-  useEffect(() => {
-    void loadPartnersSummary();
-    const id = window.setInterval(() => { if (!document.hidden) void loadPartnersSummary(); }, 30_000);
-    return () => window.clearInterval(id);
-  }, [loadPartnersSummary]);
-  const openPartners = useCallback((sel?: NodeSelection | null) => {
-    setPartnersInitial(sel ?? null);
+  // Sessions other people share: rows of the sidebar, each a conversation.
+  const { partners, reload: reloadPartners } = usePartners();
+  const [partnerOpen, setPartnerOpen] = useState<string | null>(() => savedUi().partner ?? null);
+  const [settingsAt, setSettingsAt] = useState<string | null>(null);
+  const openPartnerSession = useCallback((id: string) => {
+    setRailOpen(false);
     setViewsOpen(null);
     setSideTab(null);
-    setPlace("partners");
+    setPartnerOpen(id);
+    setPlace("partner");
   }, []);
+  const openPartnerSetup = useCallback(() => { setRailOpen(false); setViewsOpen(null); setSettingsAt("partners"); setPlace("settings"); }, []);
+  useEffect(() => { if (place !== "settings") setSettingsAt(null); }, [place]);
+  const sayNames = useSay();
   // Apps in the sidebar: servers shown with hop port that were pinned (hop
   // pin). The one open (place "app"), and those opened so far — their frames
   // stay loaded, so coming back is where you left it.
@@ -1115,7 +1106,7 @@ const App = () => {
   // wall's filter, focus and scroll already are.
   useEffect(() => {
     try {
-      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, app: place === "app" ? appOpen : null, views: viewsOpen, sideTab, calendar: checkbacksOpen, sideFeed }));
+      sessionStorage.setItem(UI_KEY, JSON.stringify({ place, app: place === "app" ? appOpen : null, partner: place === "partner" ? partnerOpen : null, views: viewsOpen, sideTab, calendar: checkbacksOpen, sideFeed }));
     } catch { /* private window */ }
   }, [place, appOpen, viewsOpen, sideTab, checkbacksOpen, sideFeed]);
   const schedTab = sideTab === "calendar";
@@ -3998,6 +3989,7 @@ const App = () => {
       const startingNames = new Set<string>(data.starting || []);
       const built = builtSessionsRef.current;
       if (Number.isFinite(data.messagesAt)) setMessagesAt(data.messagesAt);
+      noteNamesRev(data.namesRev);
       if (Array.isArray(data.apps)) {
         const next = data.apps as PinnedApp[];
         setApps((cur) => (cur && JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
@@ -5108,7 +5100,7 @@ const App = () => {
   const openPicked = (next: SessionInfo) => {
     // From a place or Views, a session in the sidebar is that session on
     // the same kind of tab.
-    if (place === "settings" || place === "messages" || place === "app" || place === "partners" || (place === "answers" && !placePage)) setPlace(null);
+    if (place === "settings" || place === "messages" || place === "app" || place === "partner" || (place === "answers" && !placePage)) setPlace(null);
     else if (placePage && place) { openSessionTab(next.internalName || next.name, place); return; }
     if (viewsPage) { openSessionTab(next.internalName || next.name, "views"); return; }
     // Side by side, the column follows: switch, and show the new
@@ -5185,7 +5177,7 @@ const App = () => {
     sideUpRef.current = sideNow;
     if (toPageRef.current) { toPageRef.current = false; return; }
     if (!railDocked || !(wasUp || sideNow)) return;
-    const feedPlace = place === "settings" || place === "messages" || place === "app" || place === "partners" ? null : place;
+    const feedPlace = place === "settings" || place === "messages" || place === "app" || place === "partner" ? null : place;
     const kind = feedPlace ?? sideTab;
     if (kind) {
       setSideFeed({ kind, session: feedPlace ? null : (currentKey ?? null) });
@@ -5407,6 +5399,7 @@ const App = () => {
       items: sessionMenuItems(target, {
         ctx: { notice: pushNotice, refresh: () => { void fetchSessions({ showLoading: false }); } },
         folders, homes: agentHomes,
+        sharing: { partners, changed: () => { void reloadPartners(); } },
         isCurrent: () => true,
         onOpen: () => {},
         onStartRename: startRename,
@@ -5624,11 +5617,6 @@ const App = () => {
       key: `app:${a.name}`, label: a.label, icon: <RailIcon name="app" />, active: place === "app" && appOpen === a.name,
       onClick: () => (place === "app" && appOpen === a.name ? closeApp() : openApp(a.name))
     })),
-    { key: "partners", label: "Hops", icon: <RailIcon name="partners" />, active: place === "partners",
-      onClick: () => {
-        if (place === "partners") { setPlace(null); return; }
-        openPartners(null);
-      } },
     { key: "codex", label: "Codex app", icon: <RailIcon name="codex" />, onClick: () => setCodexAppOpen(true) },
     ...(desktopEnabled ? [{ key: "desktop", label: "Desktop", icon: <RailIcon name="desktop" />, onClick: () => setDesktopOpen(true) }] : []),
     (() => {
@@ -5675,7 +5663,7 @@ const App = () => {
       {latestEdition && (
         <button type="button" className={"wall-lead-item" + (briefing.latestUnseen ? " fresh" : "")} onClick={() => openPlace("briefing")}>
           <span className="wall-lead-kind"><RailIcon name="briefing" />Briefing</span>
-          <span className="wall-lead-text">{renamer(currentNames(sessions))(latestEdition.summary)}</span>
+          <span className="wall-lead-text">{sayNames(renamer(currentNames(sessions))(latestEdition.summary))}</span>
           {briefing.decisions > 0 && <span className="wall-lead-n">{briefing.decisions} to decide</span>}
         </button>
       )}
@@ -5925,6 +5913,8 @@ const App = () => {
         // live session with ?home=1, so this renders only when nothing is live.
         <main className="hub">
           <SessionSwitcher
+            partners={partners}
+            onOpenPartnerSession={openPartnerSession}
             open
             sessions={sessions}
             currentRoom={null}
@@ -5962,7 +5952,6 @@ const App = () => {
             messagesFresh={messagesAt > messagesSeen}
             onOpenAnswers={() => openAnswers(null)}
             answersUnread={answersUnreadTotal}
-            onOpenPartners={() => openPartners(null)}
           />
           {toast && <div className="terminal-toast" role="status" aria-live="polite">{toast}</div>}
         </main>
@@ -6590,6 +6579,8 @@ const App = () => {
             );
           })()}
           <SessionSwitcher
+            partners={partners}
+            onOpenPartnerSession={openPartnerSession}
             open={switcherOpen}
             sessions={sessions}
             // A killed/ended session is nobody's "current": presenting it as
@@ -6634,7 +6625,6 @@ const App = () => {
             messagesFresh={messagesAt > messagesSeen}
             onOpenAnswers={() => openAnswers(null)}
             answersUnread={answersUnreadTotal}
-            onOpenPartners={() => openPartners(null)}
             onToggleKeyboard={
               isMobile
                 ? () => {
@@ -6744,9 +6734,10 @@ const App = () => {
           }}
           sessions={sessions}
           folders={folders}
-          partners={partnersSummary}
-          onOpenPartner={(name) => { setRailOpen(false); openPartners({ kind: "partner", name }); }}
-          currentRoom={sessionKeyOf(selectedRoom)}
+          partners={partners}
+          onOpenPartners={openPartnerSetup}
+          onPartnersChanged={() => { void reloadPartners(); }}
+          currentRoom={place === "partner" ? partnerOpen : sessionKeyOf(selectedRoom)}
           onWall={railOnWall}
           inSessions={!viewsPage && !placePage && !schedTabNow && !feedTabNow}
           searchSlot={railDocked && railOnWall ? setRailSearchEl : undefined}
@@ -6765,6 +6756,7 @@ const App = () => {
           actionContext={{ notice: pushNotice, refresh: () => { void fetchSessions({ showLoading: false }); } }}
           onOpenPlace={railDocked ? (s, which) => openSessionTab(s.internalName || s.name, which) : undefined}
           onPick={(next) => {
+            if (next.partner) { openPartnerSession(next.name); return; }
             // Opening a parked session unparks it, as the wall does: picked
             // from the sidebar it was opened as it stood, and one stopped
             // with "Stop & park" could not be brought back (the daemon
@@ -6932,15 +6924,16 @@ const App = () => {
                            onOpenSession={goToSession} />
         );
       })()}
-      {place === "partners" && (
-        <PartnersPage
+      {place === "partner" && partnerOpen && (
+        <PartnerChat
+          key={partnerOpen}
+          id={partnerOpen}
+          partner={partners.find((x) => x.name === readPartnerKey(partnerOpen)?.partner)}
           placement={railDocked ? "page" : "sheet"}
           sessions={sessions}
-          initialSelected={partnersInitial}
           onClose={() => { setPlace(null); if (session && !switcherOpen) focusTerminalSoon(); }}
-          onOpenSettings={() => setPlace("settings")}
           onOpenSession={(key) => { setPlace(null); goToSession(key); }}
-          onChanged={() => { void fetchSessions({ showLoading: false }); void loadPartnersSummary(); }}
+          onOpenSettings={openPartnerSetup}
         />
       )}
       {place === "answers" && (
@@ -6970,7 +6963,7 @@ const App = () => {
           placement={railDocked ? "page" : "sheet"}
           sessions={sessions}
           onClose={closeMessages}
-          onOpenSession={(key) => { setPlace(null); goToSession(key); }}
+          onOpenSession={(key) => { if (readPartnerKey(key)) { openPartnerSession(key); return; } setPlace(null); goToSession(key); }}
           onSeen={markMessagesSeen}
         />
       )}
@@ -6989,6 +6982,9 @@ const App = () => {
       )}
       {place === "settings" && (
         <SettingsPage
+          sessions={sessions}
+          at={settingsAt}
+          onPartnersChanged={() => { void reloadPartners(); }}
           placement={railDocked ? "page" : "sheet"}
           onClose={closeSettings}
           isMac={isMacPlatform}

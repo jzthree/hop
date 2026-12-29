@@ -18,6 +18,8 @@ export type AgentMessage = {
   /** The sender read the answer off the recipient's turn. */
   replyHere?: boolean;
   deliveredAt?: number;
+  /** On a partner's hop: held for its person, or queued for its turn to end. */
+  there?: "held" | "queued";
   reply?: string;
   replyAt?: number;
 };
@@ -59,7 +61,8 @@ export function threadsOf(messages: AgentMessage[]): Thread[] {
 export function statusLine(m: AgentMessage, fmt: (at: number) => string): string {
   switch (m.status) {
     case "waiting": return m.reason ? `Waiting: ${m.reason}` : `Waiting for ${m.toName} to finish its turn`;
-    case "delivered": return m.deliveredAt && m.deliveredAt - m.at > 60_000 ? `Delivered ${fmt(m.deliveredAt)}` : "Delivered";
+    case "delivered": if (m.there) return m.there === "held" ? "Reached their hop, which lets a new sender in only after its person says yes" : "Reached their hop";
+      return m.deliveredAt && m.deliveredAt - m.at > 60_000 ? `Delivered ${fmt(m.deliveredAt)}` : "Delivered";
     case "failed": return `Not delivered${m.reason ? `: ${m.reason}` : ""}`;
     case "cancelled": return "Cancelled before it was delivered";
     case "refused": return `Turned away${m.reason ? `: ${m.reason}` : ""}`;

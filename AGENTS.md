@@ -28,6 +28,11 @@ Guidance for agents working on hop2.
 - Add concise comments only for non-obvious logic.
 - Update docs when user-visible behavior changes.
 
+## Going live
+
+- Relaunch hop as soon as an update is implemented and its tests pass, unless that would disrupt running agents. Do not leave finished work waiting for a commit or a batch.
+- The main process and the session host restart without ending sessions. Anything that ends terminals or interrupts agents (the terminal keeper) needs the owner's yes first.
+
 ## Build & test
 - Build web assets via `npm run build` (builds `hay` then syncs to `hay-web`).
 - Basic sanity check: `npm test` (runs `node --check hop`).

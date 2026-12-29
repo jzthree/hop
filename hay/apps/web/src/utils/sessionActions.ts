@@ -200,6 +200,24 @@ export const moveToFolder = (ctx: ActionContext, s: ActionTarget, folderId: stri
   simple(ctx, "/api/sessions/move", { internalName: keyOf(s), folderId },
     folderId ? `Filed under ${folderName}` : "Moved out of its folder", "Could not move session");
 
+/** Let a partner's agents message this session, or stop that. */
+export const shareWithPartner = async ({ notice }: ActionContext, s: ActionTarget, partner: string, on: boolean): Promise<boolean> => {
+  try {
+    const res = await post("/api/partners/share", { session: keyOf(s), partner, on });
+    const data = await res.json().catch(() => ({} as { error?: string }));
+    if (!res.ok) { notice(data.error || "Could not change the sharing"); return false; }
+    notice(on ? `Shared ${labelOf(s)}: ${partner}'s agents can message it. Its screen and files stay here` : `${labelOf(s)} is no longer shared with ${partner}`);
+    return true;
+  } catch { notice("Could not change the sharing"); return false; }
+};
+/** Where a partner's session sits in this hop's list; their hop never hears of it. */
+export const filePartnerSession = (ctx: ActionContext, partner: string, session: string, folderId: string | null, folderName: string) =>
+  simple(ctx, "/api/partners/file", { partner, session, folderId },
+    folderId ? `Filed under ${folderName}` : `Back with ${partner}'s others`, "Could not move session");
+/** A new session on one of your other machines. */
+export const createOnMachine = (ctx: ActionContext, machine: string, name: string) =>
+  simple(ctx, "/api/machines/sessions", { machine, name }, `Started ${name} on ${machine}`, "Could not start it there");
+
 /** The created folder (the daemon mints the id), or null. */
 export const createFolder = async ({ notice, refresh }: ActionContext, name: string): Promise<{ id: string; name: string } | null> => {
   try {

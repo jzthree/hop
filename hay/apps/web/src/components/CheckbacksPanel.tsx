@@ -5,6 +5,7 @@ import {
   nextOfTrigger, orderForAll, orderForSession, relative, timeOfDay, type Checkback, type CodexAutomation
 } from "../utils/checkbackText";
 import { menuIsOpen } from "./ContextMenu";
+import { useSay } from "../utils/sessionNames";
 import { SideHandle, SideScope, SideToggle, keyStartsInside } from "./SideColumn";
 
 // A session's CALENDAR: a week, day by day, with everything timed on it —
@@ -60,6 +61,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
   const panelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => { if (asTab || asPage || asSide) panelRef.current?.focus(); }, [asTab, asPage, asSide]);
   const all = session === ALL_CHECKBACKS;
+  const say = useSay();
   const [items, setItems] = useState<Checkback[] | null>(null);
   const [automations, setAutomations] = useState<CodexAutomation[]>([]);
   const [failed, setFailed] = useState(false);
@@ -186,7 +188,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
   const pickedGroup = pickedEntry
     ? week.map(({ list }) => groupsOf(list)).flat().find((g) => g.some((m) => m.key === pickedEntry.key)) ?? [pickedEntry]
     : [];
-  const entryText = (e: Entry) => (e.source === "hop" ? e.cb.message : `${e.auto.name}\n${e.auto.prompt}`);
+  const entryText = (e: Entry) => (e.source === "hop" ? e.cb.message : `${say(e.auto.name)}\n${e.auto.prompt}`);
   const entryWho = (e: Entry) => (e.source === "hop" ? (all ? e.cb.sessionName || e.cb.session : "") : "Codex");
   const colorStyle = (e: Entry) => ({ ["--c" as string]: seriesColor.get(seriesOf(e)) }) as React.CSSProperties;
   const waiting = pending.filter((c) => !isTimed(c.trigger));
@@ -268,7 +270,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
                                 onClick={() => setPicked((p) => (g.some((m) => m.key === p) ? null : e.key))}>
                           <span className="cal-when">{groupWhen(g)}</span>
                           {who && <span className={e.source === "codex" ? "cal-src" : "cal-who"}>{who}</span>}
-                          <span className="cal-what">{e.source === "hop" ? e.cb.message.split("\n")[0] : e.auto.name}</span>
+                          <span className="cal-what">{e.source === "hop" ? e.cb.message.split("\n")[0] : say(e.auto.name)}</span>
                         </button>
                       );
                     })}
@@ -297,7 +299,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
                           <span className="cal-row-when">{groupWhen(g)}</span>
                           <span className="cal-row-body">
                             {who && <span className={e.source === "codex" ? "cal-src" : "cal-who"}>{who}</span>}
-                            <span className="cal-row-what">{e.source === "hop" ? e.cb.message : `${e.auto.name} — ${e.auto.prompt}`}</span>
+                            <span className="cal-row-what">{e.source === "hop" ? e.cb.message : `${say(e.auto.name)} — ${e.auto.prompt}`}</span>
                           </span>
                         </button>
                       );
@@ -346,8 +348,8 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
               <div className="sched-row codex cal-detail">
                 <div className="sched-time">{pickedEntry.at === null ? every(pickedEntry.every!) : timeOfDay(pickedEntry.at)}</div>
                 <div className="sched-body">
-                  <div className="sched-title">{pickedEntry.auto.name}</div>
-                  <div className="sched-message open">{pickedEntry.auto.prompt}</div>
+                  <div className="sched-title">{say(pickedEntry.auto.name)}</div>
+                  <div className="sched-message open">{say(pickedEntry.auto.prompt)}</div>
                   <div className="sched-meta">Codex automation · {pickedEntry.rule}{pickedEntry.past ? " · past" : ""}</div>
                 </div>
                 <span className="sched-owner" title="Codex runs this one; manage it in Codex">Codex</span>
@@ -391,7 +393,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
                   <div key={auto.id} className="sched-row codex past">
                     <div className="sched-time tag">was due</div>
                     <div className="sched-body">
-                      <div className="sched-title">{auto.name}</div>
+                      <div className="sched-title">{say(auto.name)}</div>
                       <div className="sched-meta">{r.next ? `${dayHeading(r.next, now) === "Due now" ? new Date(r.next).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : timeOfDay(r.next)} · ${relative(r.next, now)}` : r.label}</div>
                     </div>
                   </div>
@@ -406,7 +408,7 @@ export const CheckbacksPanel = ({ session, sessionName, onClose, onChanged, onOp
                   <div key={a.id} className="sched-row codex past">
                     <div className="sched-time tag">paused</div>
                     <div className="sched-body">
-                      <div className="sched-title">{a.name}</div>
+                      <div className="sched-title">{say(a.name)}</div>
                       <div className="sched-meta">{describeRrule(a.rrule, now).label}</div>
                     </div>
                   </div>

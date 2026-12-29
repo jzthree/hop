@@ -1,3 +1,4 @@
+import { useSay } from "../utils/sessionNames";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dayLabel, pulseItemsFor, type Pulse, type PulseAction, type PulseFeed, type PulseSection } from "../utils/pulseFeed";
 import { Prose, plainText } from "../utils/prose";
@@ -101,6 +102,7 @@ export const PulsePage = ({ feed, existing, onFollowUp, sessions = [], session, 
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose, days.length, side]);
 
+  const say = useSay();
   const copy = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).then(() => {
       setCopied(key);
@@ -163,7 +165,7 @@ export const PulsePage = ({ feed, existing, onFollowUp, sessions = [], session, 
     if (skipped.has(k)) {
       return (
         <article key={k} className="pulse-card skipped">
-          <span className="brief-skipped-head">{section.title || plainText(section.body).slice(0, 90)}</span>
+          <span className="brief-skipped-head">{say(section.title || plainText(section.body).slice(0, 90))}</span>
           <button type="button" className="brief-skip" onClick={() => setSkip(k, false)} title="Bring it back">Skipped · Undo</button>
         </article>
       );
@@ -172,17 +174,17 @@ export const PulsePage = ({ feed, existing, onFollowUp, sessions = [], session, 
       return (
         <article key={k} className="pulse-article">
           {when}
-          <h3 className="pulse-article-title">{section.title}</h3>
+          <h3 className="pulse-article-title">{say(section.title)}</h3>
           {controls(section, p)}
-          <Prose text={section.body} figures={section.figures} />
+          <Prose text={say(section.body)} figures={section.figures} />
         </article>
       );
     }
     return (
       <article key={k} className="pulse-card">
         {when}
-        {section.title && <h3 className="brief-headline">{section.title}</h3>}
-        <Prose text={section.body} figures={section.figures} />
+        {section.title && <h3 className="brief-headline">{say(section.title)}</h3>}
+        <Prose text={say(section.body)} figures={section.figures} />
         {controls(section, p)}
       </article>
     );
@@ -300,8 +302,8 @@ export const PulsePage = ({ feed, existing, onFollowUp, sessions = [], session, 
           <>
             <p className="place-dateline">{dayLabel(pulse.date)} · {pulse.label}</p>
             <h1 className="pulse-title">{pulse.title}</h1>
-            {pulse.sections.filter((s) => s.kind === "intro").map((s) => <Prose key={s.id} className="place-lede" text={s.body} figures={s.figures} />)}
-            {pulse.sections.filter((s) => s.kind === "note").map((s) => <Prose key={s.id} className="pulse-note" text={s.body} figures={s.figures} />)}
+            {pulse.sections.filter((s) => s.kind === "intro").map((s) => <Prose key={s.id} className="place-lede" text={say(s.body)} figures={s.figures} />)}
+            {pulse.sections.filter((s) => s.kind === "note").map((s) => <Prose key={s.id} className="pulse-note" text={say(s.body)} figures={s.figures} />)}
             {sectionsOf([...overlooked, ...articles].map((section) => ({ section, pulse: pulse! })))}
           </>
         )}

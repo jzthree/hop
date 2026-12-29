@@ -108,7 +108,12 @@ export const currentNames = (sessions: Named[]): Map<string, string> => {
   for (const s of sessions) {
     const now = s.displayName || s.name;
     if (!now) continue;
-    for (const old of [s.internalName, s.name]) if (old && old !== now && !shown.has(old)) map.set(old, now);
+    for (const old of [s.internalName, s.name]) {
+      // Only one that cannot be an ordinary word: "atlas-codex" is a session,
+      // "Atlas" may be the subject. (Which others can be told is hop's to say:
+      // utils/sessionNames.ts.)
+      if (old && old !== now && !shown.has(old) && /[A-Za-z0-9][-_][A-Za-z0-9]/.test(old)) map.set(old, now);
+    }
   }
   return map;
 };
@@ -116,6 +121,6 @@ const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** A briefing's prose with sessions called what the reader calls them now. */
 export const renamer = (names: Map<string, string>) => {
   if (!names.size) return (t?: string) => t || "";
-  const re = new RegExp(`(?<![\\w-])(${[...names.keys()].sort((a, b) => b.length - a.length).map(escapeRe).join("|")})(?![\\w-])`, "g");
+  const re = new RegExp(`(?<![\\w/.@#=-])(${[...names.keys()].sort((a, b) => b.length - a.length).map(escapeRe).join("|")})(?![\\w/@=-]|\\.\\w)`, "g");
   return (t?: string) => (t ? t.replace(re, (m) => names.get(m) ?? m) : "");
 };

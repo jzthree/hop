@@ -319,13 +319,13 @@ const VIEWS_DIR = path.join(HOME_DIR, 'views');
 // effort: a failure here just means the old copies stay unreachable, which
 // is where they were headed anyway.
 /** Who sent the views: { [session]: { name, agent } }, as each is called now, closed sessions too. */
-const viewsRev = () => { try { const st = fs.statSync(path.join(VIEWS_DIR, 'manifest.json')); return `${st.mtimeMs}-${st.size}`; } catch (e) { return ''; } };
+const viewsRev = () => { try { const st = fs.statSync(path.join(VIEWS_DIR, 'manifest.json')); return `${st.mtimeMs}-${st.size}-${sessionNamesRev}`; } catch (e) { return ''; } };
 function viewSenders(items) {
     const out = {};
     for (const i of Array.isArray(items) ? items : []) {
         const s = i && i.session;
         if (typeof s !== 'string' || !s || Object.hasOwn(out, s)) continue;
-        out[s] = { name: getSessionDisplayName(s) || s, agent: SESSION_NAME_RE.test(s) ? sessionAgentKind(s) || null : null };
+        out[s] = { name: shownSessionName(s), agent: SESSION_NAME_RE.test(s) ? sessionAgentKind(s) || null : null };
     }
     return out;
 }
@@ -868,6 +868,7 @@ const updateChecker = createUpdateChecker({
 const keeperUpdate = require('./lib/keeper-update');
 // Other computers whose sessions this hop lists and carries (lib/machines.js).
 const machines = require('./lib/machines').createMachines({ home: HOME_DIR, WebSocket, log: (m) => log(m, CYAN) });
+const sessionNamesLib = require('./lib/session-names');
 const partnersLib = require('./lib/partners');
 const partners = partnersLib.createPartners({ home: HOME_DIR });
 /** This hop's public address and the name it gives itself to partners. */
@@ -903,6 +904,19 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         return { status: 200, body: { ok: true, status: 'held' } };
     }
 });
+// Their sessions as last heard, for the session list (lib/partner-roster.js).
+const PARTNER_ROSTER_FILE = path.join(HOME_DIR, 'partner-roster.json');
+const partnerRoster = require('./lib/partner-roster').createRoster({
+    partners,
+    safety: (fp) => partnerLink.safetyNumber(fp),
+    ask: async (name) => {
+        const r = await partnerLink.call(name, '/sessions', {});
+        if (r.status !== 200) throw new Error(r.body?.error || `${name}'s hop answered ${r.status}`);
+        return r.body.sessions;
+    },
+    load: () => { try { return JSON.parse(fs.readFileSync(PARTNER_ROSTER_FILE, 'utf8')); } catch (e) { return null; } },
+    save: (d) => writePrivateFile(PARTNER_ROSTER_FILE, JSON.stringify(d), 0o600)
+});
 /** A partner's message into a session shared with it: queued like any other. */
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
@@ -911,7 +925,7 @@ async function queuePartnerMessage(partner, target, fromName, text) {
     const cb = checkbacks.normalizeCheckback({ session: target, message: text, idle: true, queued: true, from: `${fromName || 'an agent'} (${partner})`, createdBy: 'agent' }, now);
     Object.assign(cb, { fromPartner: partner, fromName: fromName || null });
     loadCheckbacks().items.push(cb);
-    logAgentMessage({ id: cb.id, from: null, to: target, text: `[from ${fromName || 'an agent'} on ${partner}'s hop] ${text}`, at: now, status: 'waiting' });
+    logAgentMessage({ id: cb.id, from: messageLog.partnerSide(partner, fromName), to: target, text, at: now, status: 'waiting' });
     saveCheckbacks();
     log(`[partner] ${partner}${fromName ? `/${fromName}` : ''} → ${entry.displayName || target}: queued`, CYAN);
     attemptQueuedNow(cb).catch(() => {});
@@ -1568,7 +1582,53 @@ function getSessionDisplayName(name) {
     if (config?.displayName) return config.displayName;
     const metaLabel = readClaudeSessionMeta(name)?.displayName;
     if (metaLabel) return metaLabel;
-    return toDisplaySessionName(name);
+    // Removed, and its records with it: what it was called last.
+    return knownNames().sessions[name]?.now || toDisplaySessionName(name);
+}
+
+// ---- what sessions have been called (lib/session-names.js) -----------------
+const SESSION_NAMES_FILE = path.join(HOME_DIR, 'session-names.json');
+let sessionNamesCache = null, sessionNamesRev = 0, namesSpeaker = null;
+function knownNames() {
+    if (sessionNamesCache) return sessionNamesCache;
+    let raw = null;
+    try { raw = JSON.parse(fs.readFileSync(SESSION_NAMES_FILE, 'utf8')); } catch (e) { /* the first time, or unreadable: seeded again */ }
+    sessionNamesCache = sessionNamesLib.normalize(raw);
+    return sessionNamesCache;
+}
+function namesChanged() {
+    sessionNamesRev++; namesSpeaker = null;
+    try { writePrivateFile(SESSION_NAMES_FILE, JSON.stringify(knownNames()), 0o600); } catch (e) { /* said again next time */ }
+}
+/** { label, text, html }: words written earlier, in the names of today. */
+function namesNow() { return namesSpeaker || (namesSpeaker = sessionNamesLib.speaker(sessionNamesLib.renames(knownNames()))); }
+/** Its name for a person to read: one removed before names were kept has only its id left, which says nothing. */
+function shownSessionName(id) {
+    const n = getSessionDisplayName(id) || id;
+    return /^s_[0-9a-f]{10}$/.test(n) ? `closed session ${n.slice(2, 6)}` : n;
+}
+const namesRevNow = () => `${process.pid}-${sessionNamesRev}`;
+/** The names in use, and (once, the first time) the earlier ones hop's records still hold. */
+function noteSessionNames(entries) {
+    const store = knownNames(), first = !Object.keys(store.sessions).length;
+    let news = false;
+    const note = (id, name, at) => { if (sessionNamesLib.note(store, id, name, at)) news = true; };
+    if (first) {
+        // Oldest first, so the newest record's name is the one it goes by.
+        let files = [];
+        try { files = fs.readdirSync(path.join(HOME_DIR, 'restore-snapshots')).filter((f) => /^identity-.*\.json$/.test(f)).sort(); } catch (e) { /* none kept */ }
+        for (const f of files) {
+            try { for (const [id, s] of Object.entries(JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'restore-snapshots', f), 'utf8')).sessions || {})) note(id, s?.displayName, 1); } catch (e) { /* the others will do */ }
+        }
+        try { for (const c of loadClosedStore().closed) if (!store.sessions[c.internalName]) note(c.internalName, c.displayName, c.closedAt); } catch (e) { /* none */ }
+        for (const m of listClaudeSessionMetas()) note(m.internalName, m.displayName);
+    }
+    for (const e of entries) if (e && e.internalName && !e.machine && e.type !== 'port') note(e.internalName, e.displayName);
+    if (first) for (const m of loadMessageLog().messages) {
+        if (sessionNamesLib.noteFormer(store, m.from, m.fromName)) news = true;
+        if (sessionNamesLib.noteFormer(store, m.to, m.toName)) news = true;
+    }
+    if (news) namesChanged();
 }
 
 // Name lookups are case-insensitive: an exact-case wearer always wins, and
@@ -1699,6 +1759,9 @@ function renameSessionDisplayName(oldDisplayName, newDisplayName, explicitIntern
         const durable = readClaudeSessionMeta(internalName) || {};
         writeClaudeSessionMeta(internalName, { ...durable, internalName, displayName: newDisplayName });
     }
+
+    sessionNamesLib.note(knownNames(), internalName, resolvedOldDisplayName);
+    if (sessionNamesLib.note(knownNames(), internalName, newDisplayName)) namesChanged();
 
     // newDisplayName now belongs to this session, so any pre-existing alias
     // that pointed at it (target) or used it as an old name (source) is stale;
@@ -3229,7 +3292,7 @@ function serveViewerFile(req, res, target, o = {}) {
         } else html = renderMarkdown(raw, caption, viewTheme);
         // (hop drew it, every word escaped: no page of an agent's own making.)
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...(o.published ? {} : sandboxed('text/html')) });
-        res.end(html + (o.view ? viewPage.tail(o.view) : ''));
+        res.end((o.view ? namesNow().html(html) : html) + (o.view ? viewPage.tail(o.view) : ''));
         return;
     }
     // Streamed, with Range support. iOS media playback (AVPlayer, and
@@ -3247,7 +3310,7 @@ function serveViewerFile(req, res, target, o = {}) {
     let raw8;
     if (o.view && (viewExt === '.html' || viewExt === '.htm') && !wantDownload && viewSize <= 32 * 1024 * 1024
         && (raw8 = fs.readFileSync(target), require('buffer').isUtf8(raw8))) {
-        const got = viewPage.page(ownAddressesRelative(raw8.toString('utf8'), o.ownHosts || []), o.view, { top: o.top, bare: o.bare });
+        const got = viewPage.page(namesNow().html(ownAddressesRelative(raw8.toString('utf8'), o.ownHosts || [])), o.view, { top: o.top, bare: o.bare });
         const body = Buffer.from(got.body, 'utf8');
         res.writeHead(200, {
             ...got.headers,
@@ -9962,6 +10025,7 @@ async function sweepRecentlyClosedOnce() {
     // No host answering means no news about what is live: never read that
     // as "everything closed".
     if (!snapshot.runtimeAvailable) return;
+    try { noteSessionNames(snapshot.entries); } catch (e) { log(`[names] ${e.message}`, YELLOW); }
     const live = snapshot.entries.filter((e) => e && e.live && e.type === 'terminal' && e.internalName);
     const liveNow = new Set(live.map((e) => e.internalName));
     const store = loadClosedStore();
@@ -10187,14 +10251,15 @@ function loadMessageLog() {
 function saveMessageLog() {
     messageLogFile.save(loadMessageLog());
 }
+const messageSideName = (id) => (messageLog.isPartnerSide(id) ? id : getSessionDisplayName(id) || id);
 /** One message from a session (or an agent outside hop) to another, as sent. */
 function logAgentMessage(m) {
     try {
         messageLog.record(loadMessageLog(), {
             ...m,
-            fromName: m.from ? (getSessionDisplayName(m.from) || m.from) : null,
-            fromAgent: m.from ? sessionAgentKind(m.from) : null,
-            toName: getSessionDisplayName(m.to) || m.to
+            fromName: m.from ? messageSideName(m.from) : null,
+            fromAgent: m.from && !messageLog.isPartnerSide(m.from) ? sessionAgentKind(m.from) : null,
+            toName: messageSideName(m.to)
         });
         saveMessageLog();
     } catch (e) { /* best effort */ }
@@ -19131,7 +19196,7 @@ happens until someone clicks it.
             if ((!viewMatch[3] || viewMatch[3] === '/inline') && parsedUrl.query.download !== '1' && !viewEntry.kind
                 && viewPage.wantsPage(req.headers) && resolveActor(req) !== 'agent') {
                 const url = `/view/${viewMatch[1]}/${viewMatch[2]}/inline`;
-                view = { session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess, title: viewEntry.title || viewName, url };
+                view = { session: viewSess, name: viewName, to: getSessionDisplayName(viewSess) || viewSess, title: namesNow().text(viewEntry.title) || viewName, url };
                 if (parsedUrl.query.raw !== '1' && viewPage.wantsShell(req.headers, viewExt)) {
                     const html = viewPage.shell({ title: view.title, url, ext: viewExt, tail: viewPage.tail(view) });
                     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Sec-Fetch-Dest' });
@@ -19174,7 +19239,7 @@ happens until someone clicks it.
             // the token): this hop's outside address, not the one this
             // client happens to use (the Mac app reads hop over loopback).
             if (body && parsedUrl.pathname === '/api/views') {
-                try { const d = JSON.parse(body); body = JSON.stringify({ ...d, rev, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), reads: viewsRead.states(loadViewsRead(), d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
+                try { const d = JSON.parse(body); if (resolveActor(req) !== 'agent') { const say = namesNow(); for (const i of d.items) if (i.title) i.title = say.text(i.title); } body = JSON.stringify({ ...d, rev, shareBase: shareBaseUrl(req), senders: viewSenders(d.items), reads: viewsRead.states(loadViewsRead(), d.items), ...(resolveActor(req) === 'agent' ? {} : { threads: viewThreads.summary(loadViewThreads()) }) }); } catch (e) { /* as it was */ }
             }
             sendBody(req, res, 200, { 'Content-Type': 'application/json' }, body || '{"items":[]}');
             return;
@@ -19841,6 +19906,8 @@ happens until someone clicks it.
                 folders,
                 order: sessionStore.order,
                 aliases: sessionAliases,
+                // Moves when a session is renamed: /api/session-names has the rest.
+                namesRev: namesRevNow(),
                 runtimeAvailable: snapshot.runtimeAvailable,
                 // The newest word between sessions: the Messages badge.
                 messagesAt: (() => { const m = loadMessageLog().messages; return m.length ? Math.max(m[m.length - 1].at, m[m.length - 1].replyAt || 0) : 0; })(),
@@ -21725,10 +21792,12 @@ happens until someone clicks it.
             // 2026-12-27, over a phone's connection).
             const phone = !Object.keys(q).length && /CFNetwork/.test(String(req.headers['user-agent'] || ''));
             const names = new Map();
-            const nameOf = (id) => { if (!names.has(id)) names.set(id, getSessionDisplayName(id) || id); return names.get(id); };
+            const nameOf = (id) => { if (!names.has(id)) names.set(id, shownSessionName(id)); return names.get(id); };
+            // Its person reads who set it and what it says in today's names; an agent gets it as written.
+            const own = resolveActor(req) !== 'agent', say = namesNow();
             const items = loadCheckbacks().items
                 .filter((c) => (!forSession || c.session === forSession) && (!q.id || c.id === q.id) && (!q.status || c.status === q.status) && (q.queued !== '0' || !c.queued) && !(phone && c.queued && c.status !== 'pending'))
-                .map((c) => ({ ...c, sessionName: nameOf(c.session), line: checkbacks.describe(c, now) }));
+                .map((c) => ({ ...c, ...(own ? { message: say.text(c.message), from: say.label(c.from) } : {}), sessionName: nameOf(c.session), line: checkbacks.describe(c, now) }));
             const automations = forSession ? codexAutomationsForSession(forSession) : undefined;
             sendBody(req, res, 200, { 'Content-Type': 'application/json' }, JSON.stringify({ items, now, ...(automations ? { automations } : {}) }));
             return;
@@ -21837,7 +21906,7 @@ happens until someone clicks it.
             const since = Number(parsedUrl.query.since);
             const list = Number.isFinite(since) && since > 0 ? answers.news(loadAnswers(), since).slice(-50) : [];
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ answers: list.map((a) => ({ ...a, sessionName: getSessionDisplayName(a.session) || a.session })) }));
+            res.end(JSON.stringify({ answers: list.map((a) => ({ ...a, ...(a.by ? { by: namesNow().label(a.by) } : {}), sessionName: getSessionDisplayName(a.session) || a.session })) }));
             return;
         }
         // Read, archive (or back to the inbox), move to the other tab.
@@ -21935,8 +22004,10 @@ happens until someone clicks it.
             }
             try { syncMessageLog(); } catch (e) { /* show what is kept */ }
             const all = messageLog.prune(loadMessageLog()).messages;
-            const name = (n, fallback) => (n ? (getSessionDisplayName(n) || fallback || n) : null);
-            const list = all.slice(-600).map((m) => {
+            const name = (n, fallback) => (n ? (messageLog.isPartnerSide(n) ? n : getSessionDisplayName(n) || fallback || n) : null);
+            // ?with=: one session's (a partner's, "<partner>/<name>"), all that is kept.
+            const only = typeof parsedUrl.query.with === 'string' && parsedUrl.query.with;
+            const list = (only ? all.filter((m) => m.from === only || m.to === only) : all).slice(-600).map((m) => {
                 const { turnBase, ...rest } = m;
                 return { ...rest, fromName: name(m.from, m.fromName), toName: name(m.to, m.toName) };
             });
@@ -21957,6 +22028,20 @@ happens until someone clicks it.
             } catch (e) { res.writeHead(e.status || 502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
             return;
         }
+        // Names sessions no longer go by → the ones they do.
+        if (parsedUrl.pathname === '/api/session-names' && req.method === 'GET') {
+            const map = sessionNamesLib.renames(knownNames());
+            sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify({
+                // For running text only the names that cannot be ordinary words.
+                rev: namesRevNow(), renames: Object.fromEntries([...map].filter(([was]) => sessionNamesLib.distinctive(was)))
+            }));
+            return;
+        }
+        // Every partner and its sessions as last heard: never waits on their hop.
+        if (parsedUrl.pathname === '/api/partners/roster' && req.method === 'GET') {
+            sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: true, partners: partnerRoster.list() }));
+            return;
+        }
         // Asked from the command line, waiting for its person (below).
         if (parsedUrl.pathname === '/api/partners/asked' && req.method === 'GET') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -21969,7 +22054,7 @@ happens until someone clicks it.
             res.end(JSON.stringify({ ok: true, approvals: [...partnerLink.waiting(), ...held] }));
             return;
         }
-        if (/^\/api\/partners\/(invite|accept|remove|pause|share|answer)$/.test(parsedUrl.pathname) && req.method === 'POST') {
+        if (/^\/api\/partners\/(invite|accept|remove|pause|share|answer|file)$/.test(parsedUrl.pathname) && req.method === 'POST') {
             let body = '';
             req.on('data', (c) => { body += c; if (body.length > 16 * 1024) req.destroy(); });
             req.on('end', async () => {
@@ -22015,7 +22100,15 @@ happens until someone clicks it.
                         const inv = partners.readInvite(input.code, input.name);
                         return await decide('pair', { partner: inv.name, url: inv.url }, () => partnerLink.accept(input.code, input.name));
                     }
-                    if (op === 'remove') return reply(partners.remove(name) ? 200 : 404, { ok: true });
+                    if (op === 'remove') { const gone = partners.remove(name); if (gone) partnerRoster.forget(name); return reply(gone ? 200 : 404, { ok: true }); }
+                    // Where one of their sessions sits in this hop's list.
+                    if (op === 'file') {
+                        const folderId = input.folderId || null;
+                        if (!partners.get(String(input.partner || '')) || !input.session) return reply(404, { error: 'No such partner session' });
+                        if (folderId && !sessionStore.folders[folderId]) return reply(404, { error: 'No such folder' });
+                        partnerRoster.file(String(input.partner), String(input.session).slice(0, 100), folderId);
+                        return reply(200, { ok: true });
+                    }
                     if (op === 'pause') {
                         if (!partners.get(name)) return reply(404, { error: `No partner named ${name}` });
                         if (input.paused !== false) { partners.setPaused(name, true); return reply(200, { ok: true }); }
@@ -22078,7 +22171,11 @@ happens until someone clicks it.
                         try {
                             const r = await partnerLink.call(pm[1], '/send', { to: pm[2], from: fromS ? (getSessionDisplayName(fromS) || fromS) : null, text });
                             if (r.status === 200) {
-                                logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromS, to: null, text: `[to ${pm[2]} on ${pm[1]}'s hop] ${text}`, at: Date.now(), status: 'delivered', deliveredAt: Date.now() });
+                                // Theirs from here on: held there until its person lets a new sender in, or waiting for its turn to end.
+                                logAgentMessage({
+                                    id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromS, to: messageLog.partnerSide(pm[1], pm[2]), text, at: Date.now(),
+                                    status: 'delivered', deliveredAt: Date.now(), there: r.body?.status === 'held' ? 'held' : 'queued'
+                                });
                                 log(`[partner] ${fromS ? (getSessionDisplayName(fromS) || fromS) : 'you'} → ${pm[1]}/${pm[2]}: sent`, CYAN);
                             }
                             return reply(r.status, r.body);

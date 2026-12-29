@@ -49,7 +49,17 @@ badge — the start of the native signals (notifications, the menu bar).
 ## Build
 
     ./build.sh            # .dist/hop.app
-    ./build.sh install    # …into ~/Applications
+    ./build.sh install    # …into ~/Applications, reopening hop if it was running
+
+For an unattended restart, use `hop restart --mac`. It waits for the
+replacement daemon to answer, then waits for the old app to finish saving
+its windows before opening the installed app and checking that its main
+window stays open. The installer verifies the signed bundle before quitting
+hop. If a running app is updated and the new window fails to open, it
+automatically restores the previous bundle, reopens it, and reports the
+failed update. One working copy is retained for repairs on the next
+`hop restart --mac`. A deliberately closed app stays closed on install.
+`hop restart` leaves the Mac app alone. Both keep the terminals running.
 
 Swift Package Manager; Xcode's command-line tools are enough. Signed with
 your "Developer ID Application" identity when the Keychain has one

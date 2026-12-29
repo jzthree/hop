@@ -82,9 +82,6 @@ fi
 echo "==> built $APP ($VERSION, $GIT_SHA)"
 if [[ "${1:-}" == install ]]; then
   DEST="$HOME/Applications/hop.app"
-  mkdir -p "$HOME/Applications"
-  osascript -e 'tell application id "'"$BUNDLE_ID"'" to quit' >/dev/null 2>&1 || true
-  rm -rf "$DEST"
-  ditto "$APP" "$DEST"
+  node ../scripts/relaunch-mac.js "$APP"
   echo "==> installed $DEST"
 fi

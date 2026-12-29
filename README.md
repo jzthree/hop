@@ -758,6 +758,7 @@ Hop uses the external Hay host runtime for PTY hosting and session recovery.
 |---------|-------------|
 | `hop` | Start hop daemon/tunnel if needed, then launch a local terminal. Unnamed launches do not reuse a session that already has a local CLI attached. |
 | `hop start` | Start the hop daemon and print QR codes |
+| `hop restart [--mac]` | Restart the daemon on the installed code and verify that it answers. Sessions stay running. Add `--mac` to reopen the Mac app and verify it launched. |
 | `hop attach [session]` | Attach to an existing terminal session |
 | `hop checkback …` | Type a message into a session later: `--in`, `--at`, `--every`, `--when-idle`, `--when-file`, `--when-cmd`; `--list`, `--cancel` |
 | `hop attach all` | Attach sequentially to all terminal sessions |

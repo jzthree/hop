@@ -83,6 +83,11 @@ test('the agy sandbox cannot start a daemon that loses Claude logins or displace
     assert.match(direct.stdout + direct.stderr, /Keychain tool/);
     assert.equal(fs.readFileSync(record, 'utf8'), before);
     assert.equal(daemon.exitCode, null);
+    const restart = run('restart');
+    assert.equal(restart.status, 1);
+    assert.match(restart.stdout + restart.stderr, /Keychain tool/);
+    assert.equal(fs.readFileSync(record, 'utf8'), before);
+    assert.equal(daemon.exitCode, null);
     fs.unlinkSync(record);
     const start = run('start');
     assert.equal(start.status, 1);
@@ -104,6 +109,69 @@ test("a record whose daemon is gone is still cleaned up", async () => {
     assert.match(r.stdout + r.stderr, /Hop is not running/);
     assert.ok(!fs.existsSync(record), 'a dead daemon\'s record should be removed');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const runCli = require('node:util').promisify(require('node:child_process').execFile);
+const cli = (env, ...args) => runCli(process.execPath, [HOP_BIN, ...args], { env, timeout: 30000 });
+
+test('stop waits for the daemon to finish cleanup before a following start can reuse its record', async () => {
+  const { dir, record, env } = await scratchHome(0);
+  const daemon = spawn(process.execPath, ['-e', `
+    process.on('SIGTERM', () => {
+      process.stdout.write('stopping');
+      setTimeout(() => {
+        require('fs').unlinkSync(process.argv[1]);
+        process.exit(0);
+      }, 900);
+    });
+    setInterval(() => {}, 1000);
+    process.stdout.write('ready');
+  `, record], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await require('node:events').once(daemon.stdout, 'data');
+    fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(fs.readFileSync(record)), pid: daemon.pid }));
+    const stopping = require('node:events').once(daemon.stdout, 'data');
+    const stopped = cli(env, 'stop');
+    await Promise.race([stopping, stopped]);
+    const locked = fs.existsSync(path.join(env.HOP_HOME, '.lifecycle.lock'));
+    await stopped;
+    assert.ok(locked, 'the lock must cover shutdown');
+    assert.equal(fs.existsSync(record), false);
+  } finally {
+    if (daemon.exitCode === null) daemon.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restart returns with a new, answering daemon on the same port and leaves the host and keeper running', async () => {
+  const { dir, record, env } = await scratchHome(0);
+  fs.unlinkSync(record);
+  const stub = path.join(dir, 'stub');
+  fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  Object.assign(env, {
+    HOP_NO_UPDATE_CHECK: '1', HOP_PTY_KEEPER: '1', HOP_CLAUDE_BIN: stub, HOP_CODEX_BIN: stub, HOP_AGY_BIN: stub,
+    CODEX_HOME: path.join(dir, 'codex'), HOP_GEMINI_HOME: path.join(dir, 'gemini')
+  });
+  const read = (name) => JSON.parse(fs.readFileSync(path.join(env.HOP_HOME, name)));
+  try {
+    await cli(env, 'start');
+    const before = read('.tunnel-state');
+    const host = read('.hay-host-state').pid;
+    const keeper = read('.pty-keeper-state').pid;
+    await cli(env, 'restart');
+    const after = read('.tunnel-state');
+    assert.notEqual(after.pid, before.pid);
+    assert.equal(after.port, before.port);
+    assert.equal(read('.hay-host-state').pid, host);
+    assert.equal(read('.pty-keeper-state').pid, keeper);
+    const response = await fetch(`http://127.0.0.1:${after.port}/api/auth`, { headers: { Authorization: 'Bearer ' + after.sessionSecret } });
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(fs.existsSync(path.join(env.HOP_HOME, '.lifecycle.lock')), false);
+  } finally {
+    await cli(env, 'stop', '--all').catch(() => {});
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

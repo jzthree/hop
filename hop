@@ -794,12 +794,22 @@ function readLifecycleLock() {
 // Returns a release function, or null when someone else holds it.
 function acquireLifecycleLock(op) {
     const held = readLifecycleLock();
-    if (held && held.pid !== process.pid) return null;
+    if (held) return null;
+    const claim = LIFECYCLE_LOCK_FILE + '.' + process.pid;
     try {
         fs.mkdirSync(HOME_DIR, { recursive: true });
-        fs.writeFileSync(LIFECYCLE_LOCK_FILE, JSON.stringify({ pid: process.pid, op, at: Date.now() }), { mode: 0o600 });
+        // Publish a complete record only if nobody got here first.
+        fs.writeFileSync(claim, JSON.stringify({ pid: process.pid, op, at: Date.now() }), { mode: 0o600 });
+        if (fs.existsSync(LIFECYCLE_LOCK_FILE)) {
+            if (readLifecycleLock()) return null;
+            fs.unlinkSync(LIFECYCLE_LOCK_FILE);
+        }
+        fs.linkSync(claim, LIFECYCLE_LOCK_FILE);
     } catch (e) {
-        return () => {}; // unwritable home — never block the operation itself
+        if (e.code === 'EEXIST' || e.code === 'ENOENT') return null;
+        throw e;
+    } finally {
+        try { fs.unlinkSync(claim); } catch (e) { /* no claim */ }
     }
     let released = false;
     return () => {
@@ -812,16 +822,12 @@ function acquireLifecycleLock(op) {
     };
 }
 
-// Wait for a conflicting operation to finish, then run `fn` under the lock.
-async function withLifecycleLock(op, fn, { waitMs = 120_000, onWait } = {}) {
+async function waitForLifecycleLock(op, { waitMs = 120_000, onWait } = {}) {
     const startedAt = Date.now();
     let notified = false;
     for (;;) {
         const release = acquireLifecycleLock(op);
-        if (release) {
-            try { return await fn(); }
-            finally { release(); }
-        }
+        if (release) return release;
         const held = readLifecycleLock();
         if (Date.now() - startedAt > waitMs) {
             throw new Error(`another hop operation (${held?.op || 'unknown'}) is still running; try again shortly`);
@@ -832,6 +838,21 @@ async function withLifecycleLock(op, fn, { waitMs = 120_000, onWait } = {}) {
         }
         await new Promise((r) => setTimeout(r, 500));
     }
+}
+
+async function withLifecycleLock(op, fn, options) {
+    const release = await waitForLifecycleLock(op, options);
+    try { return await fn(); }
+    finally { release(); }
+}
+
+// CLI start/stop exit from inside their command handlers. Keep the lock
+// until then, including while the old daemon flushes its records.
+async function lockLifecycleUntilExit(op) {
+    const release = await waitForLifecycleLock(op, {
+        onWait: (other) => log(`Waiting for ${other} to finish…`, YELLOW)
+    });
+    process.once('exit', release);
 }
 // Marker so the authenticator setup QR is only shown on first run (UX only; no auth logic).
 const AUTH_QR_SHOWN_FILE = path.join(HOME_DIR, '.auth_qr_shown');
@@ -24524,25 +24545,53 @@ function checkDaemonKeychainTool() {
     }
 }
 
-function startDaemon() {
+async function stopDaemonAndWait(pid) {
+    try { process.kill(pid, 'SIGTERM'); }
+    catch (e) { if (e.code !== 'ESRCH') throw e; }
+    const deadline = Date.now() + 15000;
+    while (isProcessAlive(pid)) {
+        if (Date.now() >= deadline) throw new Error(`Hop daemon ${pid} is still shutting down. Check hop logs.`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+}
+
+function startDaemon(replacePid) {
     checkDaemonKeychainTool();
     const node = process.execPath;
     const script = __filename;
     // Capture the daemon's stdout/stderr to a log file instead of discarding it,
     // so tunnel restarts, health failures, and crashes leave a forensic trail.
     const logFd = rotateAndOpenLogFd(path.join(LOG_DIR, 'hop-daemon.log'));
-    const child = spawn(node, [script, '--daemon'], {
+    const args = [script, '--daemon'];
+    if (replacePid) args.push(`--replace-pid=${replacePid}`);
+    const child = spawn(node, args, {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: process.env
     });
     child.unref();
     try { fs.closeSync(logFd); } catch (e) { } // child keeps its own dup
+    return child;
 }
 
-function waitForDaemonReady(timeoutMs = 20000) {
-    return new Promise((resolve) => {
+async function daemonAnswers(state) {
+    try {
+        const res = await fetch(`http://127.0.0.1:${state.port}/api/auth`, {
+            redirect: 'error', signal: AbortSignal.timeout(1500)
+        });
+        const data = await res.json();
+        return (res.status === 401 && data?.error === 'Unauthorized')
+            || (res.ok && Object.hasOwn(data, 'lastAuthAt'));
+    } catch (e) { return false; }
+}
+
+function waitForDaemonReady(child = null) {
+    return new Promise((resolve, reject) => {
         const start = Date.now();
+        // The host may be re-adopting terminals. Never launch a second
+        // daemon while this one is still starting.
+        const timeoutMs = HAY_HOST_READY_TIMEOUT_MS + 45000;
+        let nextNotice = start + 10000;
         // The daemon logs its startup steps ([2/4], [3/4]) into hop-daemon.log,
         // which the user can't see. Surface each step here as it happens so the
         // foreground wait isn't a long silent gap after [1/4]. The log is
@@ -24560,7 +24609,16 @@ function waitForDaemonReady(timeoutMs = 20000) {
             if (seenSteps.size === stepMarkers.length) return;
             let logText;
             try {
-                logText = fs.readFileSync(daemonLogPath).slice(logScanOffset).toString('utf8');
+                const size = fs.statSync(daemonLogPath).size;
+                if (size === logScanOffset) return;
+                if (size < logScanOffset) logScanOffset = 0;
+                const fd = fs.openSync(daemonLogPath, 'r');
+                try {
+                    const buf = Buffer.alloc(Math.min(size - logScanOffset, 65536));
+                    const n = fs.readSync(fd, buf, 0, buf.length, logScanOffset);
+                    logText = buf.toString('utf8', 0, n);
+                    logScanOffset += n;
+                } finally { fs.closeSync(fd); }
             } catch (e) {
                 return;
             }
@@ -24571,28 +24629,39 @@ function waitForDaemonReady(timeoutMs = 20000) {
                 }
             }
         };
-        const check = () => {
+        const check = async () => {
             reportDaemonProgress();
             const state = isServerRunning();
-            // State file now written early, so also check that URL is populated
-            if (state && state.url) return resolve(state);
+            if (child && (child.exitCode !== null || child.signalCode !== null)) {
+                return reject(new Error(`New daemon exited before it was ready. See ${daemonLogPath}`));
+            }
+            if (state && (!child || state.pid === child.pid) && (state.ready || state.url)
+                && await daemonAnswers(state) && isServerRunning()?.pid === state.pid) return resolve(state);
+            if (Date.now() >= nextNotice) {
+                log(`Waiting for hop to answer (${Math.round((Date.now() - start) / 1000)}s)…`, YELLOW);
+                nextNotice = Date.now() + 10000;
+            }
             if (Date.now() - start > timeoutMs) {
-                log(`Timed out waiting for the hop daemon to start.`, RED);
-                const daemonLogPath = path.join(LOG_DIR, 'hop-daemon.log');
-                try {
-                    const tail = fs.readFileSync(daemonLogPath, 'utf8').trimEnd().split('\n').slice(-10);
-                    if (tail.length && tail[0] !== '') {
-                        log(`Last ${tail.length} line(s) of ${daemonLogPath}:`, YELLOW);
-                        tail.forEach((line) => log(`  ${line}`, RESET));
-                    }
-                } catch (e) { }
-                log(`See ${CYAN}hop logs${RESET} for the full daemon log.`, RESET);
-                process.exit(1);
+                return reject(new Error(`Timed out waiting for hop to answer. See ${daemonLogPath}`));
             }
             setTimeout(check, 250);
         };
+        child?.once('error', reject);
         check();
     });
+}
+
+async function restartDaemon() {
+    const previous = isServerRunning();
+    const child = startDaemon(previous?.pid);
+    try { return await waitForDaemonReady(child); }
+    catch (e) {
+        // A failed preflight leaves the previous daemon serving. Retry
+        // only after a real exit with nobody left serving this home.
+        if ((child.exitCode === null && child.signalCode === null) || isServerRunning()) throw e;
+        log('The daemon exited during startup. Retrying once…', YELLOW);
+        return waitForDaemonReady(startDaemon());
+    }
 }
 
 async function startLocalSession(proxyServer, tunnelProc, publicUrl) {
@@ -25566,7 +25635,7 @@ async function attachToAllSessions(existingTunnel) {
 }
 
 const KNOWN_COMMANDS = [
-    'machine', 'client', 'start', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
+    'machine', 'client', 'start', 'restart', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
     'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
     'mail', 'registration', 'canonical', 'desktop', 'partner', 'share', 'unshare'
@@ -25617,6 +25686,7 @@ const HELP_SECTIONS = [
         `hop attach all            Reattach to every existing session in turn`,
         `hop start                 Start the daemon and tunnel only, then print QR codes (no terminal session)`,
         `hop local [session]       Open a terminal with no daemon or tunnel — local only, not reachable remotely`,
+        `hop restart [--mac]       Restart the daemon and verify it answers. --mac also reopens the Mac app. Sessions keep running.`,
         `hop stop                  Stop hop daemon (terminal sessions keep running)`,
         `hop stop --all            Stop daemon, hay-host, and all terminal sessions`,
         `hop status                Show daemon, tunnel, and session status`,
@@ -26169,19 +26239,34 @@ async function main() {
         return;
     }
 
+    if (process.argv[2] === 'restart') {
+        const mac = process.argv.includes('--mac');
+        if (process.argv.slice(3).some((arg) => arg !== '--mac')) throw new Error('Usage: hop restart [--mac]');
+        if (mac && path.resolve(HOME_DIR) !== path.join(os.homedir(), '.hop2')) {
+            throw new Error('A separate HOP_HOME cannot restart the installed Mac app.');
+        }
+        const app = mac ? require('./scripts/relaunch-mac') : null;
+        if (app) app.checkAvailable();
+        await lockLifecycleUntilExit('restart');
+        const state = await restartDaemon();
+        log(`Hop is answering on port ${state.port} (pid ${state.pid}). Sessions kept running.`, GREEN);
+        if (app) {
+            log('Reopening the Mac app…', CYAN);
+            await app.relaunch();
+            log('The Mac app has opened a window.', GREEN);
+        }
+        process.exit(0);
+    }
+
     // Handle `hop start` command - start daemon and print QR codes
     if (process.argv[2] === 'start') {
-        const releaseStart = await withLifecycleLock('start', async () => acquireLifecycleLock('start'), {
-            onWait: (op) => log(`Waiting for ${op} to finish…`, YELLOW)
-        }).catch((e) => { log(e.message, RED); process.exit(1); });
-        process.on('exit', () => { try { releaseStart && releaseStart(); } catch (e) { /* ignore */ } });
+        await lockLifecycleUntilExit('start');
         const existing = isServerRunning();
         if (!existing) {
             loadAuthSecret();
             await checkAndInstallDependencies();
-            startDaemon();
         }
-        const state = existing || await waitForDaemonReady();
+        const state = await waitForDaemonReady(existing ? null : startDaemon());
         const domainConfig = getDomainConfig();
         const label = domainConfig?.hostname ? `Hop-${domainConfig.hostname}` : 'Hop';
         loadAuthSecret();
@@ -26224,10 +26309,7 @@ async function main() {
     if (process.argv[2] === 'stop') {
         // Serialize against restore/start: stopping mid-restore is exactly
         // how a fleet gets cut in half.
-        const releaseStop = await withLifecycleLock('stop', async () => acquireLifecycleLock('stop'), {
-            onWait: (op) => log(`Waiting for ${op} to finish…`, YELLOW)
-        }).catch((e) => { log(e.message, RED); process.exit(1); });
-        process.on('exit', () => { try { releaseStop && releaseStop(); } catch (e) { /* ignore */ } });
+        await lockLifecycleUntilExit('stop');
         const stopAll = process.argv.includes('--all');
         const state = isServerRunning();
         const hayHost = readHayHostStateFile();
@@ -26256,7 +26338,7 @@ async function main() {
                     }
                 } catch (e) { /* count is informational only */ }
                 try {
-                    process.kill(state.pid, 'SIGTERM');
+                    await stopDaemonAndWait(state.pid);
                     log(`Hop daemon stopped.`, GREEN);
                 } catch (e) {
                     log(`Failed to stop hop daemon: ${e.message}`, RED);
@@ -26288,7 +26370,7 @@ async function main() {
                 .filter((s) => s && s.type === 'terminal' && s.live === true).length;
         } catch (e) { }
         try {
-            process.kill(state.pid, 'SIGTERM');
+            await stopDaemonAndWait(state.pid);
             log(`Hop stopped.`, GREEN);
         } catch (e) {
             log(`Failed to stop hop: ${e.message}`, RED);
@@ -26833,16 +26915,14 @@ async function main() {
                 liveNames = (listed.sessions || []).filter((x) => x && x.type === 'terminal' && x.live === true).map((x) => x.internalName || x.name).filter(Boolean);
             } catch (e) { /* none known: nothing reopened */ }
         }
-        if (state) {
+        const restart = !!state || process.argv.includes('--restart');
+        if (restart) {
             log('Restarting daemon…', CYAN);
-            try { process.kill(state.pid, 'SIGTERM'); } catch (e) { }
-            for (let i = 0; i < 40 && isProcessAlive(state.pid); i++) {
-                await new Promise((r) => setTimeout(r, 250));
-            }
-            startDaemon();
-            await waitForDaemonReady();
+            await withLifecycleLock('restart', restartDaemon, {
+                onWait: (op) => log(`Waiting for ${op} to finish…`, YELLOW)
+            });
         }
-        log(`✓ Updated to ${isGit ? runGit('git rev-parse --short HEAD') : JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version} — daemon restarted; sessions untouched.`, GREEN);
+        log(`✓ Updated to ${isGit ? runGit('git rev-parse --short HEAD') : JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version} — ${restart ? 'daemon restarted' : 'daemon left stopped'}; sessions untouched.`, GREEN);
         // The keeper is never replaced unasked; say when fixes to it wait.
         if (!restartTerminals) {
             try {
@@ -26861,8 +26941,7 @@ async function main() {
             const oldKeeper = await queryPtyKeeper();
             const daemonNow = isServerRunning();
             if (daemonNow) {
-                try { process.kill(daemonNow.pid, 'SIGTERM'); } catch (e) { /* gone */ }
-                for (let i = 0; i < 40 && isProcessAlive(daemonNow.pid); i++) await new Promise((r) => setTimeout(r, 250));
+                await stopDaemonAndWait(daemonNow.pid);
             }
             const hostNow = readHayHostStateFile();
             if (hostNow) { await stopExternalHayHostProcess(hostNow, 8000); clearHayHostStateFile(); }
@@ -26874,8 +26953,7 @@ async function main() {
                 for (let i = 0; i < 40 && isProcessAlive(oldKeeper.pid); i++) await new Promise((r) => setTimeout(r, 250));
             }
             // Now the daemon starts a new host, and the host a new keeper.
-            startDaemon();
-            const after = await waitForDaemonReady();
+            const after = await waitForDaemonReady(startDaemon());
             try { await fetchSessionList(after); } catch (e) { /* host still starting */ }
             if (liveNames.length) {
                 progress('restoring', { sessions: liveNames.length });
@@ -26973,8 +27051,7 @@ async function main() {
                 process.exit(1);
             }
             log(`Hop is not running — starting it…`, DIM);
-            startDaemon();
-            state = await waitForDaemonReady();
+            state = await waitForDaemonReady(startDaemon());
         }
         let res;
         try {
@@ -30075,8 +30152,7 @@ async function main() {
         loadAuthSecret();
         await maybeOfferFirstRunPassword();
         await checkAndInstallDependencies();
-        startDaemon();
-        const state = await waitForDaemonReady();
+        const state = await waitForDaemonReady(startDaemon());
         const domainConfig = getDomainConfig();
         const label = domainConfig?.hostname ? `Hop-${domainConfig.hostname}` : 'Hop';
         loadAuthSecret();
@@ -30103,6 +30179,17 @@ async function main() {
 
     loadAuthSecret();
 
+    // The detached replacement can finish the handoff even if the caller
+    // disconnects. Load dependencies before retiring a working daemon.
+    await checkAndInstallDependencies();
+    await ensureHayLoaded();
+    const replacing = process.argv.find((arg) => arg.startsWith('--replace-pid='));
+    if (replacing) {
+        const pid = Number(replacing.split('=')[1]);
+        if (isServerRunning()?.pid !== pid) throw new Error('Hop changed during restart. Leaving the current daemon alone.');
+        await stopDaemonAndWait(pid);
+    }
+
     // Claiming the state file only tells FUTURE hop processes to stand down; it
     // does nothing about a daemon already running for this home, which would go
     // on supervising the same hay host from behind a record that no longer
@@ -30125,8 +30212,6 @@ async function main() {
         codexRolloutIndex.initial = rebuildCodexRolloutIndex().finally(() => { codexRolloutIndex.initial = null; });
     }
 
-    await checkAndInstallDependencies();
-    await ensureHayLoaded();
     await ensureExternalHayHostReady();
     await reconcileExternalRuntimeSessions();
     const authEmitter = new EventEmitter();
@@ -30136,12 +30221,9 @@ async function main() {
     // client that reads the file — the CLI, the Mac app, a test — and asks at
     // once was refused when the file got there before the port was bound.
     if (!proxyServer.listening) {
-        await new Promise((resolve) => {
+        await new Promise((resolve, reject) => {
             proxyServer.once('listening', resolve);
-            proxyServer.once('error', (err) => {
-                try { log(`[listen] port ${BASE_PORT}: ${describeError(err)}`); } catch (e) { /* logging only */ }
-                resolve();
-            });
+            proxyServer.once('error', reject);
         });
     }
     if (!CLIENT_TUNNEL_CONFIG) await chooseTunnelEdges();
@@ -30152,6 +30234,7 @@ async function main() {
         pid: process.pid,
         port: BASE_PORT,
         url: publicUrl,
+        ready: true,
         sessionSecret: SESSION_SECRET,
         startTime: Date.now()
     }));

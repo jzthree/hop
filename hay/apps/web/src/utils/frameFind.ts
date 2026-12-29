@@ -9,6 +9,7 @@
 // and the current one is also the selection (so it shows everywhere).
 
 const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION"]);
+const BLOCK_START = new Set(["P", "H4", "H5", "BR", "LI", "TH", "TD", "PRE"]);
 export const MAX_MATCHES = 2000;
 const STYLE_ID = "hop-frame-find-style";
 const ALL = "hop-find", CURRENT = "hop-find-current";
@@ -28,10 +29,18 @@ export const findRanges = (doc: Document, query: string, root: Element = doc.bod
   const nodes: Text[] = [];
   const starts: number[] = [];
   let text = "";
-  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  // In rendered message prose, the search index separates adjacent cells,
+  // lines and blocks with spaces and leaves out the copy controls.
+  const prose = root !== doc.body;
+  const walker = doc.createTreeWalker(root, prose ? 5 /* elements and text */ : 4 /* text */);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeType === 1) {
+      if (BLOCK_START.has(n.nodeName)) text += " ";
+      continue;
+    }
     const parent = (n as Text).parentElement;
     if (!parent || SKIP.has(parent.tagName)) continue;
+    if (prose && parent.closest("button, .prose-box")) continue;
     const data = (n as Text).data;
     if (!data) continue;
     nodes.push(n as Text);

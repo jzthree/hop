@@ -63,21 +63,27 @@ export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, Props>(function 
   useEffect(() => {
     const el = innerRef.current;
     if (!el) return;
-    const onWinResize = () => syncHeight();
-    window.addEventListener("resize", onWinResize);
+    // Measuring and changing the observed textarea in the observer callback
+    // can leave the conversation's new height undelivered until the next frame.
+    let frame = 0;
+    const onResize = () => {
+      if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; syncHeight(); });
+    };
+    window.addEventListener("resize", onResize);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       let lastW = el.clientWidth;
       ro = new ResizeObserver(() => {
         if (el.clientWidth !== lastW) {
           lastW = el.clientWidth;
-          syncHeight();
+          onResize();
         }
       });
       ro.observe(el);
     }
     return () => {
-      window.removeEventListener("resize", onWinResize);
+      window.removeEventListener("resize", onResize);
+      if (frame) window.cancelAnimationFrame(frame);
       ro?.disconnect();
     };
   }, [syncHeight]);

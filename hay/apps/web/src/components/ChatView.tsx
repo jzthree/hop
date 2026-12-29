@@ -141,6 +141,33 @@ const ChatCopy = ({ text, table = false }: { text: string | (() => string); tabl
   );
 };
 
+// A fixed scrollTop points to different words after the column rewraps.
+// Locate a block just below the sticky author line, even deep in a reply.
+const readingPosition = (feed: HTMLElement) => {
+  const top = feed.getBoundingClientRect().top;
+  const y = top + Math.min(56, feed.clientHeight / 4);
+  const blockAt = (box: Element) => {
+    const rows = box.children;
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom < y) lo = mid + 1;
+      else hi = mid;
+    }
+    return rows[lo];
+  };
+  let block = blockAt(feed);
+  if (!block) return null;
+  const body = block.querySelector(":scope > .chat-assistant-body");
+  if (body && body.getBoundingClientRect().top <= y) {
+    block = blockAt(body) || block;
+    if (block.matches("ul, ol")) block = blockAt(block) || block;
+    const rows = block.querySelector("tbody");
+    if (rows) block = blockAt(rows) || block;
+  }
+  return { block, offset: block.getBoundingClientRect().top - top };
+};
+
 const ChatTable = ({ children }: { children: ReactNode }) => {
   const frame = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -410,10 +437,11 @@ const ToolRow = ({
   );
 };
 
-const ReplyMessage = ({ item, agent = "Agent", onOpenView }: {
+const ReplyMessage = ({ item, agent = "Agent", onOpenView, onSectionJump }: {
   item: Reply;
   agent?: string;
   onOpenView: Props["onOpenView"];
+  onSectionJump?: () => void;
 }) => {
   const row = useRef<HTMLElement>(null);
   const [sections, setSections] = useState<HTMLElement[]>([]);
@@ -436,6 +464,7 @@ const ReplyMessage = ({ item, agent = "Agent", onOpenView }: {
             <select aria-label="Jump to section" value="" onChange={(e) => {
               const target = e.target.value === "top" ? row.current : sections[Number(e.target.value)];
               target?.scrollIntoView({ block: "start" });
+              onSectionJump?.();
             }}>
               <option value="" disabled>Jump to section</option>
               <option value="top">Start of reply</option>
@@ -623,10 +652,15 @@ export const ChatView = ({
   const revRef = useRef<string | null>(initial?.rev ?? null);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const feedWidth = useRef(0);
+  const position = useRef<ReturnType<typeof readingPosition>>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    if (placement !== "side" && !readFrom) viewRef.current?.focus({ preventScroll: true });
+    const view = viewRef.current;
+    if (view && placement !== "side" && !readFrom && !view.contains(document.activeElement)) {
+      view.focus({ preventScroll: true });
+    }
   }, [placement, readFrom]);
 
   useEffect(() => {
@@ -822,27 +856,35 @@ export const ChatView = ({
     if (!destination || !feed) return;
     feed.focus({ preventScroll: true });
     const clear = revealMessage(feed, destination);
+    position.current = readingPosition(feed);
     setPausedAt(feed.scrollHeight - feed.clientHeight - feed.scrollTop > 2 ? tailId : null);
     const id = window.setTimeout(() => setDestination(null), 5000);
     return () => { window.clearTimeout(id); clear?.(); };
   }, [destination]); // Jump once, never again on subsequent polls.
 
-  // Keep the tail visible as the input or queue grows. Expanding a tool
-  // inside the transcript should never pull the reader away from that tool.
+  // Follow the tail as the input or queue grows. While paused, remember
+  // where the reader is, including jumps made with the section picker.
   useEffect(() => {
-    if (pausedAt !== null || !feedRef.current || typeof ResizeObserver === "undefined") return;
+    if (!feedRef.current || typeof ResizeObserver === "undefined") return;
     const feed = feedRef.current;
     let height = feed.clientHeight;
-    let width = feed.clientWidth;
+    feedWidth.current = feed.clientWidth;
+    position.current = pausedAt === null ? null : readingPosition(feed);
     const observer = new ResizeObserver(() => {
       // The initial observation isn't a resize. Don't swallow a scroll
       // immediately after the reader uses the jump button.
-      if (feed.clientHeight === height && feed.clientWidth === width) return;
+      const reflow = feed.clientWidth !== feedWidth.current;
+      if (feed.clientHeight === height && !reflow) return;
       height = feed.clientHeight;
-      width = feed.clientWidth;
-      jumpBottom();
+      feedWidth.current = feed.clientWidth;
+      const saved = position.current;
+      if (pausedAt === null) jumpBottom();
+      else if (reflow && saved && feed.contains(saved.block)) {
+        feed.scrollTop += saved.block.getBoundingClientRect().top - feed.getBoundingClientRect().top - saved.offset;
+        if (feed.scrollHeight <= height) setPausedAt(null);
+      }
     });
-    observer.observe(feed);
+    observer.observe(feed, { box: "border-box" });
     return () => observer.disconnect();
   }, [pausedAt, jumpBottom]);
 
@@ -850,6 +892,10 @@ export const ChatView = ({
     const el = feedRef.current;
     if (!el) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
+    // WebKit can scroll to the temporary bottom *before* the resize observer
+    // restores the text. That clamp isn't the reader choosing Latest.
+    if (feedWidth.current && feedWidth.current !== el.clientWidth) return;
+    position.current = atBottom ? null : readingPosition(el);
     setPausedAt((prev) => atBottom ? null : prev ?? tailId);
   };
 
@@ -996,7 +1042,7 @@ export const ChatView = ({
       <header className="chat-head">
         <div className="chat-head-left">
           <div className="chat-session">
-            <span className="chat-head-title" title={sessionLabel}>{sessionLabel}</span>
+            {!inSession && <span className="chat-head-title" title={sessionLabel}>{sessionLabel}</span>}
             {isWorking && !snap?.pendingAsk && <span className="chat-live"><span className="chat-working-dot" />Working</span>}
           </div>
           {(agentBadge || snap?.model || machine) && (
@@ -1024,9 +1070,11 @@ export const ChatView = ({
                                onGo={goToMessage} onClose={closeFind} onEarlier={loadEarlier} />}
         </div>
         <div className="chat-head-right">
-          <button type="button" className="chat-term-btn" onClick={onOpenTerminal} title="Switch to Terminal">
-            <ChatIcon name="terminal" /> Terminal
-          </button>
+          {!inSession && (
+            <button type="button" className="chat-term-btn" onClick={onOpenTerminal} title="Switch to Terminal">
+              <ChatIcon name="terminal" /> Terminal
+            </button>
+          )}
           {onToggleSide && !sheet && <SideToggle side={side} onToggle={onToggleSide} />}
           {sheet && (
             <button type="button" className="views-close" aria-label="Close" onClick={onClose}>×</button>
@@ -1102,7 +1150,7 @@ export const ChatView = ({
               })} />;
           }
           return (
-            <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} onOpenView={onOpenView} />
+            <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} onOpenView={onOpenView} onSectionJump={onFeedScroll} />
           );
         })}
 

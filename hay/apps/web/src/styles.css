@@ -8340,6 +8340,11 @@ a.session-badge:hover { text-decoration: underline; }
   background: var(--panel);
 }
 .chat-head-left { min-width: 0; }
+/* The session tab bar already has the title and Terminal button. */
+.chat-view.in-session .chat-head { padding-block: 6px; }
+.chat-view.in-session .chat-head-left { display: flex; align-items: center; gap: 12px; }
+.chat-view.in-session .chat-details { order: -1; margin-top: 0; min-width: 0; }
+.chat-view.in-session .chat-agent-name { font-size: 14px; }
 .chat-session, .chat-details, .chat-head-right, .chat-live {
   display: flex;
   align-items: center;

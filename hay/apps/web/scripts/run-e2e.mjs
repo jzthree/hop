@@ -58,9 +58,62 @@ const joinRoom = async (page, name, room) => {
   await page.locator(".terminal-frame").waitFor({ state: "visible" });
 };
 
+// Only the standalone test server and a synthetic conversation. Exercise the
+// actual session shell as it restores Chat and crosses both layout breakpoints.
+const checkChat = async (browser) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const report = Array.from({ length: 12 }, (_, i) =>
+    `## Run ${i + 1}\n\n` + "Both builds used the same settings. ".repeat(12)).join("\n\n");
+  const items = [
+    { id: "question", kind: "user", at: 0, text: "Compare runs" },
+    { id: "result", kind: "assistant", at: 0, markdown: "| Build | Time |\n|---|---|\n| Warm | **124 ms** |\n\n" + report }
+  ];
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "chat-test", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/sessions/chat") return route.fulfill({ json: {
+      ok: true, rev: "1", agent: "codex", phase: "done", transcriptFound: true, totalItems: items.length, items
+    } });
+    return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
+  });
+  await page.goto(baseUrl + "/s/chat-test/");
+  await page.locator(".footer-dot.connected").waitFor({ state: "attached" });
+  await page.getByRole("heading", { name: "Run 6" }).waitFor();
+  await page.keyboard.press("Control+f");
+  const search = page.getByRole("combobox", { name: "Search messages" });
+  await search.fill("Warm 124 ms");
+  await search.press("Enter");
+  await page.waitForFunction(() => CSS.highlights.get("chat-match")?.size === 1);
+  const draft = page.locator(".chat-input");
+  await draft.fill("Unsent draft");
+  await page.getByRole("combobox", { name: "Jump to section" }).selectOption({ label: "Run 6" });
+  const seesSection = () => page.waitForFunction(() => {
+    const title = document.querySelectorAll(".chat-assistant-body h4")[5];
+    const y = title.getBoundingClientRect().top - document.querySelector(".chat-feed").getBoundingClientRect().top;
+    return y > 35 && y < 90;
+  });
+  await seesSection();
+  for (const width of [900, 390, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.locator(width >= 1100 ? ".chat-view.in-session" : ".chat-view.sheet").waitFor();
+    await seesSection();
+    assert.equal(await draft.inputValue(), "Unsent draft");
+  }
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.waitForFunction(() => window.__hay.terminal.textarea === document.activeElement);
+  await page.setViewportSize({ width: 900, height: 720 });
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.locator(".chat-view.sheet").waitFor();
+  await page.close();
+};
+
 const runE2E = async () => {
   const browser = await chromium.launch();
   try {
+    await checkChat(browser);
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();
@@ -214,8 +267,8 @@ const runE2E = async () => {
     await joinRoom(page3, "Casey", roomLock);
     await joinRoom(page4, "Drew", roomLock);
 
-    // Lock typing to page3: the Typing segmented control's "One user" option.
-    await page3.getByRole("button", { name: "One user" }).evaluate((button) => button.click());
+    // Lock typing to page3 through the Typing control.
+    await page3.getByRole("button", { name: "One at a time" }).evaluate((button) => button.click());
     await page3.waitForFunction(() => {
       return document.querySelector(".control-state")?.textContent?.includes("You have control");
     });

@@ -168,6 +168,7 @@ Open **Chat** in a session to read the conversation. **All** folds earlier progr
 - Open **Find** (⌘F or Ctrl+F with Chat focused) to jump to a recent prompt or search the loaded messages. Use **Only mine** to focus on your prompts and their replies when other sessions have also sent messages. Choose a match with ↑, ↓ and Enter. Matches inside folded updates open in **Replies**.
 - Long replies open at the beginning. If a reply has three or more headings, use the sections menu beside the agent name to jump within it. Scroll up to pause automatic scrolling, then choose **Latest** or **New activity** to return to the live conversation.
 - The copy button beside a reply copies its Markdown. **Copy table** copies the full table as tab-separated values for pasting into a spreadsheet.
+- You can move Chat beside the terminal or resize the window while reading. Your draft, selected filter and place in the conversation stay with the open Chat.
 
 While an agent is busy, **Direct** sends to the terminal immediately and **Queue** waits for the turn to finish. On a computer, Enter uses the selected mode, Shift+Enter adds a line, and Tab queues a draft when the delivery controls are visible. On a touch keyboard, Enter adds a line. Tap **Send** or **Queue** to submit.
 

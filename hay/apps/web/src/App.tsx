@@ -273,7 +273,7 @@ const passkeysUsable = () => {
 const isMobileDevice = () => {
   if (typeof window === "undefined") return false;
   const ua = navigator.userAgent || "";
-  return /iPhone|iPad|iPod|Android/i.test(ua) || window.innerWidth < 768;
+  return /iPhone|iPad|iPod|Android/i.test(ua) || window.innerWidth <= 768;
 };
 
 /** Shorten a path for display: replace home dir with ~ and truncate long paths. */
@@ -783,7 +783,10 @@ const App = () => {
   const [fabPosition, setFabPosition] = useState({ x: window.innerWidth - 72, y: 64 });
   const fabDragRef = useRef<{ dragging: boolean; startX: number; startY: number; startPosX: number; startPosY: number } | null>(null);
   const [isMobile, setIsMobile] = useState(() => isMobileDevice());
-  const [keyboardVisible, setKeyboardVisible] = useState(() => isMobileDevice());
+  // A Mac window can be phone-sized. The terminal keeps its input handlers
+  // for its whole lifetime, even as the surrounding controls change layout.
+  const [touchKeyboard] = useState(() => isMobileDevice() && !window.matchMedia?.("(pointer: fine)").matches);
+  const [keyboardVisible, setKeyboardVisible] = useState(touchKeyboard);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [selectionMode, setSelectionMode] = useState(() => {
     const saved = localStorage.getItem("hay_selection_mode");
@@ -895,6 +898,13 @@ const App = () => {
 
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  // A delayed focus after a session switch or overlay dismissal must follow
+  // the visible panel. Keep an active Chat search or draft where it is.
+  const focusSession = useCallback(() => {
+    const chat = document.querySelector<HTMLElement>(".app > .chat-view:not(.side)");
+    if (!chat) termRef.current?.focus();
+    else if (!chat.contains(document.activeElement)) chat.focus({ preventScroll: true });
+  }, []);
   // Last shared size announced by the server (the active typer's size). Used
   // to restore the remote's true shape when switching view mode to Manual —
   // fit mode may have resized the local terminal (and re-wrapped the buffer)
@@ -911,7 +921,7 @@ const App = () => {
 
   // Keep isMobile in sync with the viewport. It's used to gate mobile-only
   // controls (keyboard toggle, Find, Touch, the virtual keyboard) which must
-  // match the CSS mobile breakpoint (<768px). Without this, loading wide then
+  // match the CSS mobile breakpoint (≤768px). Without this, loading wide then
   // resizing narrow leaves the JS in "desktop mode" while the CSS shows the
   // mobile drawer — so those controls silently disappear.
   useEffect(() => {
@@ -1098,8 +1108,6 @@ const App = () => {
   // Full screen, the tab other than Terminal and Views: Calendar, or the
   // session's share of the briefing or the pulse.
   const [sideTab, setSideTab] = useState<null | "calendar" | "briefing" | "pulse" | "answers" | "chat">(() => savedUi().sideTab ?? null);
-  // Mobile / undocked Chat view sheet for the open session.
-  const [chatSheetOpen, setChatSheetOpen] = useState(false);
   // Briefing, Pulse or Calendar in the column beside the session.
   const [sideFeed, setSideFeed] = useState<SideFeed | null>(() => savedUi().sideFeed ?? null);
   // A refresh comes back to exactly this: the place, Views (and the result
@@ -1474,7 +1482,7 @@ const App = () => {
     lastMatchPosRef.current = null;
     setSearchInfo({ index: 0, total: 0 });
     termRef.current?.clearSelection();
-    if (!isMobile) termRef.current?.focus();
+    if (!touchKeyboard) focusSession();
   };
 
   // The session's name, copied from its header (⧉): a ✓ for a moment says so.
@@ -2881,7 +2889,7 @@ const App = () => {
     // Desktop mouse wheels get momentum (trackpads already glide natively;
     // mobile has its own touch inertia below). Same cleanup convention as
     // __touchCleanup.
-    if (!isMobile) {
+    if (!touchKeyboard) {
       (terminal as any).__wheelCleanup = attachScrollFlywheel(
         containerRef.current,
         () => termRef.current,
@@ -2976,7 +2984,7 @@ const App = () => {
     // On mobile, disable the terminal's internal textarea to prevent:
     // 1. Native keyboard from appearing when touching terminal
     // 2. Double input from xterm's internal event handling
-    if (isMobile) {
+    if (touchKeyboard) {
       const textarea = containerRef.current.querySelector('textarea');
       if (textarea) {
         textarea.setAttribute('readonly', 'true');
@@ -4405,17 +4413,17 @@ const App = () => {
   }, [switcherOpen]);
 
   // Keyboard-first focus: whenever every overlay is closed (palette, drawer,
-  // help, find) and a session is up, the terminal gets focus back — switching
+  // help, find) and a session is up, its visible panel gets focus back — switching
   // sessions or dismissing a panel should never require a click before
   // typing. Desktop only: focusing on mobile pops the system keyboard.
   useEffect(() => {
-    if (isMobile || !session) return;
+    if (touchKeyboard || !session) return;
     if (switcherOpen || drawerOpen || shortcutHelpOpen || searchActive || renamingSession || creatingSession) return;
     if (focusedPaneId !== "primary") return; // a secondary pane owns the keyboard
     // Post-render: let the closing overlay unmount before taking focus.
-    const t = window.setTimeout(() => termRef.current?.focus(), 30);
+    const t = window.setTimeout(focusSession, 30);
     return () => window.clearTimeout(t);
-  }, [switcherOpen, drawerOpen, shortcutHelpOpen, searchActive, renamingSession, creatingSession, session, focusedPaneId]);
+  }, [switcherOpen, drawerOpen, shortcutHelpOpen, searchActive, renamingSession, creatingSession, session, focusedPaneId, focusSession, touchKeyboard]);
 
   const handleJoin = (event: FormEvent) => {
     event.preventDefault();
@@ -5079,10 +5087,8 @@ const App = () => {
   const feedTabNow = sessionTabs && !placePage && !viewsPage && (sideTab === "briefing" || sideTab === "pulse") ? sideTab : null;
   // A session's Answers: its turns' replies, as the Answers page has them.
   const answersTabNow = sessionTabs && !placePage && !viewsPage && sideTab === "answers";
-  // A session's structured Chat / GUI view over its live agent transcript.
-  const chatTabNow = sessionTabs && !placePage && !viewsPage && sideTab === "chat";
   useEffect(() => { if (viewsPage) setSideTab(null); }, [viewsPage]);
-  const focusTerminalSoon = () => window.setTimeout(() => termRef.current?.focus(), 0);
+  const focusTerminalSoon = () => window.setTimeout(focusSession, 0);
   // A place is about every session: none is selected there.
   const selectedRoom: string | null = placePage ? null
     : viewsPage ? (viewsOpen?.session ?? null)
@@ -5098,6 +5104,21 @@ const App = () => {
   // The room can still be the name from the URL; lists key by internalName.
   const currentKey = session ? sessionKeyOf(session.room) : null;
   const currentInfo = currentKey ? sessions.find((x) => (x.internalName || x.name) === currentKey) : undefined;
+  // Tab, column and narrow sheet share one session-keyed reader. Resizing
+  // should not discard a draft, filter or the conversation being read.
+  const chatSide = sideFeedNow?.kind === "chat" ? sideFeedNow : null;
+  const foldedChat = !railDocked && sideFeed?.kind === "chat" && sessionKeyOf(sideFeed.session) === currentKey;
+  const chatPage = !wallUnder && !placePage && !viewsPage && isEmbeddedInHop() && (sideTab === "chat" || foldedChat);
+  const chatTabNow = sessionTabs && chatPage;
+  const chatKey = chatSide ? chatSide.session || sessionKeyOf(selectedRoom) : chatPage ? currentKey : null;
+  const dismissChat = () => {
+    if (chatSide || foldedChat) setSideFeed(null);
+    else setSideTab(null);
+  };
+  const closeChat = () => {
+    dismissChat();
+    if (!wallUnder && !touchKeyboard) focusTerminalSoon();
+  };
   // This session was stopped with "Stop & park" and is not running.
   const parkedHere = !!currentKey && !!currentInfo && !!(currentInfo.parked || currentInfo.archived) && !currentInfo.active;
   // A session picked in the sidebar, opened where the page is.
@@ -5123,7 +5144,7 @@ const App = () => {
     switchSession(next as SessionInfo);
     // The picked row goes away with the rail; keys typed next are
     // the session's, not nobody's (on another tab, that tab has them).
-    if (!schedTabNow && !feedTabNow) termRef.current?.focus();
+    if (!schedTabNow && !feedTabNow) focusSession();
   };
 
   // This session answered a question of yours that you haven't read. Where
@@ -5132,8 +5153,8 @@ const App = () => {
   // since.
   const answersHere = currentInfo?.answersUnread || 0;
   const chatPill = session && !sessionTabs && isEmbeddedInHop() ? (
-    <button type="button" className="chat-toggle-pill" title="Open structured Chat view"
-            onClick={() => setChatSheetOpen(true)}>
+    <button type="button" className={isMobile ? "chat-toggle-pill" : "topbar-sessions-btn"} title="Open Chat"
+            onClick={() => setSideTab("chat")}>
       Chat
     </button>
   ) : null;
@@ -5821,6 +5842,7 @@ const App = () => {
           ))}
           {sortedPresence.length === 0 && <span className="presence-empty">No viewers yet</span>}
         </div>
+        {isMobile && chatPill}
         {!isMobile && session && isEmbeddedInHop() && (
           <div className="topbar-actions">
             {/* Docked, the sidebar is always there and "All sessions" is
@@ -5844,6 +5866,7 @@ const App = () => {
               Sessions
               <kbd>{isMacPlatform ? "⌘K" : "⌃⇧K"}</kbd>
             </button>
+            {chatPill}
             </>)}
             {/* Docked, results are the sidebar's Views (this session is a
                 filter there); the per-session button is for narrow windows. */}
@@ -6312,13 +6335,13 @@ const App = () => {
             // evaluated on the hub page (session can be null there), and the
             // pane renderer places it wherever the tree's primary leaf sits.
             const renderPrimarySection = (): ReactElement => (
-              <section inert={switcherOpen} style={switcherOpen ? { visibility: "hidden" } : undefined} className={`terminal${visibleStatus === "disconnected" || visibleStatus === "ended" ? " degraded" : ""}`}>
+              <section className={`terminal${visibleStatus === "disconnected" || visibleStatus === "ended" ? " degraded" : ""}`}>
                 <div
                   className="terminal-frame"
                   onMouseDown={(e) => { clickDownRef.current = { x: e.clientX, y: e.clientY }; }}
                   onClick={(e) => {
                     // On mobile, don't focus terminal to prevent system keyboard
-                    if (!isMobile) {
+                    if (!touchKeyboard) {
                       termRef.current?.focus();
                     }
                     // A click here is a human act on this surface, so it may
@@ -6369,7 +6392,7 @@ const App = () => {
                   <div className="terminal-scroll">
                     <div className="terminal-inner" ref={containerRef} />
                   </div>
-                  {!isMobile && (
+                  {!touchKeyboard && (
                     <div className="term-scrollbar" ref={termScrollbarRef} aria-hidden="true">
                       <div className="term-scrollbar-thumb" ref={termScrollbarThumbRef} />
                     </div>
@@ -6513,15 +6536,16 @@ const App = () => {
                 </div>
               </section>
             );
-            if (isMobile) return renderPrimarySection();
+            // Keep xterm's host in the same layer across the mobile breakpoint.
+            // Replacing PaneLayout with the section detaches the live terminal.
             const primaryLabel = sessionLabel || session.room;
             const infoOf = (key: string) => sessions.find((x) => x.name === key || x.internalName === key);
             return (
               <PaneLayout
-                tree={paneTree}
+                tree={isMobile ? PRIMARY_PANE : paneTree}
                 focusedId={focusedPaneId}
                 zoomedId={zoomedPaneId}
-                hidden={switcherOpen}
+                hidden={switcherOpen || chatPage}
                 mac={isMacPlatform}
                 primary={renderPrimarySection()}
                 labelOf={(leaf) =>
@@ -6753,7 +6777,7 @@ const App = () => {
           onNew={() => newFromRail()}
           focusSignal={railFocusSignal}
           onCreate={(name) => newFromRail(name)}
-          onSearchDone={() => termRef.current?.focus()}
+          onSearchDone={focusSession}
           docked={railDocked}
           canDock={railCanDock}
           onDockChange={setRailDocked}
@@ -6780,7 +6804,8 @@ const App = () => {
             // From Views: back to where you were, on the selected session.
             if (viewsPage || placePage) { backToSessions(); return; }
             // On a session's other tab: its terminal, as from its Views.
-            if (schedTabNow || feedTabNow || answersTabNow || chatTabNow) { setSideTab(null); focusTerminalSoon(); return; }
+            if (chatPage) { closeChat(); return; }
+            if (schedTabNow || feedTabNow || answersTabNow) { setSideTab(null); focusTerminalSoon(); return; }
             // Full screen: out to the wall (a column beside stays). On the
             // wall already: nothing to do.
             if (session && !switcherOpen) setSwitcherOpen(true);
@@ -6803,23 +6828,22 @@ const App = () => {
                    onToggleSide={() => feedToSide("pulse", currentKey)}
                    onClose={() => { setSideTab(null); focusTerminalSoon(); }} />
       )}
-      {chatTabNow && currentKey && (
-        <ChatView key={"chat-" + currentKey} session={currentKey} sessionLabel={sessionLabel} placement="tab"
-                  queued={currentInfo?.queued} queuedCount={currentInfo?.queuedCount} onQueueOp={queueOp}
-                  onToggleSide={() => feedToSide("chat", currentKey)}
-                  onOpenTerminal={() => { setSideTab(null); focusTerminalSoon(); }}
-                  onClose={() => { setSideTab(null); focusTerminalSoon(); }}
-                  onOpenView={(s, item) => { setSideTab(null); setViewsOpen({ session: s, item, page: !viewsSide }); }}
-                  onSent={() => { void fetchSessions({ showLoading: false }); }} />
-      )}
-      {chatSheetOpen && currentKey && !sessionTabs && (
-        <ChatView key={"chat-sheet-" + currentKey} session={currentKey} sessionLabel={sessionLabel} placement="sheet"
-                  queued={currentInfo?.queued} queuedCount={currentInfo?.queuedCount} onQueueOp={queueOp}
-                  onOpenTerminal={() => { setChatSheetOpen(false); focusTerminalSoon(); }}
-                  onClose={() => { setChatSheetOpen(false); focusTerminalSoon(); }}
-                  onOpenView={(s, item) => { setChatSheetOpen(false); setViewsOpen({ session: s, item }); }}
-                  onSent={() => { void fetchSessions({ showLoading: false }); }} />
-      )}
+      {chatKey && (() => {
+        const info = chatSide ? sessions.find((x) => (x.internalName || x.name) === chatKey) : currentInfo;
+        return (
+          <ChatView key={"chat-" + chatKey} session={chatKey} sessionLabel={chatSide ? info?.displayName || chatKey : sessionLabel}
+                    placement={chatSide ? "side" : chatTabNow ? "tab" : "sheet"}
+                    queued={info?.queued} queuedCount={info?.queuedCount} onQueueOp={queueOp}
+                    onToggleSide={() => chatSide ? feedToPage(chatSide) : feedToSide("chat", chatKey)}
+                    onResizeSide={resizeViewsSide} onOpenTerminal={closeChat} onClose={closeChat}
+                    onOpenView={(s, item) => {
+                      if (chatSide) { setViewsOpen({ session: s, item, side: true }); return; }
+                      dismissChat();
+                      setViewsOpen({ session: s, item, page: chatTabNow && !viewsSide });
+                    }}
+                    onSent={() => { void fetchSessions({ showLoading: false }); }} />
+        );
+      })()}
       {answersTabNow && currentKey && (
         <AnswersPage key={"answers-" + currentKey} placement="tab" sessions={sessions} scope={currentKey}
                      onToggleSide={() => feedToSide("answers", currentKey)}
@@ -6879,7 +6903,7 @@ const App = () => {
                    onFollowUp={pulseFollowUp} markSeen={pulse.markSeen}
                    onToggleSide={() => feedToSide("pulse", null)} onClose={() => setPlace(null)} />
       )}
-      {sideFeedNow && (() => {
+      {sideFeedNow && sideFeedNow.kind !== "chat" && (() => {
         // The column's pane: the selected session is offered as its scope.
         const f = sideFeedNow;
         const sel = sessionKeyOf(selectedRoom);
@@ -6899,19 +6923,6 @@ const App = () => {
                      existing={new Set(sessions.flatMap((x) => [x.name, x.displayName].filter(Boolean) as string[]))}
                      onFollowUp={pulseFollowUp} markSeen={pulse.markSeen} />
         );
-        if (f.kind === "chat") {
-          const chatKey = f.session || sel;
-          const chatInfo = chatKey ? sessions.find((x) => (x.internalName || x.name) === chatKey) : undefined;
-          const chatName = chatInfo?.displayName || chatKey || sessionLabel;
-          return chatKey ? (
-            <ChatView key={"side-chat-" + chatKey} session={chatKey} sessionLabel={chatName} placement="side"
-                      queued={chatInfo?.queued} queuedCount={chatInfo?.queuedCount} onQueueOp={queueOp}
-                      onToggleSide={common.onToggleSide} onResizeSide={resizeViewsSide}
-                      onOpenTerminal={close} onClose={close}
-                      onOpenView={(s, item) => setViewsOpen({ session: s, item, side: true })}
-                      onSent={() => { void fetchSessions({ showLoading: false }); }} />
-          ) : null;
-        }
         if (f.kind === "answers") return (
           <AnswersPage key="side-answers" placement="side" sessions={sessions} scope={f.session}
                        scopeLabel={scopeLabel} onSideScope={onScope}

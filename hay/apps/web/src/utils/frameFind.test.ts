@@ -22,4 +22,17 @@ describe("find in a framed page", () => {
     expect(findRanges(doc, "absent")).toEqual([]);
     expect(findRanges(doc, "")).toEqual([]);
   });
+
+  it("matches the spaces in a Chat table row or line break without matching copy controls", () => {
+    const doc = page("<p>outside</p><article><p>First<br>run</p><table><tr><td>Warm <b>start</b></td><td>124 ms</td><td>72 ms</td></tr></table><button><span>Copy table</span></button></article>");
+    const root = doc.querySelector("article")!;
+    const hits = findRanges(doc, "Warm start 124 ms", root);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].startContainer.parentElement).toBe(root.querySelector("td"));
+    expect(hits[0].endContainer.parentElement).toBe(root.querySelector("td:nth-child(2)"));
+    expect(findRanges(doc, "first run", root)).toHaveLength(1);
+    expect(findRanges(doc, "start124", root)).toEqual([]);
+    expect(findRanges(doc, "copy", root)).toEqual([]);
+    expect(findRanges(doc, "outside", root)).toEqual([]);
+  });
 });

@@ -30,7 +30,11 @@ export type MdBlock =
   | { kind: "table"; head: string[]; align: Align[]; rows: string[][]; numeric: boolean[]; short: boolean[] }
   | { kind: "hr" };
 
-const FENCE = /^( *)(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/;
+// What is parsed may be another person's: nothing below may take time that
+// grows with the square of the text, nor go as deep as the text says.
+const MAX_DEPTH = 24;
+const MAX_CELLS = 400_000;
+const FENCE = /^( *)(`{3,}|~{3,})(?!~)(?=[^`]*$)[ \t]*([^`\s]*)/;
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const ITEM = /^( *)([-*+•]|\d{1,9}[.)])(?:[ \t]+(.*))?$/;
@@ -103,13 +107,13 @@ const joinPara = (lines: string[]): string =>
     if (k === lines.length - 1) return l.trim();
     const t = l.trim();
     if (/\\$/.test(t)) return t.slice(0, -1) + "\n";
-    return t + (/ {2,}$/.test(l) ? "\n" : " ");
+    return t + (l.endsWith("  ") ? "\n" : " ");
   }).join("");
 
 export const parseMarkdown = (src: string): MdBlock[] =>
   parseLines(String(src ?? "").replace(/\r\n?/g, "\n").split("\n").map(expandTabs));
 
-function parseLines(lines: string[]): MdBlock[] {
+function parseLines(lines: string[], depth = 0): MdBlock[] {
   const out: MdBlock[] = [];
   let para: string[] = [];
   const flush = () => { if (para.length) { out.push({ kind: "p", text: joinPara(para) }); para = []; } };
@@ -142,7 +146,12 @@ function parseLines(lines: string[]): MdBlock[] {
         flush();
         const rows: string[][] = [];
         for (i += 2; i < lines.length && !isBlank(lines[i]) && lines[i].includes("|"); i++) rows.push(splitRow(lines[i]));
-        const width = Math.max(head.length, ...rows.map((r) => r.length));
+        const width = rows.reduce((n, r) => Math.max(n, r.length), head.length);
+        if (width * rows.length > MAX_CELLS) {
+          // One very wide row would fill out every other: as it was written.
+          out.push({ kind: "code", lang: "", text: lines.slice(i - rows.length - 2, i).join("\n") });
+          continue;
+        }
         const pad = (r: string[]) => r.concat(Array(width - r.length).fill(""));
         const align = Array.from({ length: width }, (_, c): Align => (c < delims.length ? alignOf(delims[c]) : null));
         const body = rows.map(pad);
@@ -152,7 +161,7 @@ function parseLines(lines: string[]): MdBlock[] {
       }
     }
 
-    if (QUOTE.test(line)) {
+    if (depth < MAX_DEPTH && QUOTE.test(line)) {
       flush();
       const inner: string[] = [];
       for (; i < lines.length && !isBlank(lines[i]); i++) {
@@ -161,13 +170,13 @@ function parseLines(lines: string[]): MdBlock[] {
         else if (!startsBlock(lines[i])) inner.push(lines[i]); // a wrapped line of the quote
         else break;
       }
-      out.push({ kind: "quote", blocks: parseLines(inner) });
+      out.push({ kind: "quote", blocks: parseLines(inner, depth + 1) });
       continue;
     }
 
-    if (ITEM.test(line)) {
+    if (depth < MAX_DEPTH && ITEM.test(line)) {
       flush();
-      const [list, end] = parseList(lines, i);
+      const [list, end] = parseList(lines, i, depth + 1);
       out.push(list);
       i = end;
       continue;
@@ -180,7 +189,7 @@ function parseLines(lines: string[]): MdBlock[] {
   return out;
 }
 
-function parseList(lines: string[], start: number): [MdBlock, number] {
+function parseList(lines: string[], start: number, depth: number): [MdBlock, number] {
   const first = ITEM.exec(lines[start])!;
   const base = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -220,7 +229,7 @@ function parseList(lines: string[], start: number): [MdBlock, number] {
       afterBlank = false;
     }
     while (body.length > 1 && isBlank(body[body.length - 1])) body.pop();
-    items.push({ check, blocks: parseLines(body) });
+    items.push({ check, blocks: parseLines(body, depth) });
   }
   return [{ kind: "list", ordered, start: ordered ? parseInt(first[2], 10) : 1, items }, i];
 }
@@ -228,19 +237,82 @@ function parseList(lines: string[], start: number): [MdBlock, number] {
 // ── Inline ──────────────────────────────────────────────────────────────
 
 const PUNCT = /[\\`*_{}[\]()#+\-.!|~<>"'$]/;
-const CODE_AT = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/y;
 const AUTOLINK_AT = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/y;
 const URL_AT = /https?:\/\/[^\s<>"]+/y;
 const WORD = /[\p{L}\p{N}]/u;
 
+type Code = { v: string; end: number };
+/**
+ * One text's code spans, brackets and marks, each looked for once: a mark that
+ * nothing closes is not closed for a later one of its kind either.
+ */
+class Marks {
+  private runs: Map<number, number[]> | null = null;
+  private pairs: Map<number, number> | null = null;
+  private parens: Map<number, number> | null = null;
+  readonly unclosed = new Set<string>();
+  constructor(private readonly s: string) {}
+
+  /** The code span that starts at `at` (a run of backticks, closed by one as long), or null. */
+  code(at: number): Code | null {
+    if (!this.runs) {
+      this.runs = new Map();
+      for (const m of this.s.matchAll(/`+/g)) {
+        const l = this.runs.get(m[0].length);
+        if (l) l.push(m.index!); else this.runs.set(m[0].length, [m.index!]);
+      }
+    }
+    let n = 0;
+    while (this.s[at + n] === "`") n++;
+    const l = this.runs.get(n) || [];
+    let lo = 0, hi = l.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (l[mid] < at + n) lo = mid + 1; else hi = mid; }
+    return lo < l.length ? { v: this.s.slice(at + n, l[lo]), end: l[lo] + n } : null;
+  }
+
+  /** The "]" that closes the "[" at `open`, or -1. */
+  bracket(open: number): number {
+    if (!this.pairs) {
+      this.pairs = new Map();
+      const s = this.s, opened: number[] = [];
+      for (let j = 0; j < s.length; j++) {
+        const c = s[j];
+        if (c === "\\") j++;
+        else if (c === "`") {
+          const m = this.code(j);
+          if (m) j = m.end - 1; else while (s[j + 1] === "`") j++;
+        } else if (c === "[") opened.push(j);
+        else if (c === "]" && opened.length) this.pairs.set(opened.pop()!, j);
+      }
+    }
+    return this.pairs.get(open) ?? -1;
+  }
+
+  /** The end of the address after the "(" at `open`: its ")", or the space before. */
+  address(open: number): number {
+    if (!this.parens) {
+      this.parens = new Map();
+      const s = this.s;
+      let opened: number[] = [];
+      for (let j = 0; j <= s.length; j++) {
+        const c = s[j];
+        if (c === "(") opened.push(j);
+        else if (c === ")" && opened.length) this.parens.set(opened.pop()!, j);
+        else if (c === undefined || /\s/.test(c)) { for (const o of opened) this.parens.set(o, j); opened = []; }
+      }
+    }
+    return this.parens.get(open)!;
+  }
+}
+
 /** Where the closing delimiter is, skipping code spans and escapes; -1 if none. */
-function closeOf(s: string, from: number, d: string): number {
+function closeOf(s: string, from: number, d: string, marks: Marks): number {
+  if (marks.unclosed.has(d)) return -1;
   for (let j = from; j < s.length; ) {
     if (s[j] === "\\") { j += 2; continue; }
     if (s[j] === "`") {
-      CODE_AT.lastIndex = j;
-      const m = CODE_AT.exec(s);
-      j += m ? m[0].length : /^`+/.exec(s.slice(j))![0].length;
+      const m = marks.code(j);
+      if (m) j = m.end; else while (s[j] === "`") j++;
       continue;
     }
     if (d === "*" || d === "_") {
@@ -255,51 +327,31 @@ function closeOf(s: string, from: number, d: string): number {
     }
     j++;
   }
-  return -1;
-}
-
-/** The "]" that closes the "[" at `open`, or -1. */
-function bracketClose(s: string, open: number): number {
-  let depth = 0;
-  for (let j = open; j < s.length; j++) {
-    const c = s[j];
-    if (c === "\\") { j++; continue; }
-    if (c === "`") {
-      CODE_AT.lastIndex = j;
-      const m = CODE_AT.exec(s);
-      if (m) { j += m[0].length - 1; continue; }
-    }
-    if (c === "[") depth++;
-    else if (c === "]" && --depth === 0) return j;
-  }
+  marks.unclosed.add(d);
   return -1;
 }
 
 /** "(url)" or "(url "title")" at `at`: the url and where it ends. */
-function destination(s: string, at: number): { href: string; end: number } | null {
+function destination(s: string, at: number, marks: Marks): { href: string; end: number } | null {
   if (s[at] !== "(") return null;
   let j = at + 1;
   while (s[j] === " ") j++;
   let href = "";
+  const from = j;
   if (s[j] === "<") {
-    const e = s.indexOf(">", j);
-    if (e < 0) return null;
+    const e = s.slice(j, j + 4096).indexOf(">") + j;
+    if (e < j) return null;
     href = s.slice(j + 1, e);
     j = e + 1;
   } else {
-    let depth = 0;
-    for (; j < s.length; j++) {
-      const c = s[j];
-      if (/\s/.test(c)) break;
-      if (c === "(") depth++;
-      else if (c === ")") { if (depth === 0) break; depth--; }
-      href += c;
-    }
+    if (j === at + 1) j = marks.address(at);
+    else { const e = /[\s)]/.exec(s.slice(j, j + 4096)); j += e ? e.index : 4096; } // "( address)"
+    href = s.slice(from, j);
   }
   while (s[j] === " ") j++;
   if (s[j] === '"' || s[j] === "'") {
-    const e = s.indexOf(s[j], j + 1);
-    if (e < 0) return null;
+    const e = s.slice(j + 1, j + 4096).indexOf(s[j]) + j + 1;
+    if (e <= j) return null;
     j = e + 1;
     while (s[j] === " ") j++;
   }
@@ -309,15 +361,18 @@ function destination(s: string, at: number): { href: string; end: number } | nul
 
 /** A bare URL's end: trailing punctuation is the sentence's, not the URL's. */
 function trimUrl(u: string): string {
-  const tail = /[.,;:!?'"*_\]]+$/;
-  let url = u.replace(tail, "");
-  while (url.endsWith(")") && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length) {
-    url = url.slice(0, -1).replace(tail, "");
-  }
-  return url;
+  let n = u.length;
+  const tail = () => { while (n && ".,;:!?'\"*_]".includes(u[n - 1])) n--; };
+  tail();
+  let extra = 0;
+  for (let j = 0; j < n; j++) extra += u[j] === ")" ? 1 : u[j] === "(" ? -1 : 0;
+  for (; u[n - 1] === ")" && extra > 0; extra--) { n--; tail(); }
+  return u.slice(0, n);
 }
 
-export function parseInline(s: string, inLink = false): MdInline[] {
+export function parseInline(s: string, inLink = false, depth = 0): MdInline[] {
+  if (depth > MAX_DEPTH) return s ? [{ t: "text", v: s }] : [];
+  const marks = new Marks(s);
   const out: MdInline[] = [];
   let buf = "";
   const push = (n: MdInline) => { if (buf) { out.push({ t: "text", v: buf }); buf = ""; } out.push(n); };
@@ -327,13 +382,12 @@ export function parseInline(s: string, inLink = false): MdInline[] {
     if (c === "\n") { push({ t: "br" }); i++; continue; }
     if (c === "\\" && i + 1 < s.length && PUNCT.test(s[i + 1])) { buf += s[i + 1]; i += 2; continue; }
     if (c === "`") {
-      CODE_AT.lastIndex = i;
-      const m = CODE_AT.exec(s);
+      const m = marks.code(i);
       if (m) {
-        let v = m[2];
+        let v = m.v;
         if (v.length > 2 && v.startsWith(" ") && v.endsWith(" ") && v.trim()) v = v.slice(1, -1);
         push({ t: "code", v });
-        i += m[0].length;
+        i = m.end;
         continue;
       }
       const run = /^`+/.exec(s.slice(i))![0];
@@ -341,12 +395,12 @@ export function parseInline(s: string, inLink = false): MdInline[] {
     }
     if (!inLink && (c === "[" || (c === "!" && s[i + 1] === "["))) {
       const open = c === "!" ? i + 1 : i;
-      const close = bracketClose(s, open);
-      const dest = close > 0 ? destination(s, close + 1) : null;
+      const close = marks.bracket(open);
+      const dest = close > 0 ? destination(s, close + 1, marks) : null;
       if (dest) {
         const label = s.slice(open + 1, close);
         if (c === "!") push({ t: "img", src: dest.href, alt: label });
-        else push({ t: "link", href: dest.href, c: parseInline(label, true) });
+        else push({ t: "link", href: dest.href, c: parseInline(label, true, depth + 1) });
         i = dest.end;
         continue;
       }
@@ -368,7 +422,7 @@ export function parseInline(s: string, inLink = false): MdInline[] {
       // ***both***
       const end = s.indexOf(c + c + c, i + 3);
       if (end > i + 3 && !/\s/.test(s[end - 1])) {
-        push({ t: "strong", c: [{ t: "em", c: parseInline(s.slice(i + 3, end), inLink) }] });
+        push({ t: "strong", c: [{ t: "em", c: parseInline(s.slice(i + 3, end), inLink, depth + 1) }] });
         i = end + 3;
         continue;
       }
@@ -379,9 +433,9 @@ export function parseInline(s: string, inLink = false): MdInline[] {
       const okLeft = c !== "_" || i === 0 || !WORD.test(s[i - 1]);
       const inner = s[i + d.length];
       if (okLeft && inner !== undefined && !/\s/.test(inner) && !(d.length === 1 && inner === c)) {
-        const end = closeOf(s, i + d.length, d);
+        const end = closeOf(s, i + d.length, d, marks);
         if (end > i + d.length) {
-          const kids = parseInline(s.slice(i + d.length, end), inLink);
+          const kids = parseInline(s.slice(i + d.length, end), inLink, depth + 1);
           push({ t: d === "~~" ? "del" : d.length === 2 ? "strong" : "em", c: kids });
           i = end + d.length;
           continue;

@@ -8,8 +8,11 @@ import { parseInline, parseMarkdown, type MdBlock, type MdInline } from "./markd
 // box, so a card never grows wider than the screen.
 
 /** Where a link may go: the web, mail, or one of hop's own views. */
-const safeHref = (href: string): string | null =>
-  /^(https?:|mailto:)/i.test(href) || /^\/view\//.test(href) ? href : null;
+const safeHref = (href: string): string | null => {
+  if (/^(https?:|mailto:)/i.test(href)) return href;
+  // As the browser will read it: "/view/../api/…" is not a view.
+  try { return /^\/view\//.test(href) && new URL(href, "http://hop").pathname.startsWith("/view/") ? href : null; } catch { return null; }
+};
 
 const drawInline = (nodes: MdInline[], key: string): ReactNode[] =>
   nodes.map((n, i) => {

@@ -121,4 +121,17 @@ describe("markdown inline", () => {
     expect(inlineText(parseInline("\\*not em\\* and **open"))).toBe("*not em* and **open");
     expect(parseInline("a `b")).toEqual([{ t: "text", v: "a `b" }]);
   });
+
+  it("another person's text cannot hold up the page: time in step with its length, and only so deep", () => {
+    const deep = (b: MdBlock[]): number => 1 + Math.max(0, ...b.map((x) => (x.kind === "quote" ? deep(x.blocks) : x.kind === "list" ? Math.max(...x.items.map((i) => deep(i.blocks))) : 0)));
+    const at = Date.now();
+    for (const s of ["[", "![", "[a](", "_a ", "**a", "`", "``a `", "~~", "(http://a)", "> ", ">", "1. ", "- "]) {
+      const blocks = parseMarkdown(s.repeat(40_000 / s.length));
+      expect(deep(blocks)).toBeLessThan(40);
+      for (const b of blocks) if (b.kind === "p") inlineText(parseInline(b.text));
+    }
+    const wide = parseMarkdown(["|a".repeat(3000), "|-".repeat(3000), ...Array(3000).fill("|x|")].join("\n"));
+    expect(wide[0].kind).toBe("code");
+    expect(Date.now() - at).toBeLessThan(3000);
+  });
 });

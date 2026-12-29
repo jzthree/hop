@@ -54,3 +54,9 @@ test('what a partner says is cut to size and kind', () => {
     const out = clean([{ name: 'a\nb', about: 'y'.repeat(900), agent: 'evil', running: 'yes', presence: '<b>' }, { name: 'a b' }, null, { name: 5 }]);
     assert.deepEqual(out, [{ name: 'a b', about: 'y'.repeat(200), agent: null, running: false, view: false, presence: 'offline' }]);
 });
+
+test('names a partner gives its sessions carry no control or invisible characters', () => {
+    const { clean } = require('../lib/partner-roster');
+    const [s] = clean([{ name: 'or\x1b]52;c;eA==\x07bit\u202e\u200b\n\x9bx', about: '\u2066a\x07' }]);
+    assert.doesNotMatch(s.name + s.about, /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/);
+});

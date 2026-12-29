@@ -932,7 +932,7 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
 const partnerView = require('./lib/partner-view');
 const roomOf = async (id, rest) => { try { return (await callExternalHayHostApi(`/rooms/${encodeURIComponent(id)}/${rest}`))?.data || null; } catch (e) { return null; } };
 const partnerViewSources = {
-    find: (partner, name) => partners.sharedFor(partner).filter((x) => x.view).map((x) => x.internalName).find((n) => n === name || getSessionDisplayName(n) === name) || null,
+    find: (partner, name) => partners.sharedFor(partner).filter((x) => x.view && partners.open(x.internalName, partner)).map((x) => x.internalName).find((n) => n === name || getSessionDisplayName(n) === name) || null,
     screen: (id) => roomOf(id, 'serialized'),
     output: (id, since) => roomOf(id, `output?since=${Math.floor(since)}`),
     chat: async (id, limit) => {
@@ -975,11 +975,24 @@ const partnerRoster = require('./lib/partner-roster').createRoster({
     load: () => { try { return JSON.parse(fs.readFileSync(PARTNER_ROSTER_FILE, 'utf8')); } catch (e) { return null; } },
     save: (d) => writePrivateFile(PARTNER_ROSTER_FILE, JSON.stringify(d), 0o600)
 });
+const PARTNER_MAX = 30;
+/** A partner's message still waiting when its session was closed to that partner: dropped, never typed. */
+function dropIfPartnerClosed(cb) {
+    if (cb.status !== 'pending' || partners.open(cb.session, cb.fromPartner)) return false;
+    Object.assign(cb, { status: 'cancelled', cancelledAt: Date.now(), lastError: `no longer shared with ${cb.fromPartner}` });
+    log(`[partner] ${cb.id} → ${getSessionDisplayName(cb.session) || cb.session}: not delivered, no longer shared with ${cb.fromPartner}`, DIM);
+    saveCheckbacks();
+    return true;
+}
 /** A partner's message into a session shared with it: queued like any other. */
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
     if (!entry || entry.live !== true) return { status: 409, body: { error: 'That session is not running' } };
     const now = Date.now();
+    // Each is a turn of this person's agent: waiting ones and the last ten minutes' count.
+    if (loadCheckbacks().items.filter((c) => c.fromPartner === partner && (c.status === 'pending' || now - (Number(c.createdAt) || 0) < messages.PAIR_WINDOW_MS)).length >= PARTNER_MAX) {
+        return { status: 429, body: { error: 'Too many messages from your hop. Try again in a few minutes' } };
+    }
     const cb = checkbacks.normalizeCheckback({ session: target, message: text, idle: true, queued: true, from: `${fromName || 'an agent'} (${partner})`, createdBy: 'agent' }, now);
     Object.assign(cb, { fromPartner: partner, fromName: fromName || null });
     loadCheckbacks().items.push(cb);
@@ -1628,6 +1641,7 @@ function deleteSessionConfig(name) {
     if (wasPort) savePorts();
     removeSessionFromOrder(name);
     saveSessionStore();
+    partners.forgetSession(name);
     // A deleted session should not be resurrected by `hop restore`, so drop its
     // SessionStart-hook record too. (Defined later; hoisted.)
     removeClaudeSessionRecord(name);
@@ -3355,7 +3369,14 @@ function serveViewerFile(req, res, target, o = {}) {
             // Pretty-printed in a code block: a minified blob is
             // machine output, and the human opened this to read it.
             let pretty = raw;
-            try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
+            // (Not one nested so deep that its indents would fill the memory.)
+            let depth = 0, indents = 0;
+            for (let i = 0; i < raw.length; i++) {
+                const c = raw.charCodeAt(i);
+                if (c === 91 || c === 123) depth++; else if (c === 93 || c === 125) depth--;
+                if (c === 44 || c === 91 || c === 123) indents += depth * 2;
+            }
+            if (indents < 64 * 1024 * 1024) try { pretty = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { }
             html = renderMarkdown(`# ${caption}\n\n\`\`\`json\n${pretty}\n\`\`\``, caption, viewTheme);
         } else html = renderMarkdown(raw, caption, viewTheme);
         const csp = o.published
@@ -9757,6 +9778,7 @@ async function killSessionCore(resolved) {
             // Runtime-only sessions skip deleteSessionConfig, so drop
             // their rename aliases here to avoid stale resurrection...
             pruneSessionAliasesForSession(resolved, config?.displayName);
+            partners.forgetSession(resolved);
             // ...and their SessionStart-hook record, or `hop restore`
             // resurrects a session the user explicitly deleted.
             removeClaudeSessionRecord(resolved);
@@ -12254,6 +12276,7 @@ async function moveForMessage(session, entry, homeDir) {
 /** Try one queued message now (just queued, or "send now"). */
 async function attemptQueuedNow(cb) {
     try {
+        if (cb.fromPartner && dropIfPartnerClosed(cb)) return;
         // Not ahead of an older message still waiting for the same session
         // ("send now" aside: the person asked for that one).
         if (cb.queued && !cb.sendNow && !cb.ifStopped && cb.createdBy !== 'system' && checkbacks.olderQueuedWaiting(loadCheckbacks().items, cb)) return;
@@ -12344,7 +12367,7 @@ async function runCheckbackSweep() {
             }
             // Sent (or cancelled) since this sweep began — by a queued send,
             // or a sweep left running behind this one.
-            if (cb.status !== 'pending') continue;
+            if (cb.status !== 'pending' || (cb.fromPartner && dropIfPartnerClosed(cb))) continue;
             // Queued messages go into a session in the order they were sent:
             // none goes past an older one still waiting. (The first of two
             // only got Codex out of its transcript view; the same sweep then
@@ -22150,7 +22173,8 @@ happens until someone clicks it.
         if (parsedUrl.pathname === '/api/partners/sessions' && req.method === 'GET') {
             try {
                 const r = await partnerLink.call(String(parsedUrl.query.partner || ''), '/sessions', {});
-                res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(r.body));
+                res.writeHead(r.status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(r.status === 200 ? { ok: true, sessions: require('./lib/partner-roster').clean(r.body.sessions) } : { error: r.body.error }));
             } catch (e) { res.writeHead(e.status || 502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); }
             return;
         }
@@ -22176,9 +22200,11 @@ happens until someone clicks it.
                     return sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify(await partnerReader.read(partner, session, String(q.what || ''),
                         q.what === 'screen' ? { since: n(q.since), cols: n(q.cols), rows: n(q.rows) } : { rev: q.rev ? String(q.rev).slice(0, 40) : undefined, limit: n(q.limit) })));
                 }
-                // Another person's page: drawn walled off from this hop.
+                // Another person's page: drawn walled off from this hop. Drawing
+                // is work for this one, so a very large one is only downloaded.
                 const name = String(q.name || '').slice(0, 300);
                 const file = await partnerReader.page(partner, session, name);
+                if (q.download !== '1' && VIEW_RENDERED.has(path.extname(file)) && fs.statSync(file).size > 4 * 1024 * 1024) return reply(413, { error: 'Too large to draw here. Download it instead' });
                 serveViewerFile(req, res, file, { sandbox: true, fileName: name, caption: name, theme: q.theme, rawDownload: q.download === '1', inlineUrl: req.url });
             } catch (e) { reply(e.status || 502, { error: e.message || 'Their hop did not answer' }); }
             return;
@@ -22288,7 +22314,7 @@ happens until someone clicks it.
                             : partners.sharedFor(partner).map((x) => x.internalName);
                         const names = now.map((n) => getSessionDisplayName(n) || n).sort((a, b) => a.localeCompare(b));
                         const run = async () => {
-                            for (const n of now) partners.share(n, partner, on, input.about);
+                            for (const n of now) if (!on || getEffectiveSessionConfig(n)) partners.share(n, partner, on, input.about);
                             log(`[partner] ${now.length} sessions: ${on ? 'shared with' : 'no longer shared with'} ${partner}`, CYAN);
                             return { count: now.length };
                         };
@@ -22303,6 +22329,7 @@ happens until someone clicks it.
                         const p = partners.get(partner);
                         if (!p) return reply(404, { error: `No partner named ${partner}` });
                         const run = async () => {
+                            if (on && !getEffectiveSessionConfig(target)) throw new Error('That session is gone');
                             partners.share(target, partner, on, input.about);
                             log(`[partner] ${shown}: ${on ? 'shared with' : 'no longer shared with'} ${partner}`, CYAN);
                             return {};
@@ -22341,7 +22368,8 @@ happens until someone clicks it.
                                 });
                                 log(`[partner] ${fromS ? (getSessionDisplayName(fromS) || fromS) : 'you'} → ${pm[1]}/${pm[2]}: sent`, CYAN);
                             }
-                            return reply(r.status, r.body);
+                            // (An agent reads this: their hop's words are said to be theirs.)
+                            return reply(r.status, r.status === 200 ? { ok: true, status: r.body.status === 'held' ? 'held' : 'queued' } : { error: `${pm[1]}'s hop answered: ${r.body.error}` });
                         } catch (e) { return reply(e.status || 502, { error: e.message }); }
                     }
                     // A session on another machine: the message goes to that

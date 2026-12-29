@@ -210,3 +210,57 @@ test("a partner's file that cannot be read is an error, not a fresh start", () =
   assert.throws(() => p.list(), /Could not read/);
   assert.equal(fs.readFileSync(path.join(home, 'partners.json'), 'utf8'), '{"partners": {');
 });
+
+test('an address is a host and nothing more: no path, query or control characters', pq, async () => {
+  const { a, b } = await pairedWorld();
+  for (const url of ['https://h.example?q=', 'https://h.example#', 'https://h.example\\x\\y', 'https://h.example/x', 'https://h\x1b]0;x\x07.example', 'http://h.example', 'https://u@h.example']) {
+    assert.equal((await b.link.call('ann', '/hello', { url })).status, 400, JSON.stringify(url));
+    assert.equal(a.partners.get('bea').url, B);
+    assert.equal(decodeCode(encodeCode({ v: 2, url, secret: 'x'.repeat(43), fp: 'x'.repeat(43) })), null);
+  }
+  assert.equal((await b.link.call('ann', '/hello', { url: 'https://h.example:8443/' })).status, 200);
+  assert.equal(a.partners.get('bea').url, 'https://h.example:8443');
+});
+
+test("a partner's answer is read only so far, and says nothing about the sign-in here", pq, async () => {
+  const { net, a, b } = await pairedWorld();
+  const answers = async (out) => { b.link.receive = async (sealed) => { const o = pc.open(pc.loadIdentity(b.home), pc.loadIdentity(a.home).bundle, sealed, { now: net.clock }); return { status: 200, body: o.sealAnswer(out) }; }; return a.link.call('bea', '/sessions', {}); };
+  assert.equal((await answers({ status: 401, body: { error: 'x' } })).status, 403);
+  for (const status of [101, 302, 204, 9999, 'x', null]) assert.equal((await answers({ status, body: {} })).status, 502, String(status));
+  const said = await answers({ status: 500, body: { error: `\x1b]0;x\x07 \u202e${'a'.repeat(5000)}` } });
+  assert.ok(said.body.error.length <= 200); assert.doesNotMatch(said.body.error, /[\x00-\x1f\u202e]/);
+  assert.deepEqual((await answers(null)).status, 502);
+
+  let sent = 0;
+  const big = () => new Response(new ReadableStream({ pull(c) { sent += 65536; if (sent > 64e6) c.close(); else c.enqueue(new Uint8Array(65536).fill(32)); } }));
+  const link = createPartnerLink({ partners: a.partners, home: a.home, now: () => net.clock, self: () => ({ url: A, name: 'ann' }), fetch: async () => big() });
+  await assert.rejects(link.call('bea', '/sessions', {}), /sent too much/);
+  assert.ok(sent < 4e6, `${sent} bytes read`);
+});
+
+test('looking, and a stranger, write nothing; a partner asks only so often', pq, async () => {
+  const { net, a, b } = await pairedWorld();
+  const seen = () => Object.keys(JSON.parse(fs.readFileSync(path.join(a.home, 'partners.json'), 'utf8')).seen || {}).length;
+  a.link.invite('cal');
+  const was = seen(), c = net.add('https://c.example', 'cal');
+  const hello = pc.seal(pc.loadIdentity(c.home), pc.loadIdentity(a.home).bundle, '/pair', { secret: 'x'.repeat(43), url: c.url }, { introduce: true, now: net.clock });
+  assert.equal(hello.openAnswer((await a.link.receive(hello.sealed)).body).status, 403);
+  await b.link.call('ann', '/sessions', {});
+  assert.equal(seen(), was);
+  let last;
+  for (let i = 0; i < 70; i++) last = await b.link.call('ann', '/send', { to: 'orbit', text: 'hi' });
+  assert.equal(last.status, 429); assert.ok(a.got.length <= 60);
+  net.clock += 61_000;
+  assert.equal((await b.link.call('ann', '/send', { to: 'orbit', text: 'hi' })).status, 200);
+});
+
+test('a session that is gone is no longer shared, and a paused partner reaches none', pq, async () => {
+  const { a } = await pairedWorld();
+  a.partners.share('proj-1', 'bea', true, 'sims'); a.partners.setView(['proj-1'], 'bea', true);
+  a.partners.hold({ partner: 'bea', target: 'proj-1', from: 'x', text: 'hi' });
+  assert.equal(a.partners.open('proj-1', 'bea'), true);
+  a.partners.setPaused('bea', true); assert.equal(a.partners.open('proj-1', 'bea'), false);
+  a.partners.setPaused('bea', false); a.partners.forgetSession('proj-1');
+  assert.equal(a.partners.open('proj-1', 'bea'), false);
+  assert.deepEqual([a.partners.sharedFor('bea'), a.partners.held()], [[], []]);
+});

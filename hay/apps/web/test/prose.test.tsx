@@ -21,6 +21,10 @@ describe("Prose", () => {
     const { container } = render(<Prose text={"[x](javascript:alert(1))"} />);
     expect(container.querySelector("a")).toBeNull();
   });
+  it("a link to a view cannot lead elsewhere in hop", () => {
+    const { container } = render(<Prose text={"[a](/view/s_1/plot.html) [b](/view/../api/x) [c](/view/%2e%2e/api/x) [d](/view/..\\api)"} />);
+    expect([...container.querySelectorAll("a")].map((x) => x.textContent)).toEqual(["a"]);
+  });
   it("copies as plain text", () => {
     expect(plainText("**a** `b` [c](https://d)")).toBe("a b c (https://d)");
   });

@@ -189,8 +189,18 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
             let controller = (NSApp.delegate as? AppDelegate)?.openWindow(url: url, configuration: configuration)
             return controller?.webView
         }
-        NSWorkspace.shared.open(url)
+        // Anything else goes to the browser or Mail, as ViewPopups does. A
+        // page (a view framed in this window, too) may open windows without
+        // a click, and any address handed to macOS would open a local file,
+        // an app, or another app's link.
+        if Self.opensOutside(url) { NSWorkspace.shared.open(url) }
+        else { Log.note("a page asked for a new window on a \(url.scheme ?? "?") address; not opened") }
         return nil
+    }
+
+    /// What a page's new window may hand to macOS: web and mail links.
+    static func opensOutside(_ url: URL) -> Bool {
+        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
     }
 
     func webViewDidClose(_ webView: WKWebView) { window?.close() }
@@ -272,6 +282,9 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
     static let shared = HopMessages()
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        // hop's own page is the window's main frame; WebKit offers the
+        // handler to every frame, including a view framed inside it.
+        guard message.frameInfo.isMainFrame else { return }
         guard let m = message.body as? [String: Any], let kind = m["type"] as? String else { return }
         switch kind {
         case "badge":

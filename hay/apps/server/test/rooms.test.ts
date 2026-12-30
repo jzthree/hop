@@ -1086,9 +1086,10 @@ describe("Room", () => {
     // matter how long ago it was painted.
     it("carries rows the bounded raw tail lost, without the wiggle", async () => {
       const { room, pty } = await setup("serial");
-      // The app enables mouse tracking (as Claude Code does at startup) —
-      // long outside any bounded tail, and never emitted by serialization.
-      pty().emit("\x1b[?1002h\x1b[?1006h");
+      // The app enables mouse tracking and bracketed paste (as Claude, Codex
+      // and alt-screen Antigravity do at startup) — long outside any bounded
+      // tail, and never emitted by serialization.
+      pty().emit("\x1b[?2004h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1003l");
       pty().emit("\x1b[2J\x1b[1;1HROW1-STABLE-BORDER-MARKER");
       // In-place repaints of one region, Ink-style: no scrolling, so the
       // marker row stays ON SCREEN while leaving every bounded byte tail.
@@ -1109,10 +1110,13 @@ describe("Room", () => {
       // ~82KB of raw history is well under the deep-history hint threshold.
       expect(snapshot.capped).toBe(false);
       // Private modes ride along in-band: the attaching terminal must know
-      // the app owns the wheel, or tiles scroll their local buffer instead.
+      // the app owns the wheel and expects bracketed pastes, or tiles scroll
+      // their local buffer and multi-line pastes submit mid-prompt.
       expect(String(snapshot.data)).toContain("\x1b[?1002h");
       expect(String(snapshot.data)).toContain("\x1b[?1006h");
+      expect(String(snapshot.data)).toContain("\x1b[?2004h");
       expect(snapshot.mouseReporting).toBe(true);
+      expect(snapshot.bracketedPaste).toBe(true);
     });
 
     // An app that writes its conversation inline (agy) fills the grid's
@@ -1284,7 +1288,7 @@ describe("Room", () => {
 
     it("clears tracked private modes when the app sends RIS", async () => {
       const { room, pty } = await setup("ris-modes");
-      pty().emit("\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[>1u");
+      pty().emit("\x1b[?1049h\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[?25l\x1b[>1u");
       // Split ESC c across chunks to cover the control-sequence carry path.
       pty().emit("\x1b");
       pty().emit("c\x1b[2J\x1b[1;1HAFTER-RIS");
@@ -1301,6 +1305,7 @@ describe("Room", () => {
       expect(snapshot.alternateScreen).toBe(false);
       expect(snapshot.mouseReporting).toBe(false);
       expect(snapshot.mouseSgr).toBe(false);
+      expect(snapshot.bracketedPaste).toBe(false);
       expect(snapshot.cursorHidden).toBe(false);
       expect(snapshot.keyboardEnhanced).toBe(false);
     });
@@ -1310,9 +1315,10 @@ describe("Room", () => {
     // live attach would receive.
     it("serializeScreen matches the live room's geometry and carries modes", async () => {
       const { room, pty } = await setup("faithful");
-      pty().emit("\x1b[?1002h\x1b[?1006h");
+      pty().emit("\x1b[?2004h\x1b[?1002h\x1b[?1006h");
       pty().emit("\x1b[2J\x1b[1;1HFAITHFUL-MARKER");
       const result = await new Promise((resolve) => room.serializeScreen(resolve));
+      expect(String((result as { data: string }).data)).toContain("\x1b[?2004h");
       expect(result).not.toBeNull();
       expect((result as any).cols).toBe(80);
       expect((result as any).rows).toBe(24);

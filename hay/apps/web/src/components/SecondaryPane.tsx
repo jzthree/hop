@@ -107,12 +107,21 @@ export const SecondaryPane = ({
     enableMathHover(term, getMathTip());
     term.open(hostRef.current);
     const uninstallLinks = installTerminalLinks(term, onOpenView);
-    const uninstallCopy = installTerminalCopy(term, () =>
-      /^codex$/i.test(procLabelRef.current || "") ? codexDraftSelection(term) : "");
-    // Plain drag selects in Claude/Codex panes even though they track the
-    // mouse; the wheel still reaches them. See utils/dragSelect.ts.
+    const uninstallCopy = installTerminalCopy(
+      term,
+      () => /^codex$/i.test(procLabelRef.current || "") ? codexDraftSelection(term) : "",
+      {
+        paste: (text, fallback) => {
+          if (!fallback) return false;
+          term.paste(text);
+          return true;
+        }
+      }
+    );
+    // Plain drag selects in Claude/Codex/Antigravity panes even when they track
+    // the mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, hostRef.current, () =>
-      /^(claude|codex)$/i.test(procLabelRef.current || "") || bufferLooksLikeClaude(term as never));
+      /^(claude|codex|antigravity|agy)$/i.test(procLabelRef.current || "") || bufferLooksLikeClaude(term as never));
     termRef.current = term;
     let lastOutputAt = 0;
     const detachWheel = attachScrollFlywheel(hostRef.current, () => termRef.current, {
@@ -176,7 +185,11 @@ export const SecondaryPane = ({
           // has no mouse mode (it would turn mouse movement into junk input).
           prelude += message.mouseReporting ? "\x1b[?1002h" : "\x1b[?1000l\x1b[?1002l\x1b[?1003l";
           prelude += message.mouseSgr ? "\x1b[?1006h" : "\x1b[?1006l";
-          const coda = message.cursorHidden ? "\x1b[?25l" : "";
+          // Re-assert private modes after message.data too: serialized
+          // snapshots start with RIS (\x1bc), which resets prelude modes.
+          const coda = (message.mouseReporting ? "\x1b[?1002h" + (message.mouseSgr ? "\x1b[?1006h" : "") : "")
+            + (message.bracketedPaste ? "\x1b[?2004h" : "")
+            + (message.cursorHidden ? "\x1b[?25l" : "");
           term.write(prelude + message.data + coda, () => term.scrollToBottom());
         } else if (message.type === "session_ended") {
           shouldReconnect = false;

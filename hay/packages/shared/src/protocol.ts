@@ -82,6 +82,10 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
     // wheel events instead of coarse Page keys.
     mouseReporting: z.boolean().optional(),
     mouseSgr: z.boolean().optional(),
+    // Whether the remote app enabled bracketed paste (?2004). Restoring it
+    // after a snapshot reset keeps multi-line pastes and special characters
+    // from submitting prompts or triggering app shortcuts.
+    bracketedPaste: z.boolean().optional(),
     // True when the room retains more raw history than this snapshot carries.
     // Serialized snapshots are a few KB however deep the session is, so the
     // client can no longer infer "there is more history" from snapshot size —

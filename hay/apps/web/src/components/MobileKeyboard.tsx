@@ -10,6 +10,8 @@ const isIOS = () => {
 
 interface MobileKeyboardProps {
   onInput: (data: string) => void;
+  /** Optional paste callback so clipboard pastes honor terminal bracketed-paste mode. */
+  onPaste?: (text: string) => void;
   visible: boolean;
   onToggle: () => void;
   onHeightChange?: (height: number) => void;
@@ -104,6 +106,7 @@ const PasteIcon = () => (
 
 export const MobileKeyboard = ({
   onInput,
+  onPaste,
   visible,
   onToggle,
   onHeightChange,
@@ -154,6 +157,7 @@ export const MobileKeyboard = ({
   }, [diagEnabled]);
 
   const onInputRef = useRef(onInput);
+  const onPasteRef = useRef(onPaste);
   const handleCharKeyRef = useRef<(k: string) => void>(() => {});
   const shiftRef = useRef(shift);
   const capsRef = useRef(caps);
@@ -163,6 +167,7 @@ export const MobileKeyboard = ({
 
   // Keep refs in sync with state
   onInputRef.current = onInput;
+  onPasteRef.current = onPaste;
   shiftRef.current = shift;
   capsRef.current = caps;
   ctrlRef.current = ctrl;
@@ -274,7 +279,8 @@ export const MobileKeyboard = ({
       if (navigator.clipboard && navigator.clipboard.readText) {
         const text = await navigator.clipboard.readText();
         if (text) {
-          send(text);
+          if (onPasteRef.current) onPasteRef.current(text);
+          else send(text);
         }
       } else {
         onPasteFailedRef.current?.();

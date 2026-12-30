@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { codexDraftSelection, installTerminalCopy } from "../src/utils/terminalCopy";
+import { codexDraftSelection, installTerminalCopy, type TerminalClipboardOptions } from "../src/utils/terminalCopy";
 
 const dispose: Array<() => void> = [];
 afterEach(() => {
@@ -9,25 +9,27 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function pane(text: string) {
+function pane(text: string, options?: TerminalClipboardOptions) {
   const element = document.createElement("div");
   element.className = "xterm";
   const input = element.appendChild(document.createElement("textarea"));
   input.className = "xterm-helper-textarea";
   document.body.append(element);
   const term = { element, getSelection: vi.fn(() => text) };
-  const remove = installTerminalCopy(term);
+  const remove = installTerminalCopy(term, undefined, options);
   dispose.push(remove);
   return { ...term, input, remove };
 }
 
-function copy(target: EventTarget = document.body) {
-  const data = { setData: vi.fn() };
-  const event = new Event("copy", { bubbles: true, cancelable: true });
+function clipboardEvent(type: "copy" | "cut" | "paste", target: EventTarget = document.body, text = "") {
+  const data = { setData: vi.fn(), getData: vi.fn(() => text) };
+  const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "clipboardData", { value: data });
   target.dispatchEvent(event);
   return { writes: data.setData.mock.calls, handled: event.defaultPrevented };
 }
+
+const copy = (target: EventTarget = document.body) => clipboardEvent("copy", target);
 
 describe("terminal copy", () => {
   it("copies the active pane exactly once and follows it when WebKit targets the page", () => {
@@ -78,6 +80,55 @@ describe("terminal copy", () => {
     editor.setSelectionRange(0, 0);
     expect(copy().handled).toBe(false);
     expect(a.getSelection).not.toHaveBeenCalled();
+  });
+
+  it("routes cut and paste for an editable box selection and WebKit page-targeted paste", () => {
+    let canCut = true;
+    let writable = true;
+    const cut = vi.fn(() => true);
+    const paste = vi.fn((_text: string, fallback: boolean) => fallback);
+    const a = pane("selected", { canCut: () => canCut, cut, canPaste: () => writable, paste });
+
+    // Focused in xterm helper textarea: cut copies and deletes; paste with no box replace lets xterm handle it.
+    a.input.focus();
+    expect(document.body.dispatchEvent(new Event("beforecut", { bubbles: true, cancelable: true }))).toBe(false);
+    const cutRes = clipboardEvent("cut", a.input);
+    expect(cutRes.handled).toBe(true);
+    expect(cutRes.writes).toEqual([["text/plain", "selected"]]);
+    expect(cut).toHaveBeenCalledTimes(1);
+
+    // Outside an editable box, cut is ignored.
+    canCut = false;
+    expect(clipboardEvent("cut", a.input).handled).toBe(false);
+
+    // Focused paste where replace handler declines: does not preventDefault so xterm runs once.
+    const xtermPaste = vi.fn();
+    a.element.addEventListener("paste", xtermPaste);
+    expect(clipboardEvent("paste", a.input, "hello").handled).toBe(false);
+    expect(paste).toHaveBeenCalledWith("hello", false);
+    expect(xtermPaste).toHaveBeenCalledTimes(1);
+
+    // Focused paste where box replace accepts: cancels so xterm does not double-paste.
+    paste.mockImplementationOnce(() => true);
+    expect(clipboardEvent("paste", a.input, "replaced").handled).toBe(true);
+    expect(xtermPaste).toHaveBeenCalledTimes(1);
+
+    // WebKit drops focus onto document.body: beforepaste enables Edit → Paste and paste delivers once.
+    a.input.blur();
+    expect(document.body.dispatchEvent(new Event("beforepaste", { bubbles: true, cancelable: true }))).toBe(false);
+    expect(clipboardEvent("paste", document.body, "from-page").handled).toBe(true);
+    expect(paste).toHaveBeenLastCalledWith("from-page", true);
+
+    // Read-only tile does not accept page-targeted paste.
+    writable = false;
+    expect(document.body.dispatchEvent(new Event("beforepaste", { bubbles: true, cancelable: true }))).toBe(true);
+    expect(clipboardEvent("paste", document.body, "nope").handled).toBe(false);
+
+    // Native input fields still keep their own paste.
+    writable = true;
+    const editor = document.body.appendChild(document.createElement("input"));
+    editor.focus();
+    expect(clipboardEvent("paste", editor, "native").handled).toBe(false);
   });
 });
 

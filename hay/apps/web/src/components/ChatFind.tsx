@@ -7,6 +7,7 @@ import type { ChatItem } from "./ChatView";
 
 type Message = Extract<ChatItem, { kind: "user" | "assistant" }>;
 export type ChatJump = { item: Message; query: string };
+export type ChatStar = { id: string; kind: "user" | "assistant"; at: number; text: string; pos?: number };
 /** A message found further back than what is loaded. `cursor` opens its page. */
 export type ChatHit = { id: string; kind: "user" | "assistant"; at: number; before: string; match: string; after: string;
   origin?: string; by?: string; progress?: boolean; cursor: string };
@@ -67,11 +68,13 @@ type Props = {
   /** Looks through the whole conversation, where hop can. */
   searchAll?: (query: string, signal: AbortSignal) => Promise<{ hits: ChatHit[]; more: boolean } | null>;
   onHit?: (hit: ChatHit, query: string) => void;
+  stars?: ChatStar[];
+  onStar?: (star: ChatStar) => void;
 };
 
 // Mounted only while finding. With an empty query this is a jump list of
 // recent prompts. A search also includes messages tucked into activity.
-export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loadingEarlier, chapter, searchAll, onHit }: Props) => {
+export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loadingEarlier, chapter, searchAll, onHit, stars, onStar }: Props) => {
   const chapters = chapter !== undefined;
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -136,6 +139,15 @@ export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loa
                   onClick={() => { setMine(!mine); setSelected(""); input.current?.focus({ preventScroll: true }); }}>Only mine</button>
         )}
       </div>
+      {chapters && !!stars?.length && !needle && (
+        <div className="chat-find-stars" aria-label="Starred" role="group">
+          {[...stars].reverse().map((s) => (
+            <button key={s.id} type="button" onClick={() => onStar?.(s)}>
+              <span aria-hidden="true">★</span><span className="chat-find-text">{s.text}</span><time>{chatTime(s.at)}</time>
+            </button>
+          ))}
+        </div>
+      )}
       <div className={"chat-find-list" + (chapters ? " chapters" : "")} id={id} role="listbox" aria-label={chapters ? "Jump to chapter" : "Jump to message"} ref={list}>
         {results.map(({ item, text, preview, lower }, i) => {
           const at = lower.indexOf(needle);

@@ -5037,6 +5037,7 @@ const App = () => {
   // Docked: pinned and room for it, on the wall and in a session alike.
   const railDocked = railPinned && railCanDock && isEmbeddedInHop();
   railDockedRef.current = railDocked;
+  const nextNeedingYouRef = useRef<() => void>(() => {});
   appKeysRef.current = (event: KeyboardEvent) => {
     const mod = isMacPlatform
       ? event.metaKey && !event.ctrlKey && !event.altKey
@@ -5045,6 +5046,7 @@ const App = () => {
     const key = event.key.toLowerCase();
     const grab = () => { event.preventDefault(); event.stopPropagation(); };
     if (key === "/" || key === "?") { grab(); setShortcutHelpOpen((v) => !v); return; }
+    if (key === "y" && (!isMacPlatform || !event.shiftKey)) { grab(); nextNeedingYouRef.current(); return; }
     // The wall page has no session's ⌘K: there it is the search box.
     if (key === "k" && !session && (!isMacPlatform || !event.shiftKey)) {
       grab();
@@ -5283,6 +5285,12 @@ const App = () => {
     setSwitcherOpen(false);
     switchSession(target);
   };
+  // The sessions waiting on their person: a question first, then an unread
+  // answer, the newest first. From the list already here, nothing asked for.
+  const needYou = sessions.filter((s) => (s.attentionReason === "ask" || !!s.answersUnread) && !s.parked && !s.archived && (s.internalName || s.name) !== currentKey)
+    .sort((a, b) => Number(b.attentionReason === "ask") - Number(a.attentionReason === "ask") || (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+  const nextNeedingYou = () => { const s = needYou[0]; if (s) goToSession(s.internalName || s.name); };
+  nextNeedingYouRef.current = nextNeedingYou;
   // A view's session: the one in hand just closes Views onto it (beside it,
   // Views stays); any other is switched to.
   const openSessionFromViews = (key: string) => {
@@ -6851,7 +6859,13 @@ const App = () => {
                       if (chatSide) { setViewsOpen({ session: s, item, side: true }); return; }
                       setViewsOpen({ session: s, item, page: chatTabNow && !viewsSide });
                     }}
-                    onSent={() => { void fetchSessions({ showLoading: false }); }} />
+                    onSent={() => { void fetchSessions({ showLoading: false }); }}
+                    needYou={needYou.length} onNextNeedingYou={nextNeedingYou}
+                    onRead={() => {
+                      if (!info?.answersUnread) return;
+                      void fetch("/api/answers/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: chatKey }) })
+                        .then(() => fetchSessions({ showLoading: false })).catch(() => {});
+                    }} />
         );
       })()}
       {answersTabNow && currentKey && (

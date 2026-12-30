@@ -25,6 +25,7 @@ export const dayRoutine = (isMac: boolean): Array<Row & { title: string }> => {
     { keys: mod("K") + ", type, ⏎", title: "Switch", what: "Type part of a session's name (or what it is about); ↑ ↓ choose, ⏎ opens it. A name nobody has starts a new session." },
     { keys: mod("E"), title: "Go back", what: "To the session you were just in; again to return. " + mod("J") + " / " + mod("L") + " step left and right." },
     { keys: mod("K") + " " + mod("K"), title: "Survey", what: "The wall of every session. Arrows to move, ⏎ to step in, " + (isMac ? "⌘⏎" : "Ctrl+⏎") + " for full screen." },
+    { keys: mod("Y"), title: "Who needs you", what: "The next session with a question or an unread answer for you." },
     ...(isMac ? [{ keys: "⌘⇧V", title: "Read results", what: "The session's results — plots, PDFs, write-ups; ← → step through them. Again to go back to the session." }] : []),
     { keys: "Esc", title: "Back out", what: "Clears the search, then closes whatever is on top, one layer at a time." }
   ];

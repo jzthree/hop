@@ -12,7 +12,9 @@ import { SessionModeSwitch } from "./SessionMode";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { ChatFind, chatTime, revealMessage, type ChatHit, type ChatJump } from "./ChatFind";
+import { ChatFind, chatTime, revealMessage, type ChatHit, type ChatJump, type ChatStar } from "./ChatFind";
+import { ChatChanges, changesIn } from "./ChatChanges";
+import { ChatQuote } from "./ChatQuote";
 import { ChatWorking } from "./ChatWorking";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
@@ -30,7 +32,7 @@ export type ChatViewLink = { session: string; name: string; href: string };
 export type ChatItem =
   | { id: string; kind: "user"; at: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string; report?: boolean }
   | { id: string; kind: "thinking"; at: number; text: string; durationMs?: number }
-  | { id: string; kind: "assistant"; at: number; markdown: string; progress?: boolean; views?: ChatViewLink[] }
+  | { id: string; kind: "assistant"; at: number; pos?: number; markdown: string; progress?: boolean; views?: ChatViewLink[] }
   | {
       id: string;
       kind: "tool";
@@ -64,6 +66,7 @@ export type ChatSnapshot = {
   pendingAsk: PendingAsk | null;
   /** Reading further back, apart from the live end. `later`: where the page after this starts. */
   past?: { later: string };
+  stars?: ChatStar[];
   /** Why no agent will answer right now. */
   trouble?: { kind: "stopped" | "parked" | "exited" | "moving" | "limit" | "signedOut"; to?: string; why?: string } | null;
   queued?: QueuedMessage[];
@@ -105,6 +108,11 @@ type Props = {
   onResizeSide?: (w: number | null) => void;
   onOpenView?: (session: string, name: string) => void;
   onSent?: () => void;
+  /** Other sessions with a question or an unread answer for the person. */
+  needYou?: number;
+  onNextNeedingYou?: () => void;
+  /** The latest answer was on screen long enough to be read. */
+  onRead?: () => void;
   /** Session queue from App (fallback before chat API returns its own queued list). */
   queued?: QueuedMessage[];
   queuedCount?: number;
@@ -131,6 +139,7 @@ const icons = {
   right: "M9 5l7 7-7 7",
   find: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21",
   chapters: "M4 5v14M9 5h11M9 12h8M9 19h10",
+  star: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.500 9.7l5.900-.8z",
   copy: "M9 9h11v12H9zM15 6V3H4v12h2",
   check: "M4 12l5 5L20 6",
   send: "M12 20V4m-7 7 7-7 7 7",
@@ -574,8 +583,12 @@ const ToolRow = ({
   );
 };
 
-const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, folded = false, onToggle, onOpenView, onSectionJump }: {
+const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, folded = false, onToggle, onOpenView, onSectionJump, changes, starred, onStar }: {
+  starred?: boolean;
+  onStar?: (item: Reply) => void;
   item: Reply;
+  /** The edits behind this answer. */
+  changes?: ReturnType<typeof changesIn>;
   agent?: string;
   /** Answers another agent or a timer, not the person. */
   aside?: boolean;
@@ -604,6 +617,8 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
         <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
         {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
         <ChatCopy text={item.markdown} />
+        {onStar && !item.progress && <button type="button" className={"chat-copy chat-star" + (starred ? " on" : "")} aria-pressed={!!starred}
+          title={starred ? "Starred: in Chapters. Press to remove" : "Star, to find it again in Chapters"} aria-label="Star" onClick={() => onStar(item)}><ChatIcon name="star" /></button>}
         {sections.length > 0 && !short && (
           <label className="chat-sections">
             {sections.length} sections <ChatIcon name="right" />
@@ -629,6 +644,7 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
       {more && <button type="button" className="chat-fold-btn" aria-expanded={!short} onClick={onToggle}>
         {short ? "Show the rest" : "Show less"}
       </button>}
+      {!!changes?.length && <ChatChanges tools={changes} draw={(path, lines) => <DiffBlock path={path} lines={lines} />} />}
       {!!item.views?.length && (
         <div className="chat-views-strip">
           {item.views.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} full />)}
@@ -916,6 +932,9 @@ export const ChatView = ({
   onResizeSide,
   onOpenView,
   onSent,
+  needYou = 0,
+  onNextNeedingYou,
+  onRead,
   queued: queuedProp,
   queuedCount: queuedCountProp,
   onQueueOp,
@@ -1414,6 +1433,28 @@ export const ChatView = ({
     return d && Array.isArray(d.hits) ? { hits: d.hits, more: !!d.more } : null;
   }, [session]);
 
+  const readRef = useRef(onRead);
+  useEffect(() => { readRef.current = onRead; });
+  // Read means seen: its row in view and the page still for a moment. While
+  // the reader is elsewhere, each scroll starts the wait again.
+  useEffect(() => {
+    const feed = feedRef.current;
+    if (!active || !readyItem || inPast || !feed) return;
+    let timer = 0;
+    const wait = () => { window.clearTimeout(timer); timer = window.setTimeout(look, 3000); };
+    const stop = () => { window.clearTimeout(timer); feed.removeEventListener("scroll", wait); };
+    const look = () => {
+      const row = feed.querySelector(`[data-chat-id=${JSON.stringify(readyItem)}]`)?.getBoundingClientRect();
+      const view = feed.getBoundingClientRect();
+      if (!row || row.top > view.bottom || row.bottom < view.top) return;
+      stop();
+      readRef.current?.();
+    };
+    feed.addEventListener("scroll", wait, { passive: true });
+    wait();
+    return stop;
+  }, [active, readyItem, inPast]);
+
   const reachTop = useEarlierOnReach(feedRef, loadEarlier, earlier, snap?.items);
 
   // A whole page of background work can shrink to a single row. Look for
@@ -1722,11 +1763,32 @@ export const ChatView = ({
   };
 
   const reveal = destination?.item.id;
+  const stars = snap?.stars;
+  const starSig = stars?.map((s) => s.id).join() ?? "";
+  const starIds = useMemo(() => new Set(starSig ? starSig.split(",") : []), [starSig]);
+  const toggleStar = useCallback((item: Reply) => {
+    const on = !starIds.has(item.id);
+    const star: ChatStar = { id: item.id, kind: item.kind, at: item.at, text: oneLinePreview(chatText(item.markdown).replace(/[*_\x60#>]/g, ""), 200), ...(item.pos !== undefined ? { pos: item.pos } : {}) };
+    const set = (add: boolean) => setSnap((s) => s && { ...s, stars: [...(s.stars ?? []).filter((x) => x.id !== star.id), ...(add ? [star] : [])] });
+    set(on);
+    fetch("/api/sessions/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: session, on, item: star }) })
+      .then((r) => { if (!r.ok) throw new Error(); }).catch(() => { set(!on); setSendNote("The star could not be saved"); });
+  }, [starIds, session]);
+  const goToStar = async (star: ChatStar) => {
+    if (star.pos === undefined || items.some((it) => it.id === star.id)) { await goToHit({ id: star.id, cursor: "" }, ""); return; }
+    try {
+      const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, at: String(star.pos), limit: "1" })}`, { cache: "no-store" });
+      const { cursor } = await res.json() as { cursor?: string };
+      if (!cursor) throw new Error();
+      await goToHit({ id: star.id, cursor }, "");
+    } catch { setFinding(false); setSendNote("That part of the conversation couldn't be opened"); }
+  };
   const renderEntries = useMemo(() => {
     const lastOwn = grouped.reduce((at, e, i) =>
       e.kind === "message" && e.item.kind === "user" && personalPrompt(e.item) ? i : at, -1);
     const render = (list: GroupedEntry[], live: boolean, nested = false): ReactNode => {
       let aside = false;
+      let edits: ReturnType<typeof changesIn> = [];
       return list.map((entry, idx) => {
         const liveHere = live && idx === list.length - 1;
         if (entry.kind === "run") {
@@ -1740,6 +1802,7 @@ export const ChatView = ({
         }
         if (entry.kind === "activity") {
           const next = list[idx + 1];
+          edits = [...edits, ...changesIn(entry.items)];
           return <ActivityCluster key={entry.id} items={entry.items}
             replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
             reveal={entry.items.some((it) => it.id === reveal) ? reveal : undefined}
@@ -1748,6 +1811,7 @@ export const ChatView = ({
         const it = entry.item;
         if (it.kind === "user") {
           const theirs = !personalPrompt(it);
+          edits = [];
           if (!it.report) aside = theirs;
           // All means all: another agent's words are open until folded there.
           const shut = theirs && mode === "all" && "shut:" + it.id;
@@ -1758,15 +1822,20 @@ export const ChatView = ({
         // Answers to other agents are quieter. Opened inside the person's own
         // chat, or beside it, they stay short too, the last one aside.
         const quiet = aside && (nested || mode === "all");
+        // The answer that ends the work carries what the work changed.
+        const after = list[idx + 1];
+        const ends = !it.progress && !live && (!after || after.kind === "run" || (after.kind === "message" && after.item.kind === "user"));
         const brief = quiet && nested && idx < list.length - 1;
         return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet}
           awaiting={!readFrom && !nested && idx > lastOwn}
           folded={brief && !expandedPrompts.has(it.id)} onToggle={brief ? () => togglePrompt(it.id) : undefined}
+          changes={ends && edits.length ? edits : undefined}
+          starred={starIds.has(it.id)} onStar={readFrom ? undefined : toggleStar}
           onOpenView={onOpenView} onSectionJump={updatePosition} />;
       });
     };
     return render;
-  }, [grouped, mode, reveal, shownRun, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition]);
+  }, [grouped, mode, reveal, shownRun, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 
@@ -1833,9 +1902,11 @@ export const ChatView = ({
           </button>
           {finding && <ChatFind key={finding} chapter={finding === "chapters" ? chapter : undefined} items={items} agent={agentBadge || "Agent"} readOnly={!!readFrom}
                                onGo={goToMessage} onClose={closeFind} onEarlier={loadEarlier} loadingEarlier={earlier === "loading"}
-                               searchAll={!readFrom && snap?.hasMore ? searchAll : undefined} onHit={(hit, query) => void goToHit(hit, query)} />}
+                               searchAll={!readFrom && snap?.hasMore ? searchAll : undefined} onHit={(hit, query) => void goToHit(hit, query)} stars={stars} onStar={(star) => void goToStar(star)} />}
         </div>
         <div className="chat-head-right">
+          {!readFrom && needYou > 0 && onNextNeedingYou && <button type="button" className="chat-next" onClick={onNextNeedingYou}
+            title={`${needYou} other session${needYou === 1 ? " has" : "s have"} a question or an unread answer for you (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Y" : "Ctrl+Shift+Y"})`}>Next <span>{needYou > 99 ? "99+" : needYou}</span></button>}
           {sheet && !readFrom && <SessionModeSwitch mode="chat" onChange={(mode) => {
             if (mode === "terminal") onOpenTerminal();
           }} />}
@@ -1916,6 +1987,12 @@ export const ChatView = ({
           </button>
         </div>
       )}
+      {!readFrom && <ChatQuote feed={feedRef} onQuote={(quote) => {
+        setDraft([draft.trimEnd(), quote].filter(Boolean).join("\n\n") + "\n\n");
+        const input = inputRef.current;
+        input?.focus();
+        window.setTimeout(() => input?.setSelectionRange(input.value.length, input.value.length), 0);
+      }} />}
       {!readFrom && <footer className="chat-composer-wrap">
         {pausedAt !== null && (
           <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">

@@ -180,6 +180,54 @@ describe("ChatView", () => {
     expect(asked.length).toBe(3);
   });
 
+  it("sums up an answer's edits, stars it into Chapters, and counts it as read after a moment", async () => {
+    const edit = (id: string, path: string, patch: string) => ({ id, kind: "tool" as const, at: 2, name: "edit", category: "edit" as const, label: "Edit " + path, status: "done" as const, diff: { path, patch } });
+    const posts: { url: string; body: { on?: boolean; item?: { text: string } } }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push({ url, body: JSON.parse(String(init.body)) });
+      return { ok: true, json: async () => ({ unchanged: true }) };
+    }));
+    const onRead = vi.fn(), onNext = vi.fn();
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}} onRead={onRead} needYou={2} onNextNeedingYou={onNext}
+      initial={{ ...SAMPLE, items: [{ id: "u", kind: "user", at: 1, text: "Fix it", origin: "you" },
+        edit("e1", "src/a.ts", "@@ -1 +1,2 @@\n-old\n+new\n+more"), edit("e2", "src/a.ts", "@@ -9 +9 @@\n-x\n+y"), edit("e3", "src/b.ts", "+z"),
+        { id: "r", kind: "assistant", at: 3, markdown: "**Fixed** the axis.", pos: 40 }] }} />);
+    const line = screen.getByRole("button", { name: /2 files changed/ });
+    expect(line).toHaveTextContent("+4 −2");
+    expect(document.querySelector(".chat-changes .chat-diff")).toBeNull();
+    fireEvent.click(line);
+    expect(document.querySelectorAll(".chat-changes .chat-diff").length).toBe(3);
+    fireEvent.click(screen.getByRole("button", { name: "Star" }));
+    expect(posts.find((p) => p.url === "/api/sessions/star")?.body).toMatchObject({ on: true, item: { id: "r", text: "Fixed the axis.", pos: 40 } });
+    fireEvent.click(screen.getByRole("button", { name: "Chapters" }));
+    expect(screen.getByRole("group", { name: "Starred" })).toHaveTextContent("Fixed the axis.");
+    fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
+    expect(onNext).toHaveBeenCalledTimes(1);
+    expect(onRead).not.toHaveBeenCalled();
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(1), { timeout: 4000 });
+  });
+
+  it("does not count an answer as read until it has been in view", () => {
+    vi.useFakeTimers();
+    try {
+      const onRead = vi.fn();
+      render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}} onRead={onRead}
+        initial={{ ...SAMPLE, items: [{ id: "u", kind: "user", at: 1, text: "Hi", origin: "you" }, { id: "r", kind: "assistant", at: 3, markdown: "Done." }] }} />);
+      const row = document.querySelector<HTMLElement>('[data-chat-id="r"]')!;
+      const feed = document.querySelector<HTMLElement>(".chat-feed")!;
+      const below = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 900, 100, 50));
+      vi.advanceTimersByTime(10000);
+      expect(onRead).not.toHaveBeenCalled();
+      below.mockRestore();
+      fireEvent.scroll(feed);
+      vi.advanceTimersByTime(3100);
+      expect(onRead).toHaveBeenCalledTimes(1);
+      fireEvent.scroll(feed);
+      vi.advanceTimersByTime(5000);
+      expect(onRead).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("answers the question on the agent's screen, one step at a time, without the terminal", async () => {
     const dialog = { sig: "s1", question: "Which extras?", detail: "", multi: true, more: true,
       options: [{ n: 1, label: "Legend", note: "Names the series", checked: false }, { n: 2, label: "Grid", checked: false }] };

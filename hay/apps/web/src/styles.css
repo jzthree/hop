@@ -8553,6 +8553,13 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-find-preview { color: var(--chat-muted); font: 13px/1.4 var(--font-sans); }
 .chat-find-menu mark { background: #fbe4a0; color: #37352f; border-radius: 2px; }
 .chat-find-menu .chat-more-btn { flex: none; margin: 6px auto 10px; }
+.chat-find-stars { flex: none; max-height: 30%; overflow-y: auto; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.chat-find-stars button { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: 400 13px/1.35 var(--font-sans); text-align: left; cursor: pointer; }
+.chat-find-stars button:hover { background: var(--chat-hover); }
+.chat-find-stars .chat-find-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-find-stars time { flex: none; color: var(--chat-muted); font-size: 12px; }
+.chat-find-stars button > span:first-child, .chat-star.on { color: var(--warn); }
+.chat-star.on svg { fill: currentColor; }
 .chat-find-list > .chat-find-older { border-top: 1px solid var(--line); }
 .chat-find-empty { padding: 18px; color: var(--chat-muted); font: 14px/1.4 var(--font-sans); text-align: center; }
 .chat-view ::highlight(chat-match) { background: #fbe4a0; color: #37352f; }
@@ -8928,7 +8935,7 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-table { position: relative; width: fit-content; max-width: 100%; }
   .chat-table > .chat-copy { position: absolute; z-index: 2; top: 3px; right: 3px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
   .chat-table:not(:hover) > .chat-copy:not(:focus-visible, [aria-label$="ied"], [aria-label$="failed"]) { opacity: 0; }
-  .chat-msg:not(:hover) .chat-copy:not(:focus-visible, [aria-label^="Cop"][aria-label$="ied"], [aria-label$="failed"]),
+  .chat-msg:not(:hover) .chat-copy:not(.on, :focus-visible, [aria-label^="Cop"][aria-label$="ied"], [aria-label$="failed"]),
   .chat-msg:not(:hover) .prose-code .prose-copy:not(:focus-visible) { opacity: 0; }
 }
 .chat-table > .chat-copy { margin: 0; min-width: 94px; }
@@ -9084,6 +9091,20 @@ a.session-badge:hover { text-decoration: underline; }
   font: 400 var(--chat-secondary)/1.2 var(--font-sans);
   padding: 4px 0;
 }
+.chat-changes { margin-top: 8px; font: 400 13px/1.35 var(--font-sans); }
+.chat-changes > button { display: flex; align-items: baseline; gap: 9px; max-width: 100%; border: 0; padding: 4px 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.chat-changes > button:hover strong { text-decoration: underline; }
+.chat-changes strong { flex: none; font-weight: 500; }
+.chat-changes-n { flex: none; font-variant-numeric: tabular-nums; }
+.chat-changes .add { color: var(--ok); }
+.chat-changes .del { color: var(--err); }
+.chat-changes-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chat-muted); }
+.chat-changes .chat-diff { margin: 6px 0; }
+.chat-quote-btn { position: fixed; z-index: 30; border: 1px solid var(--line); border-radius: 6px; padding: 6px 11px; background: var(--panel); color: var(--ink); font: 500 13px/1.3 var(--font-sans); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14); cursor: pointer; }
+.chat-next { border: 0; border-radius: 6px; padding: 5px 9px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink); font: 500 13px/1.3 var(--font-sans); white-space: nowrap; cursor: pointer; }
+.chat-next span { color: var(--accent); font-variant-numeric: tabular-nums; }
+/* Words keep to a length the eye can follow back; tables, code and drawings use the room. */
+.chat-assistant-body > :is(p, ul, ol, blockquote, h4, h5) { max-width: 52em; }
 .chat-now { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px 4px; color: var(--ink-muted); font: 400 13px/1.3 var(--font-sans); }
 .chat-now-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-now-clock { flex: none; font-variant-numeric: tabular-nums; color: var(--chat-muted); }

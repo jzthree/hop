@@ -10732,6 +10732,20 @@ function saveAnswers() {
 const answerWatch = new Map();
 // Replies on a view, and what they were answered (lib/view-threads.js).
 const VIEW_THREADS_FILE = path.join(HOME_DIR, 'view-threads.json');
+// Messages their person starred in Chat, to find again: a line of each and where it is.
+const CHAT_STARS_FILE = path.join(HOME_DIR, 'chat-stars.json');
+const chatStarsFile = storeFile(CHAT_STARS_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
+const CHAT_STARS_MAX = 2000;
+let chatStarsCache = null;
+function loadChatStars() {
+    if (chatStarsCache) return chatStarsCache;
+    try { chatStarsCache = loadStoreFile(CHAT_STARS_FILE, 'items'); } catch (e) {
+        // None yet. A file that can't be read is left alone: nothing is saved over it.
+        if (e.code !== 'ENOENT') return { items: [], unreadable: true };
+        chatStarsCache = { items: [] };
+    }
+    return chatStarsCache;
+}
 const viewThreadsFile = storeFile(VIEW_THREADS_FILE, 'items', { writeWhole: (file, text) => writePrivateFile(file, text, 0o600) });
 let viewThreadsCache = null;
 function loadViewThreads() {
@@ -20955,7 +20969,7 @@ happens until someone clicks it.
                     const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
                     if (sinceRev) qs.set('rev', sinceRev);
                     if (before) qs.set('before', before);
-                    for (const k of ['after', 'find']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
+                    for (const k of ['after', 'find', 'at']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
                     const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
                     const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
                     res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -20978,6 +20992,13 @@ happens until someone clicks it.
                 const cfg = getEffectiveSessionConfig(resolved);
                 const probe = entry || (cfg ? { internalName: resolved, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
                 const tPath = probe ? resolveSessionTranscriptPathForSearch(resolved, probe, { whole: true }) : null;
+                if (typeof parsedUrl.query.at === 'string') {
+                    // Where a starred message is now: its line, whichever copy of the file this is.
+                    const cursor = tPath ? sessionChat.cursorAfterLine(tPath, Number(parsedUrl.query.at)) : null;
+                    res.writeHead(cursor ? 200 : 409, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify(cursor ? { ok: true, cursor } : { error: 'This conversation changed. Refresh to load its history.' }));
+                    return;
+                }
                 if (before) {
                     const page = sessionChat.readSessionChat(tPath, { agent: entry?.agent || undefined, before, limit });
                     const expired = page.expired || !page.transcriptFound;
@@ -21009,7 +21030,8 @@ happens until someone clicks it.
                     sinceRev,
                     limit
                 });
-                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}${pendingAsk?.dialog ? pendingAsk.dialog.sig + pendingAsk.dialog.options.map((o) => (o.checked ? 1 : 0)).join('') : ''}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}`;
+                const stars = loadChatStars().items.filter((s) => s.session === resolved);
+                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}${pendingAsk?.dialog ? pendingAsk.dialog.sig + pendingAsk.dialog.options.map((o) => (o.checked ? 1 : 0)).join('') : ''}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}|${stars.map((s) => s.id).join(',')}`;
                 if (sinceRev && sinceRev === stateSig) {
                     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify({ ok: true, rev: stateSig, unchanged: true }));
@@ -21038,6 +21060,7 @@ happens until someone clicks it.
                     older: fullData.older || null,
                     pendingAsk,
                     ...(trouble ? { trouble } : {}),
+                    ...(stars.length ? { stars: stars.map(({ session, ...s }) => s) } : {}),
                     queued: qList,
                     ...(qInfo.queuedCount ? { queuedCount: qInfo.queuedCount } : {})
                 }));
@@ -22954,6 +22977,36 @@ happens until someone clicks it.
                         releaseDeliveryLock(target, lock);
                         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
                     }
+                } catch (e) {
+                    reply(400, { error: e?.message || 'Invalid request' });
+                }
+            });
+            return;
+        }
+        if (parsedUrl.pathname === '/api/sessions/star' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 16384) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+                try {
+                    const { name, on, item } = JSON.parse(body || '{}');
+                    if (resolveActor(req) === 'agent') return reply(403, { error: "Stars are your person's" });
+                    if (!item || typeof item.id !== 'string' || !item.id || item.id.length > 200) return reply(400, { error: 'Which message?' });
+                    const remote = machines.parseRemote(name);
+                    if (remote) {
+                        const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/star', { name: remote.name, on, item }, resolveActor(req));
+                        return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: 'No answer from that machine' });
+                    }
+                    const target = resolveSessionInternalName(name, name);
+                    if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
+                    const store = loadChatStars();
+                    if (store.unreadable) return reply(500, { error: 'The stars file could not be read' });
+                    store.items = store.items.filter((s) => s.session !== target || s.id !== item.id);
+                    if (on) store.items.push({ session: target, id: item.id, kind: item.kind === 'user' ? 'user' : 'assistant', at: Number(item.at) || 0,
+                        text: String(item.text || '').replace(/\s+/g, ' ').trim().slice(0, 200), ...(Number.isSafeInteger(item.pos) ? { pos: item.pos } : {}) });
+                    if (store.items.length > CHAT_STARS_MAX) store.items = store.items.slice(-CHAT_STARS_MAX);
+                    chatStarsFile.save(store);
+                    reply(200, { ok: true });
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }

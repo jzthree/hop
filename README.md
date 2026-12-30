@@ -515,8 +515,10 @@ share with them. You can put a shared session in your folders. A
 the screen, the tile previews it and you can open Terminal or Chat. The
 screen is read-only. Type in the message box below it to send a labeled
 partner message. **You** sends directly from your hop. Choose one of your
-shared sessions to route replies there. The receiving hop can hold a new
-sender's first message for approval.
+shared sessions to route replies there. The first message from a
+partner waits for approval. One yes covers all their later messages to the
+sessions you share. Approve in a browser where you signed in yourself; the
+Mac app opens one for you.
 
 ### Answers to your questions
 

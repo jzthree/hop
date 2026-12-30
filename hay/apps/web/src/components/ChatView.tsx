@@ -15,7 +15,7 @@ import { isQueueChord } from "../utils/fullscreenChord";
 // Rich GUI / Chat view over an existing hop PTY session (local or linked machine).
 // Reads the normalized transcript from /api/sessions/chat (Claude Code, Codex,
 // Antigravity), groups consecutive thinking & tool steps into one live trail that
-// grows incrementally while active and auto-collapses to a single compact row
+// stays folded until opened and collapses to a single compact row
 // once settled, shows inline diffs and hop Views links, and sends prompts via
 // hop's queue-aware delivery (/api/sessions/send).
 
@@ -306,6 +306,23 @@ const mergeWorkItems = (items: WorkItem[]): MergedWorkItem[] => {
   return out;
 };
 
+// Use wall time from the first recorded work to the reply. Parallel tool
+// durations overlap, and the next user prompt can be much later.
+const foldedActivity = (items: WorkItem[], replyAt?: number) => {
+  const start = items[0]?.at;
+  const end = items.reduce((last, it) => {
+    const duration = it.kind === "assistant" ? 0 : it.durationMs ?? 0;
+    return Math.max(last, it.at > 0 ? it.at + duration : 0);
+  }, 0);
+  const elapsed = start > 0 ? Math.max(replyAt || 0, end) - start : 0;
+  const ms = elapsed || (items.length === 1 && items[0].kind !== "assistant" ? items[0].durationMs : 0);
+  if (!ms || ms < 0 || !Number.isFinite(ms)) return "Work details";
+  const seconds = Math.round(ms / 1000);
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  const duration = parts.map((n, i) => n ? n + ["h", "m", "s"][i] : "").filter(Boolean).join(" ");
+  return "Worked for " + (duration || "<1s");
+};
+
 const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
   const tools = items.filter((i): i is Extract<ChatItem, { kind: "tool" }> => i.kind === "tool");
   const thoughts = items.filter((i): i is Extract<ChatItem, { kind: "thinking" }> => i.kind === "thinking");
@@ -314,7 +331,7 @@ const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
     const steps = tools.length + thoughts.length;
     const label = `${updates} update${updates === 1 ? "" : "s"}` +
       (steps ? `, ${steps} step${steps === 1 ? "" : "s"}` : "");
-    return { label, preview: "", stepCount: 0 };
+    return { label, stepCount: 0 };
   }
   const last = items[items.length - 1];
   const thinkMs = thoughts.reduce((n, t) => n + (t.durationMs || 0), 0);
@@ -343,13 +360,7 @@ const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
     if (counts.other) parts.push(`${counts.other} tool${counts.other === 1 ? "" : "s"}`);
   }
 
-  const preview = tools.length === 0 && thoughts.length > 0
-    ? oneLinePreview(thoughts[thoughts.length - 1].text)
-    : isLive && last?.kind === "tool" && last.status === "running"
-      ? last.label
-      : "";
-
-  return { label: parts.join(" · ") || "Working", preview, stepCount: tools.length + (thoughts.length > 0 && tools.length > 0 ? thoughts.length : 0) };
+  return { label: parts.join(" · ") || "Working", stepCount: tools.length + (thoughts.length > 0 && tools.length > 0 ? thoughts.length : 0) };
 };
 
 const diffLines = (patch: string) => {
@@ -579,23 +590,21 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
 
 const ActivityCluster = ({
   items,
+  replyAt,
   isLive,
   onOpenView
 }: {
   items: WorkItem[];
+  replyAt?: number;
   isLive: boolean;
   onOpenView?: (s: string, n: string) => void;
 }) => {
-  // null = automatic: open and incrementally growing while live, auto-collapses to ONE row when settled.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [open, setOpen] = useState(false);
   const [allSteps, setAllSteps] = useState(false);
   const wasLiveRef = useRef(isLive);
 
   useEffect(() => {
-    // When live work settles, return to automatic 1-row collapsed state unless user pinned it after settling.
-    if (wasLiveRef.current && !isLive) {
-      setUserOpen(null);
-    }
+    if (wasLiveRef.current && !isLive) setOpen(false);
     wasLiveRef.current = isLive;
   }, [isLive]);
 
@@ -604,7 +613,7 @@ const ActivityCluster = ({
   const hasRunning = isLive || items.some((i) => i.kind === "tool" && i.status === "running");
   const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
   const status = hasRunning ? "running" : errors ? "error" : "done";
-  const open = userOpen ?? isLive;
+  const label = open ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
   const soloThinking = merged.length === 1 && merged[0].kind === "thinking";
   const earlierSteps = isLive && !allSteps && merged.length > 6 ? merged.length - 5 : 0;
   const soloTool = merged.length === 1 && merged[0].kind === "tool" ? merged[0] : null;
@@ -629,20 +638,18 @@ const ActivityCluster = ({
       <button
         type="button"
         className="chat-activity-row"
+        aria-label={!open && errors ? label + ", step failed" : undefined}
         aria-expanded={open}
-        onClick={() => setUserOpen(!open)}
+        onClick={() => setOpen(!open)}
       >
         <ChatIcon name="right" />
         {hasRunning && <span className="chat-tool-dot st-running" aria-hidden="true" />}
         <span className="chat-activity-summary">
-          <span className="chat-activity-label" title={summary.label}>{summary.label}</span>
-          {!open && summary.preview && !soloTool && (
-            <span className="chat-row-preview"> — {summary.preview}</span>
-          )}
+          <span className="chat-activity-label">{label}</span>
         </span>
-        {errors > 0 && <span className="chat-errors">{errors} failed</span>}
-        {soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
-        {summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
+        {errors > 0 && <span className="chat-errors">{open ? errors + " failed" : "Step failed"}</span>}
+        {open && soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
+        {open && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
       </button>
 
       {open && (
@@ -1311,11 +1318,13 @@ export const ChatView = ({
           <ToolRow key={it.id} tool={it} live={it.status === "running"} review onOpenView={onOpenView} />
         ));
       }
+      const next = grouped[idx + 1];
       const liveHere = tailIsLiveActivity && idx === grouped.length - 1;
       return (
         <ActivityCluster
           key={entry.id}
           items={entry.items}
+          replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
           isLive={liveHere}
           onOpenView={onOpenView}
         />

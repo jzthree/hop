@@ -53,12 +53,13 @@ describe("ChatView", () => {
     const activityRows = container.querySelectorAll(".chat-activity-row");
     expect(activityRows).toHaveLength(1);
     expect(activityRows[0]).toHaveAttribute("aria-expanded", "false");
-    expect(activityRows[0].textContent).toMatch(/Thought ×2 · 1\.6s · Read 1 · Edited 1/);
+    expect(activityRows[0].textContent).toBe("Worked for 3s");
     expect(screen.queryByText("Inspecting app.js first.")).not.toBeInTheDocument();
 
     // Clicking the single row expands the full trail (tools + inline diffs + expandable thoughts)
     fireEvent.click(activityRows[0]);
     expect(activityRows[0]).toHaveAttribute("aria-expanded", "true");
+    expect(activityRows[0]).toHaveTextContent("Thought ×2 · 1.6s · Read 1 · Edited 1");
     expect(screen.getByText("Edit src/app.js")).toBeInTheDocument();
     expect(screen.getByText("+ const x = 2;")).toBeInTheDocument();
 
@@ -116,7 +117,7 @@ describe("ChatView", () => {
     rerender(chat(18));
     expect(draft).toHaveValue("Later");
     expect(container.querySelector<HTMLElement>(".chat-view")?.style.getPropertyValue("--chat-size")).toBe("18px");
-    fireEvent.click(screen.getByRole("button", { name: /Check files/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Work details" }));
     const codes = container.querySelectorAll("pre code");
     expect(codes.length).toBe(2);
     for (const code of codes) expect(code.textContent).toBe(command);
@@ -219,7 +220,7 @@ describe("ChatView", () => {
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it("grows thoughts incrementally while live and auto-collapses to one row when finished", async () => {
+  it("starts folded, streams on request and folds again when finished", async () => {
     const live1: ChatSnapshot = {
       ...SAMPLE,
       phase: "working",
@@ -265,7 +266,10 @@ describe("ChatView", () => {
       />
     );
 
-    // While live: thought is expanded automatically and shows streaming text
+    const trail = await screen.findByRole("button", { name: "Working…" });
+    expect(trail).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/checking state machine/)).toBeNull();
+    fireEvent.click(trail);
     await waitFor(() => {
       expect(screen.getByText(/Step 1: checking state machine\./)).toBeInTheDocument();
     });
@@ -283,6 +287,7 @@ describe("ChatView", () => {
     });
     const row = container.querySelector(".chat-activity-row");
     expect(row).toHaveAttribute("aria-expanded", "false");
+    expect(row?.textContent).toBe("Worked for 2s");
     expect(container.querySelectorAll(".chat-activity-row")).toHaveLength(1);
     expect(container.querySelector(".chat-think-live")).toBeNull();
   });
@@ -478,18 +483,33 @@ describe("Reading a conversation", () => {
 
   it("keeps the latest update and all unmarked replies, folds earlier updates with the work and keeps failures and views visible", () => {
     const { container } = show();
-    const trail = screen.getByRole("button", { name: /2 updates, 2 steps/ });
-    expect(trail).toHaveTextContent("1 failed");
+    const trail = screen.getByRole("button", { name: "Work details, step failed" });
+    expect(trail).not.toHaveTextContent(/updates|steps|1 failed/);
     expect(screen.getByText("run.html")).toBeVisible();
     expect(screen.getByText("Validating the fix.")).toBeVisible();
     expect(screen.getByText("A separate result.")).toBeVisible();
     expect(screen.queryByText("Retrying with the cache.")).toBeNull();
     fireEvent.click(trail);
+    expect(trail).toHaveTextContent("2 updates, 2 steps");
+    expect(trail).toHaveTextContent("1 failed");
     expect(screen.getByText("Retrying with the cache.")).toBeVisible();
     expect(screen.getByText("Run first build")).toBeVisible();
     fireEvent.click(screen.getByRole("radio", { name: "Replies" }));
     expect(container.querySelectorAll(".chat-msg.assistant")).toHaveLength(5);
     expect(screen.queryByText("Run first build")).toBeNull();
+  });
+
+  it("uses elapsed time for overlapping tools and excludes the wait for the next prompt", () => {
+    const tool = { kind: "tool", name: "Run", label: "Run checks", status: "done" } as const;
+    const { container } = show({ ...conversation, items: [
+      { ...tool, id: "x", at: 1000, durationMs: 60000 },
+      { ...tool, id: "y", at: 11000, durationMs: 55000 },
+      { id: "u", at: 700000, kind: "user", text: "Next" },
+      { ...tool, id: "z", at: 0, durationMs: 3661000 }
+    ] });
+    const rows = container.querySelectorAll(".chat-activity-row");
+    expect(rows[0].textContent).toBe("Worked for 1m 5s");
+    expect(rows[1].textContent).toBe("Worked for 1h 1m 1s");
   });
 
   it("never folds a last update across another prompt", () => {
@@ -737,7 +757,7 @@ describe("Session modes and reading history", () => {
     const { container } = show("demo", data);
     expect(screen.getByText("Both").tagName).toBe("DD");
     expect(screen.getByRole("table")).toHaveTextContent("TaskOneTwo");
-    fireEvent.click(screen.getByRole("button", { name: /Checked/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Worked for/ }));
     expect(screen.getByText("Source dir")).toBeVisible();
     expect(screen.getByText("Running jobs")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));

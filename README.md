@@ -167,7 +167,7 @@ Switch between **Terminal** and **Chat** in the session header. The session stay
 
 - **Chapters** lists your prompts in order, with reply previews and a marker for your current place. Choose a prompt to jump to that exchange. Agent messages and check-backs stay in the conversation with their own labels.
 - Scroll toward the top to load older messages in place. **Load earlier messages** also works from the keyboard and inside Chapters or Find. **Latest** or **New activity** takes you back to the live conversation.
-- **All** folds earlier progress updates into expandable activity. Failed steps and published Views stay visible. **Replies** shows messages and updates without tools.
+- **All** folds work into one row. Open **Working…** or **Worked for** to see earlier progress updates, tools and step counts. Elapsed time starts at the first recorded activity. Failure indicators and published Views stay visible. **Replies** shows messages and updates without tools.
 - **Edits** shows the changes the agent recorded, with filenames, line counts and expandable diffs. If the recent messages have no edits, Chat checks up to three earlier pages. Use **Load earlier messages** to go farther back. Changes made through shell commands may have no recorded diff. Look in **All** for the command.
 - Open **Find** (⌘F or Ctrl+F with Chat focused) to jump to a recent prompt or search the loaded messages. Use **Only mine** to focus on your prompts and their replies when other sessions have also sent messages. Choose a match with ↑, ↓ and Enter. Matches inside folded updates open in **Replies**.
 - Long replies open at the beginning. If a reply has three or more headings, use the sections menu beside the agent name to jump within it.

@@ -113,6 +113,15 @@ const checkChat = async (browser) => {
     return y > 35 && y < 90;
   });
   await seesSection();
+  for (const name of ["Full timeline", "Conversation"]) {
+    await page.getByRole("radio", { name, exact: true }).click();
+    await seesSection();
+  }
+  await page.getByRole("button", { name: "Monitor agent activity" }).click();
+  await page.getByRole("complementary", { name: "Agent activity" }).waitFor();
+  await seesSection();
+  await page.getByRole("button", { name: "Close activity pane" }).click();
+  await seesSection();
   for (const width of [900, 390, 1280]) {
     await page.setViewportSize({ width, height: 720 });
     await page.locator(width >= 1100 ? ".chat-view.in-session" : ".chat-view.sheet").waitFor();
@@ -137,6 +146,12 @@ const checkChat = async (browser) => {
   await page.locator('[data-chat-id="earlier"]').waitFor({ state: "attached" });
   assert.equal(olderLoads, 1);
   assert.ok(Math.abs(await question.evaluate((row) => row.getBoundingClientRect().top) - before) < 2);
+  const run = page.locator(".chat-run-head");
+  assert.equal(await run.getAttribute("aria-expanded"), "false");
+  await run.click();
+  await page.locator('[data-chat-id="automatic"]').waitFor();
+  await run.click();
+  assert.equal(await page.locator('[data-chat-id="automatic"]').count(), 0);
   await page.getByRole("button", { name: "Chapters" }).click();
   const chapters = page.getByRole("listbox", { name: "Jump to chapter" });
   assert.equal(await chapters.getByRole("option").count(), 2);

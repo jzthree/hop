@@ -3,19 +3,21 @@ import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
 import { chatDiffLine, chatParts, chatText } from "../utils/chatData";
 import { hasMore, opensBriefly, replyParts } from "../utils/chatReply";
+import { activitySummary, addressed, conversation, personalPrompt, promptParts, viewLinks, type AgentRun } from "../utils/chatTimeline";
+import { defaultTimeline, saveTimeline, useChatVisit, type ChatFilter } from "../utils/chatVisit";
 import { useChatDraft } from "../utils/chatDraft";
 import { SessionModeSwitch } from "./SessionMode";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { ChatFind, chatTime, personalPrompt, promptParts, revealMessage, type ChatJump } from "./ChatFind";
+import { ChatFind, chatTime, revealMessage, type ChatJump } from "./ChatFind";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
 
 // Rich GUI / Chat view over an existing hop PTY session (local or linked machine).
 // Reads the normalized transcript from /api/sessions/chat (Claude Code, Codex,
 // Antigravity), groups consecutive thinking & tool steps into one live trail that
-// grows incrementally while active and auto-collapses to a single compact row
+// stays folded until opened and collapses to a single compact row
 // once settled, shows inline diffs and hop Views links, and sends prompts via
 // hop's queue-aware delivery (/api/sessions/send).
 
@@ -60,7 +62,6 @@ export type ChatSnapshot = {
   queuedCount?: number;
 };
 
-type ChatFilter = "all" | "replies" | "edits";
 type Reply = Extract<ChatItem, { kind: "assistant" }>;
 type WorkItem = Extract<ChatItem, { kind: "thinking" | "tool" }> | Reply;
 type MergedWorkItem =
@@ -93,6 +94,7 @@ type Props = {
 
 type GroupedEntry =
   | { kind: "message"; item: Extract<ChatItem, { kind: "user" | "assistant" }> }
+  | AgentRun
   | { kind: "activity"; id: string; items: WorkItem[] };
 
 const AGENT_LABEL: Record<string, string> = {
@@ -105,6 +107,7 @@ const icons = {
   right: "M9 5l7 7-7 7",
   find: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21",
   chapters: "M4 5v14M9 5h11M9 12h8M9 19h10",
+  monitor: "M3 4h18v16H3zM14 4v16M6 9h5M6 13h4",
   copy: "M9 9h11v12H9zM15 6V3H4v12h2",
   check: "M4 12l5 5L20 6",
   send: "M12 20V4m-7 7 7-7 7 7",
@@ -259,23 +262,25 @@ const oneLinePreview = (text: string, max = 96) => {
 
 // Keep the latest update visible until another message from the agent
 // follows. Never fold an unmarked reply or reach across a new prompt.
-const groupItems = (items: ChatItem[], foldUpdates: boolean, pausedAt: string | null): GroupedEntry[] => {
+const groupItems = (items: (ChatItem | AgentRun)[], foldUpdates: boolean, pausedAt: string | null): GroupedEntry[] => {
   const folded = new Set<ChatItem>();
   if (foldUpdates) {
     let laterReply = false;
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
       // Don't fold the update someone stopped to read as a new one arrives.
-      if (it.kind === "user" || it.id === pausedAt) laterReply = false;
+      if (it.kind === "user" || it.kind === "run" || it.id === pausedAt) laterReply = false;
       if (it.kind === "assistant") {
-        if (it.progress && laterReply) folded.add(it);
+        if (it.progress && laterReply && !addressed(it)) folded.add(it);
         laterReply = true;
       }
     }
   }
   const out: GroupedEntry[] = [];
   for (const item of items) {
-    if (item.kind === "thinking" || item.kind === "tool" || (item.kind === "assistant" && folded.has(item))) {
+    if (item.kind === "run") {
+      out.push(item);
+    } else if (item.kind === "thinking" || item.kind === "tool" || (item.kind === "assistant" && folded.has(item))) {
       const prev = out[out.length - 1];
       if (prev && prev.kind === "activity") prev.items.push(item);
       else out.push({ kind: "activity", id: item.id, items: [item] });
@@ -284,6 +289,16 @@ const groupItems = (items: ChatItem[], foldUpdates: boolean, pausedAt: string | 
     }
   }
   return out;
+};
+
+// The same transcript entry can be a message in one mode and part of a
+// folded run or work trail in another.
+const entryFor = (entries: GroupedEntry[], id: string) => entries.find((e) =>
+  e.kind === "message" ? e.item.id === id : e.items.some((it) => it.id === id));
+const rowFor = (feed: HTMLElement, entry?: GroupedEntry) => {
+  if (!entry) return;
+  const id = entry.kind === "message" ? entry.item.id : entry.id;
+  return Array.from(feed.children).find((r) => r.getAttribute("data-chat-id") === id || r.getAttribute("data-run-id") === id);
 };
 
 /** Merge adjacent thinking items inside an activity trail so live reasoning grows in one box. */
@@ -306,6 +321,23 @@ const mergeWorkItems = (items: WorkItem[]): MergedWorkItem[] => {
   return out;
 };
 
+// Use wall time from the first recorded work to the reply. Parallel tool
+// durations overlap, and the next user prompt can be much later.
+const foldedActivity = (items: WorkItem[], replyAt?: number) => {
+  const start = items[0]?.at;
+  const end = items.reduce((last, it) => {
+    const duration = it.kind === "assistant" ? 0 : it.durationMs ?? 0;
+    return Math.max(last, it.at > 0 ? it.at + duration : 0);
+  }, 0);
+  const elapsed = start > 0 ? Math.max(replyAt || 0, end) - start : 0;
+  const ms = elapsed || (items.length === 1 && items[0].kind !== "assistant" ? items[0].durationMs : 0);
+  if (!ms || ms < 0 || !Number.isFinite(ms)) return "Work details";
+  const seconds = Math.round(ms / 1000);
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  const duration = parts.map((n, i) => n ? n + ["h", "m", "s"][i] : "").filter(Boolean).join(" ");
+  return "Worked for " + (duration || "<1s");
+};
+
 const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
   const tools = items.filter((i): i is Extract<ChatItem, { kind: "tool" }> => i.kind === "tool");
   const thoughts = items.filter((i): i is Extract<ChatItem, { kind: "thinking" }> => i.kind === "thinking");
@@ -314,7 +346,7 @@ const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
     const steps = tools.length + thoughts.length;
     const label = `${updates} update${updates === 1 ? "" : "s"}` +
       (steps ? `, ${steps} step${steps === 1 ? "" : "s"}` : "");
-    return { label, preview: "", stepCount: 0 };
+    return { label, stepCount: 0 };
   }
   const last = items[items.length - 1];
   const thinkMs = thoughts.reduce((n, t) => n + (t.durationMs || 0), 0);
@@ -343,13 +375,7 @@ const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
     if (counts.other) parts.push(`${counts.other} tool${counts.other === 1 ? "" : "s"}`);
   }
 
-  const preview = tools.length === 0 && thoughts.length > 0
-    ? oneLinePreview(thoughts[thoughts.length - 1].text)
-    : isLive && last?.kind === "tool" && last.status === "running"
-      ? last.label
-      : "";
-
-  return { label: parts.join(" · ") || "Working", preview, stepCount: tools.length + (thoughts.length > 0 && tools.length > 0 ? thoughts.length : 0) };
+  return { label: parts.join(" · ") || "Working", stepCount: tools.length + (thoughts.length > 0 && tools.length > 0 ? thoughts.length : 0) };
 };
 
 const diffLines = (patch: string) => {
@@ -559,7 +585,7 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
         )}
       </div>
       <div className={"prose chat-assistant-body" + (!item.progress && !aside && opensBriefly(item.markdown) ? " leads" : "")}>
-        {awaiting && parts.ask && !item.progress ? <>
+        {awaiting && parts.ask ? <>
           {parts.before && <ChatContent source={parts.before} markdown />}
           <div className="chat-for-you" role="note" aria-label="Question for you"><ChatContent source={parts.ask} markdown /></div>
           {parts.after.trim() && <ChatContent source={parts.after} markdown />}
@@ -579,23 +605,23 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
 
 const ActivityCluster = ({
   items,
+  replyAt,
   isLive,
+  detailed,
   onOpenView
 }: {
   items: WorkItem[];
+  replyAt?: number;
   isLive: boolean;
+  detailed?: boolean;
   onOpenView?: (s: string, n: string) => void;
 }) => {
-  // null = automatic: open and incrementally growing while live, auto-collapses to ONE row when settled.
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const [open, setOpen] = useState(false);
   const [allSteps, setAllSteps] = useState(false);
   const wasLiveRef = useRef(isLive);
 
   useEffect(() => {
-    // When live work settles, return to automatic 1-row collapsed state unless user pinned it after settling.
-    if (wasLiveRef.current && !isLive) {
-      setUserOpen(null);
-    }
+    if (wasLiveRef.current && !isLive) setOpen(false);
     wasLiveRef.current = isLive;
   }, [isLive]);
 
@@ -604,45 +630,31 @@ const ActivityCluster = ({
   const hasRunning = isLive || items.some((i) => i.kind === "tool" && i.status === "running");
   const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
   const status = hasRunning ? "running" : errors ? "error" : "done";
-  const open = userOpen ?? isLive;
+  const label = open || detailed ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
   const soloThinking = merged.length === 1 && merged[0].kind === "thinking";
   const earlierSteps = isLive && !allSteps && merged.length > 6 ? merged.length - 5 : 0;
   const soloTool = merged.length === 1 && merged[0].kind === "tool" ? merged[0] : null;
 
   // Hoist any hop view deliverables published inside tools so they stay 1 click away even when folded.
-  const hoistedViews = useMemo(() => {
-    const seen = new Set<string>();
-    const out: ChatViewLink[] = [];
-    for (const it of items) {
-      if (it.kind === "thinking" || !it.views?.length) continue;
-      for (const v of it.views) {
-        if (seen.has(v.href)) continue;
-        seen.add(v.href);
-        out.push(v);
-      }
-    }
-    return out;
-  }, [items]);
+  const hoistedViews = useMemo(() => viewLinks(items), [items]);
 
   return (
-    <div className={"chat-activity st-" + status + (open ? " open" : " folded") + (isLive ? " live" : "")}>
+    <div className={"chat-activity st-" + status + (open ? " open" : " folded") + (isLive ? " live" : "")} data-chat-id={items[0]?.id}>
       <button
         type="button"
         className="chat-activity-row"
+        aria-label={!open && errors ? label + ", step failed" : undefined}
         aria-expanded={open}
-        onClick={() => setUserOpen(!open)}
+        onClick={() => setOpen(!open)}
       >
         <ChatIcon name="right" />
         {hasRunning && <span className="chat-tool-dot st-running" aria-hidden="true" />}
         <span className="chat-activity-summary">
-          <span className="chat-activity-label" title={summary.label}>{summary.label}</span>
-          {!open && summary.preview && !soloTool && (
-            <span className="chat-row-preview"> — {summary.preview}</span>
-          )}
+          <span className="chat-activity-label">{label}</span>
         </span>
-        {errors > 0 && <span className="chat-errors">{errors} failed</span>}
-        {soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
-        {summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
+        {errors > 0 && <span className="chat-errors">{open ? errors + " failed" : "Step failed"}</span>}
+        {open && soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
+        {open && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
       </button>
 
       {open && (
@@ -726,6 +738,80 @@ const UserMessage = ({ item, readOnly, expanded, onToggle }: {
   );
 };
 
+const FailedSteps = ({ count }: { count: number }) => count > 0
+  ? <span className="chat-errors">{count} step{count === 1 ? "" : "s"} failed</span> : null;
+
+const AgentActivity = ({ run, live, open, onToggle, onOpenView, children }: {
+  run: AgentRun; live: boolean; open: boolean; onToggle: () => void; onOpenView: Props["onOpenView"]; children: ReactNode;
+}) => {
+  const summary = useMemo(() => activitySummary(run.items), [run]);
+  const views = useMemo(() => viewLinks(run.items), [run]);
+  return (
+    <div className="chat-run" data-run-id={run.id}>
+      <button type="button" className="chat-run-head" aria-expanded={open} onClick={onToggle}>
+        <ChatIcon name="right" />
+        <span className="chat-run-title">
+          {live && <span className="chat-working-dot" />}
+          {live ? "Agent working" : "Agent activity"}{summary.duration && " · " + summary.duration}
+        </span>
+        <span className="chat-run-counts">{summary.counts}</span>
+        <FailedSteps count={summary.errors} />
+        {!open && summary.result && <span className="chat-run-preview">{summary.result}</span>}
+        {!open && live && summary.live && summary.live !== summary.result &&
+          <span className="chat-run-preview live">{summary.live}</span>}
+      </button>
+      {!open && views.length > 0 && <div className="chat-views-strip compact">
+        {views.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} />)}
+      </div>}
+      {open && <div className="chat-run-body">{children}</div>}
+    </div>
+  );
+};
+
+// The observer shares the feed's data. It can follow new work while the
+// reader stays on a different part of the conversation.
+const ActivityMonitor = memo(({ items, working, agent, onOpenView, onClose }: {
+  items: ChatItem[]; working: boolean; agent: string; onOpenView: Props["onOpenView"]; onClose: () => void;
+}) => {
+  const list = useRef<HTMLDivElement>(null);
+  const [following, setFollowing] = useState(true);
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const work = useMemo(() => {
+    let automated = false;
+    return items.filter((it) => {
+      if (it.kind === "user") automated = !personalPrompt(it);
+      return automated || it.kind === "tool" || it.kind === "thinking" || (it.kind === "assistant" && it.progress);
+    });
+  }, [items]);
+  useLayoutEffect(() => {
+    if (following && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [work, following]);
+  return (
+    <aside className="chat-monitor" aria-label="Agent activity">
+      <header><strong>Agent activity</strong>
+        {!following && <button type="button" className="chat-fold-btn" onClick={() => setFollowing(true)}>Latest</button>}
+        <button type="button" className="chat-term-btn" aria-label="Close activity pane" onClick={onClose}>×</button>
+      </header>
+      <div className="chat-monitor-list" ref={list} tabIndex={0} onScroll={(e) => {
+        const el = e.currentTarget;
+        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 2);
+      }}>
+        {!work.length && <p>No agent activity yet.</p>}
+        {work.map((item, i) => {
+          if (item.kind === "tool") return <ToolRow key={item.id} tool={item} live={item.status === "running"} onOpenView={onOpenView} />;
+          if (item.kind === "thinking") return <ThinkingStep key={item.id} item={{ ...item, count: 1 }} solo={false} live={working && i === work.length - 1} />;
+          if (item.kind === "assistant") return <ReplyMessage key={item.id} item={item} agent={agent} onOpenView={onOpenView} />;
+          return <UserMessage key={item.id} item={item} readOnly expanded={expanded.has(item.id)} onToggle={() => {
+            const next = new Set(expanded);
+            if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+            setExpanded(next);
+          }} />;
+        })}
+      </div>
+    </aside>
+  );
+});
+
 export const ChatView = ({
   session,
   sessionLabel,
@@ -751,10 +837,16 @@ export const ChatView = ({
   const [earlier, setEarlier] = useState<"ready" | "loading" | "failed">("ready");
   const loadingEarlier = useRef(false);
   const editPages = useRef(0);
+  const contextPages = useRef(0);
   const hasHistory = useRef(false);
   const previousScroll = useRef(0);
   const requestNumber = useRef(0);
-  const [filter, setFilter] = useState<ChatFilter>("all");
+  const visitKey = (readFrom ? "partner:" : "session:") + session;
+  const [filter, setFilter] = useState<ChatFilter>(() => defaultTimeline(visitKey));
+  const timeline = filter === "conversation" || filter === "full";
+  const [monitor, setMonitor] = useState(false);
+  const closeMonitor = useCallback(() => setMonitor(false), []);
+  const [openRuns, setOpenRuns] = useState(() => new Set<string>());
   const [expandedPrompts, setExpandedPrompts] = useState(() => new Set<string>());
   const [finding, setFinding] = useState<false | "find" | "chapters">(false);
   const [chapter, setChapter] = useState("");
@@ -786,6 +878,8 @@ export const ChatView = ({
   const feedWidth = useRef(0);
   const position = useRef<ReturnType<typeof readingPosition>>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const { active, arrive, recap, dismiss } = useChatVisit(visitKey, hidden, timeline && pausedAt === null, snap, feedRef);
+  useLayoutEffect(() => { if (initial && active) arrive(initial); }, [initial, active, arrive]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -842,7 +936,7 @@ export const ChatView = ({
     // Prepending can merge the first activity group. Prefer a message
     // whose key survives the merge, even if it sits just below that group.
     const row = Array.from(feed.children).find((el) =>
-      el.matches(prepending ? ".chat-msg, .chat-tool-row" : ".chat-msg, .chat-activity, .chat-tool-row") &&
+      el.matches(prepending ? ".chat-msg, .chat-tool-row" : ".chat-msg, .chat-activity, .chat-tool-row, .chat-run") &&
       el.getBoundingClientRect().bottom > top);
     if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
   }, []);
@@ -855,6 +949,7 @@ export const ChatView = ({
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d: ChatSnapshot) => {
         if (!d || request !== requestNumber.current) return;
+        arrive(d);
         if (typeof d.rev === "string") revRef.current = d.rev;
         if (!d.unchanged) {
           rememberRow();
@@ -877,7 +972,7 @@ export const ChatView = ({
         setFailed(false);
       })
       .catch(() => { if (request === requestNumber.current) setFailed(true); });
-  }, [session, limit, readFrom, rememberRow]);
+  }, [session, limit, readFrom, rememberRow, arrive]);
 
   const serverQueued = useMemo(() => {
     if (Array.isArray(snap?.queued)) return normalizeQueued(snap.queued) ?? [];
@@ -912,7 +1007,7 @@ export const ChatView = ({
   const effectivePollMs = !readFrom && (isWorking || hasQueued) ? Math.min(pollMs, 750) : pollMs;
 
   useEffect(() => {
-    if (initial || hidden) return;
+    if (initial || !active) return;
     let stopped = false;
     let id: number;
     const poll = async (immediate = false) => {
@@ -921,7 +1016,7 @@ export const ChatView = ({
     };
     void poll(true);
     return () => { stopped = true; window.clearTimeout(id); requestNumber.current++; };
-  }, [load, initial, effectivePollMs, hidden, limit]);
+  }, [load, initial, effectivePollMs, active, limit]);
 
   const transcript = useMemo(() => {
     const base = (snap?.items ?? []).map((it) => {
@@ -940,18 +1035,20 @@ export const ChatView = ({
     return transcript;
   }, [transcript, filter]);
 
-  const grouped = useMemo(() => groupItems(items, filter === "all", pausedAt), [items, filter, pausedAt]);
+  const entries = useMemo(() => filter === "conversation" ? conversation(items) : items, [items, filter]);
+  const grouped = useMemo(() => groupItems(entries, filter === "conversation", pausedAt), [entries, filter, pausedAt]);
 
   // Tail cluster is live when it sits at the very end while the agent is still working or a tool is still running.
   const lastEntry = grouped[grouped.length - 1];
   const tailIsLiveActivity =
-    filter === "all" &&
-    lastEntry?.kind === "activity" &&
+    timeline && !ask &&
+    (lastEntry?.kind === "activity" || lastEntry?.kind === "run") &&
     (isWorking || lastEntry.items.some((i) => i.kind === "tool" && i.status === "running"));
 
   const tailId = items[items.length - 1]?.id ?? "";
-  const readyItem = filter === "edits" || (!isWorking && lastEntry?.kind === "message" &&
-    lastEntry.item.kind === "assistant" && !lastEntry.item.progress) ? tailId : null;
+  const lastAnswer = lastEntry?.kind === "run" ? grouped[grouped.length - 2] : lastEntry;
+  const readyItem = filter === "edits" ? tailId : !isWorking && !ask && lastAnswer?.kind === "message" &&
+    lastAnswer.item.kind === "assistant" && !lastAnswer.item.progress ? lastAnswer.item.id : null;
   const jumpBottom = useCallback(() => {
     setPausedAt(null);
     if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
@@ -972,7 +1069,7 @@ export const ChatView = ({
         let row = feed.lastElementChild;
         if (filter === "edits") {
           while (row && !row.matches(".chat-tool-row")) row = row.previousElementSibling;
-        }
+        } else if (row?.matches(".chat-run")) row = row.previousElementSibling;
         if (row?.matches(".chat-msg.assistant, .chat-tool-row")) {
           const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top;
           if (offset < 0) {
@@ -985,21 +1082,27 @@ export const ChatView = ({
           }
         }
       }
-    } else if (saved && feed.contains(saved.row)) {
-      feed.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
+    } else if (saved) {
+      if (feed.contains(saved.row)) feed.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
+      else {
+        const id = saved.row.getAttribute("data-chat-id") ?? saved.row.getAttribute("data-run-id");
+        const row = id && rowFor(feed, entryFor(grouped, id));
+        if (row) feed.scrollTop += row.getBoundingClientRect().top - Math.max(saved.top, feed.getBoundingClientRect().top);
+      }
     }
     previousScroll.current = feed.scrollTop;
-  }, [snap, items, pausedAt, tailId, readyItem, filter]);
+  }, [snap, items, pausedAt, tailId, readyItem, filter, grouped]);
 
   const selectFilter = (next: ChatFilter) => {
     if (next === filter) return;
+    saveTimeline(visitKey, next);
     if (next === "edits") editPages.current = 0;
     setDestination(null);
     const feed = feedRef.current;
     if (feed && pausedAt !== null && next !== "edits" && filter !== "edits") {
       const top = feed.getBoundingClientRect().top;
       const row = Array.from(feed.children).find((el) =>
-        el.matches(".chat-msg:not(.progress)") && el.getBoundingClientRect().bottom > top);
+        el.matches(".chat-msg, .chat-run, .chat-activity") && el.getBoundingClientRect().bottom > top);
       if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
     } else {
       openedItem.current = null;
@@ -1026,8 +1129,13 @@ export const ChatView = ({
   const goToMessage = (jump: ChatJump) => {
     setFinding(false);
     const { item } = jump;
-    if (filter === "edits" || (item.kind === "assistant" && item.progress)) setFilter("replies");
-    if (jump.query || (item.kind === "assistant" && !item.progress)) setExpandedPrompts((prev) => new Set(prev).add(item.id));
+    if (entryFor(grouped, item.id)?.kind === "run") setOpenRuns((prev) => new Set(prev).add(item.id));
+    else if (filter === "edits" || (filter === "conversation" && item.kind === "assistant" && item.progress)) setFilter("replies");
+    if (jump.query || (item.kind === "assistant" && !item.progress)) setExpandedPrompts((prev) => {
+      const next = new Set(prev).add(item.id);
+      next.delete("full:" + item.id);
+      return next;
+    });
     setDestination(jump);
   };
 
@@ -1112,15 +1220,17 @@ export const ChatView = ({
     }
   } : undefined;
 
-  // Empty filters have no scroll range. Look back a few pages for the
-  // latest file change, leaving longer searches under the reader's control.
-  const seekEdit = filter === "edits" && !items.length && !!snap?.older && !readFrom &&
-    !!loadEarlier && earlier === "ready" && editPages.current < 3;
+  // A whole page of background work can shrink to a single row. Look for
+  // the last exchange, with the same bound as looking for the last edit.
+  const canSeek = !!snap?.older && !readFrom && !!loadEarlier && earlier === "ready";
+  const seekEdit = canSeek && filter === "edits" && !items.length && editPages.current < 3;
+  const seekContext = canSeek && filter === "conversation" && contextPages.current < 3 &&
+    grouped.some((e) => e.kind === "run") && !grouped.some((e) => e.kind === "message" && e.item.kind === "user");
   useEffect(() => {
-    if (!seekEdit || hidden || loadingEarlier.current) return;
-    editPages.current++;
+    if ((!seekEdit && !seekContext) || !active || loadingEarlier.current) return;
+    if (seekEdit) editPages.current++; else contextPages.current++;
     void loadEarlier?.();
-  }, [seekEdit, hidden, loadEarlier]);
+  }, [seekEdit, seekContext, active, loadEarlier]);
 
   const noteQuestion = useCallback(() => {
     const feed = feedRef.current;
@@ -1300,40 +1410,88 @@ export const ChatView = ({
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   }), []);
-  const rows = useMemo(() => {
-    const isOwn = (e: GroupedEntry) => e.kind === "message" && e.item.kind === "user" && personalPrompt(e.item);
-    const lastOwn = grouped.reduce((at, e, i) => isOwn(e) ? i : at, -1);
-    let aside = false;
-    return grouped.map((entry, idx) => {
-    if (entry.kind === "activity") {
-      if (filter === "edits") {
-        return entry.items.map((it) => it.kind === "tool" && (
-          <ToolRow key={it.id} tool={it} live={it.status === "running"} review onOpenView={onOpenView} />
-        ));
-      }
-      const liveHere = tailIsLiveActivity && idx === grouped.length - 1;
-      return (
-        <ActivityCluster
-          key={entry.id}
-          items={entry.items}
-          isLive={liveHere}
-          onOpenView={onOpenView}
-        />
-      );
-    }
-    const it = entry.item;
-    if (it.kind === "user") {
-      aside = !personalPrompt(it);
-      return <UserMessage key={it.id} item={it} readOnly={!!readFrom} expanded={expandedPrompts.has(it.id)}
-        onToggle={() => togglePrompt(it.id)} />;
-    }
-    return (
-      <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={aside} awaiting={!readFrom && idx > lastOwn}
-        folded={idx < grouped.length - 1 && !expandedPrompts.has(it.id)} onToggle={idx < grouped.length - 1 ? () => togglePrompt(it.id) : undefined}
-        onOpenView={onOpenView} onSectionJump={updatePosition} />
-    );
+  const toggledRun = useRef(false);
+  const toggleRun = useCallback((run: AgentRun) => {
+    toggledRun.current = true;
+    setOpenRuns((prev) => {
+      const next = new Set(prev);
+      // Use a member, since loading older messages can extend the run at
+      // either end and change the key of its first row.
+      if (run.items.some((i) => prev.has(i.id))) run.items.forEach((i) => next.delete(i.id));
+      else next.add(run.items[run.items.length - 1].id);
+      return next;
     });
-  }, [grouped, filter, tailIsLiveActivity, readFrom, expandedPrompts, togglePrompt, agentBadge, onOpenView, updatePosition]);
+  }, []);
+  useLayoutEffect(() => {
+    if (!toggledRun.current) return;
+    toggledRun.current = false;
+    updatePosition();
+  }, [openRuns, updatePosition]);
+
+  const reviewNew = () => {
+    const feed = feedRef.current;
+    if (!recap || !feed) return;
+    const entry = entryFor(grouped, recap.first);
+    if (!entry) { dismiss(); return; }
+    if (entry.kind === "run") {
+      const item = entry.items.find((it) => it.id === recap.first);
+      if (item?.kind === "user" || item?.kind === "assistant") {
+        goToMessage({ item, query: "" });
+        dismiss();
+        return;
+      }
+    }
+    const row = rowFor(feed, entry);
+    if (row) {
+      feed.focus({ preventScroll: true });
+      feed.scrollTop += row.getBoundingClientRect().top - feed.getBoundingClientRect().top - 12;
+      updatePosition();
+    }
+    dismiss();
+  };
+
+  const rows = useMemo(() => {
+    const lastOwn = grouped.reduce((at, e, i) =>
+      e.kind === "message" && e.item.kind === "user" && personalPrompt(e.item) ? i : at, -1);
+    const renderEntries = (list: GroupedEntry[], live: boolean, nested = false): ReactNode => {
+      let aside = false;
+      return list.map((entry, idx) => {
+        const liveHere = live && idx === list.length - 1;
+        if (entry.kind === "run") {
+          const open = entry.items.some((it) => openRuns.has(it.id));
+          return <AgentActivity key={"run:" + entry.id} run={entry} live={liveHere} open={open}
+                    onToggle={() => toggleRun(entry)} onOpenView={onOpenView}>
+            {open && renderEntries(groupItems(entry.items, false, null), liveHere, true)}
+          </AgentActivity>;
+        }
+        if (entry.kind === "activity") {
+          if (filter === "edits") {
+            return entry.items.map((it) => it.kind === "tool" && (
+              <ToolRow key={it.id} tool={it} live={it.status === "running"} review onOpenView={onOpenView} />
+            ));
+          }
+          const next = list[idx + 1];
+          return <ActivityCluster key={entry.id} items={entry.items} detailed={filter === "full" || nested}
+            replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
+            isLive={liveHere} onOpenView={onOpenView} />;
+        }
+        const it = entry.item;
+        if (it.kind === "user") {
+          aside = !personalPrompt(it);
+          const showAll = aside && filter === "full";
+          const key = showAll ? "full:" + it.id : it.id;
+          return <UserMessage key={it.id} item={it} readOnly={!!readFrom} expanded={showAll !== expandedPrompts.has(key)}
+            onToggle={() => togglePrompt(key)} />;
+        }
+        const brief = aside && (nested || filter === "replies") && idx < list.length - 1;
+        return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={aside && (nested || filter === "replies")}
+          awaiting={!readFrom && !nested && idx > lastOwn}
+          folded={brief && !expandedPrompts.has(it.id)} onToggle={brief ? () => togglePrompt(it.id) : undefined}
+          onOpenView={onOpenView} onSectionJump={updatePosition} />;
+      });
+    };
+    return renderEntries(grouped, tailIsLiveActivity);
+  }, [grouped, filter, tailIsLiveActivity, readFrom, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition]);
 
   const queueMode = canChooseDelivery && deliveryMode === "queue";
 
@@ -1380,14 +1538,17 @@ export const ChatView = ({
           <ChatIcon name="up" /><span>{question.text}</span>
         </button>}
         <div className="chat-filter" role="radiogroup" aria-label="Filter items">
-          {(["all", "replies", "edits"] as ChatFilter[]).map((f) => (
+          {(["conversation", "full", "replies", "edits"] as const).map((f) => (
             <button key={f} type="button" role="radio" aria-checked={filter === f}
                     onClick={() => selectFilter(f)}>
-              {f === "all" ? "All" : f === "replies" ? "Replies" : "Edits"}
+              {f === "conversation" ? "Conversation" : f === "full" ? "Full timeline" : f === "replies" ? "Replies" : "Edits"}
             </button>
           ))}
         </div>
         <div className="chat-find" ref={finder}>
+          <button type="button" className="chat-term-btn chat-monitor-toggle"
+            aria-label="Monitor agent activity" title="Monitor agent activity alongside the conversation"
+            aria-pressed={monitor} onClick={() => setMonitor((value) => !value)}><ChatIcon name="monitor" /><span>Activity</span></button>
           {!readFrom && <button type="button" className="chat-term-btn" aria-label="Chapters" title="Chapters from your prompts"
                   aria-haspopup="dialog" aria-expanded={finding === "chapters"} onClick={openChapters}>
             <ChatIcon name="chapters" /><span>Chapters</span>
@@ -1409,6 +1570,19 @@ export const ChatView = ({
           )}
         </div>
       </header>
+
+      {timeline && recap && <div className="chat-since">
+        <button type="button" className="chat-since-jump" onClick={reviewNew} title="Go to the first new activity">
+          <strong>Since you last looked</strong>
+          <span>{recap.partial && "Recent · "}{recap.counts}</span>
+          <FailedSteps count={recap.errors} />
+          <span className="chat-since-text">{recap.result || recap.latest || recap.live}</span>
+          <ChatIcon name="right" />
+        </button>
+        <button type="button" aria-label="Dismiss recap" onClick={dismiss}>×</button>
+      </div>}
+      {monitor && <ActivityMonitor items={transcript} working={isWorking} agent={agentBadge || "Agent"}
+        onOpenView={onOpenView} onClose={closeMonitor} />}
 
       <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll}>
         {loadEarlier && (
@@ -1437,18 +1611,18 @@ export const ChatView = ({
           </div>
         )}
 
-        {snap?.transcriptFound && items.length === 0 && filter === "all" && !isWorking && !readFrom && (
+        {snap?.transcriptFound && items.length === 0 && timeline && !isWorking && !readFrom && (
           <div className="chat-empty">
             <p>Start a conversation with {sessionLabel}</p>
             <p>Send a message below or switch to Terminal.</p>
           </div>
         )}
 
-        {snap && snap.transcriptFound && items.length === 0 && filter !== "all" && !seekEdit && earlier !== "loading" && (
+        {snap && snap.transcriptFound && items.length === 0 && !timeline && !seekEdit && earlier !== "loading" && (
           <div className="chat-empty">
             <p>No {filter === "edits" ? "file edits" : "replies"} {loadEarlier ? "in the loaded messages" : "recorded"}.</p>
-            {filter === "edits" && <p className="chat-empty-sub">Edits shows changes recorded by file tools. Shell commands appear in All.</p>}
-            <button type="button" className="chat-term-btn" onClick={() => selectFilter("all")}>Show all</button>
+            {filter === "edits" && <p className="chat-empty-sub">Edits shows changes recorded by file tools. Shell commands appear in Full timeline.</p>}
+            <button type="button" className="chat-term-btn" onClick={() => selectFilter(defaultTimeline(visitKey))}>Back to chat</button>
           </div>
         )}
 

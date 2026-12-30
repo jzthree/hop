@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { parseInline, parseMarkdown, type MdBlock, type MdInline } from "../utils/markdown";
-import { chatParts, chatText, dataText } from "../utils/chatData";
+import { chatParts, dataText } from "../utils/chatData";
 import { findRanges } from "../utils/frameFind";
+import { personalPrompt, promptParts } from "../utils/chatTimeline";
 import type { ChatItem } from "./ChatView";
 
 type Message = Extract<ChatItem, { kind: "user" | "assistant" }>;
@@ -14,32 +15,6 @@ export const chatTime = (at: number) => {
   const date = new Date(at);
   if (!at || !Number.isFinite(date.getTime())) return "";
   return (date.toDateString() === new Date().toDateString() ? time : dateTime).format(date);
-};
-
-type Prompt = Extract<Message, { kind: "user" }>;
-export const personalPrompt = (item: Prompt): boolean =>
-  (!item.origin || item.origin === "you") && !/^\s*\[hop(?: check-back)?\]/i.test(item.text);
-
-// Put routing labels beside the author. A view reply or a Markdown link
-// written by the person is part of their message, not an automation tag.
-export const promptParts = (item: Prompt, readOnly: boolean) => {
-  const tags: string[] = [];
-  if (personalPrompt(item)) return { author: readOnly ? "User" : "You", tags, text: item.text };
-  let text = item.text;
-  let check = item.origin === "checkback";
-  let by = item.by;
-  for (let i = 0; i < 5; i++) {
-    const m = /^\s*\[([A-Za-z][^\]\n]{0,199})\](?!\()\s*/.exec(text);
-    if (!m) break;
-    const tag = m[1].trim();
-    if (/^hop check-back$/i.test(tag)) check = true;
-    else if (/^hop$/i.test(tag)) by ||= "hop";
-    else if (!by || tag !== by) tags.push(chatText(tag));
-    text = text.slice(m[0].length);
-  }
-  const author = check ? "Check-back" : item.origin === "loop" ? "Scheduled loop" :
-    by ? `From ${chatText(by)}` : "From agent";
-  return { author, tags, text };
 };
 
 // Use visible words for both the preview and the match. Keep code literal.

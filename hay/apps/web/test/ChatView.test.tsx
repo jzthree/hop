@@ -701,6 +701,31 @@ describe("Session modes and reading history", () => {
     expect(screen.getByRole("option")).toHaveTextContent("Read the report.");
   });
 
+  it("keeps other agents' messages to a line, shortens settled replies to them, and marks a question still open", () => {
+    const long = "Moved to the wall. ".repeat(30) + "END";
+    const { container } = show("demo", { ...SAMPLE, items: [
+      { id: "q", at: 1, kind: "user", text: "Check the sensors" },
+      { id: "r1", at: 2, kind: "assistant", markdown: "All three work.\n\nKeep the spare?" },
+      { id: "m", at: 3, kind: "user", origin: "agent", by: "planner", text: long },
+      { id: "r2", at: 4, kind: "assistant", markdown: "Noted.\n\nThe rest of it." },
+      { id: "m2", at: 5, kind: "user", origin: "agent", by: "planner", text: "Thanks" },
+      { id: "r3", at: 6, kind: "assistant", markdown: "Closed.\n\nNothing is left." }
+    ] });
+    expect(container.querySelectorAll(".chat-for-you")).toHaveLength(1);
+    expect(screen.getByRole("note", { name: "Question for you" })).toHaveTextContent("Keep the spare?");
+    const line = screen.getAllByRole("button", { name: /From planner/ })[0];
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(container).not.toHaveTextContent("END");
+    fireEvent.click(line);
+    expect(container).toHaveTextContent("END");
+    // The newest reply is whole; an older one opens on request.
+    const [older, newest] = Array.from(container.querySelectorAll(".chat-msg.assistant.aside"));
+    expect(older).toHaveClass("short");
+    expect(newest).not.toHaveClass("short");
+    fireEvent.click(screen.getByRole("button", { name: "Show the rest" }));
+    expect(older).not.toHaveClass("short");
+  });
+
   it("renders data as properties and tables, including tools, search previews and queued messages", () => {
     const payload = JSON.stringify({ running_jobs: 12 });
     const reply = JSON.stringify([{ question: "Keep which?", answer: "Both", questionItemId: "private-route" }]);

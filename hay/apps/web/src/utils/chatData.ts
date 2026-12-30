@@ -141,6 +141,8 @@ const splitData = (source: string, depth = 0, markdown = false): ChatPart[] => {
     const list = raw[0] === "[";
     if (list && (source[end] === "(" || (text !== raw && /^\[\s*\d*\s*\]$/.test(raw)) ||
         (i && /[\w$.)\]]/.test(source[i - 1]) && /^\["[^"]*"\]$/.test(raw)))) continue;
+    // Empty braces inside a sentence or a script are punctuation, not data.
+    if (text !== raw && /^\{\s*\}$/.test(raw)) continue;
     let value = parse(raw);
     // Some tools return JSON inside an already escaped log line.
     if (value === undefined && raw.includes('\\"')) {

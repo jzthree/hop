@@ -8619,7 +8619,7 @@ a.session-badge:hover { text-decoration: underline; }
   color: var(--chat-muted);
   font: 400 12.5px/1.3 var(--font-sans);
 }
-.chat-msg-meta :is(.chat-agent-name, .chat-origin-tag) { font-size: 13.5px; }
+.chat-msg-meta :is(.chat-agent-name, .chat-origin-tag) { font-size: 12.5px; font-weight: 500; color: var(--chat-muted); }
 .chat-msg-meta.with-sections {
   position: sticky; top: 0; z-index: 2; padding-block: 6px;
   background: var(--panel);
@@ -8661,9 +8661,61 @@ a.session-badge:hover { text-decoration: underline; }
   cursor: pointer;
 }
 .chat-fold-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
-/* Session traffic is distinct from the person's own messages: outlined,
-   not filled. */
-.chat-msg.user:not(.origin-you)::before { background: none; border: 1px solid var(--line); }
+/* What the eye should land on: the person's question, as the heading of a
+   section, and the answer under it. A message from another agent or a timer
+   is one quiet line, and so is work. */
+.chat-feed > * + .chat-msg.origin-you { margin-top: 26px; }
+.chat-msg.user.brief {
+  flex-direction: row-reverse; align-items: baseline; justify-content: space-between; gap: 16px;
+}
+.chat-msg.user.brief .chat-msg-meta { flex: none; flex-wrap: nowrap; }
+.chat-msg.user.brief .chat-user-bubble { min-width: 0; font-weight: 600; font-size: calc(var(--chat-size) * 1.1); line-height: 1.4; }
+.chat-msg.user.aside { padding-block: 0; }
+.chat-msg.user.aside::before { content: none; }
+.chat-feed > * + .chat-msg.user.aside { margin-top: 4px; }
+.chat-aside-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px 4px 0;
+  border: 0; border-radius: 6px; background: none; color: var(--chat-muted); text-align: left; cursor: pointer;
+  font: 400 var(--chat-secondary)/1.35 var(--font-sans);
+}
+.chat-aside-row:hover { background: var(--chat-hover); color: var(--ink); }
+.chat-aside-row > svg { width: 14px; height: 14px; fill: currentColor; stroke-width: 1; transition: transform 120ms ease; }
+.chat-aside-row[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.chat-aside-row .chat-origin-tag { flex: none; max-width: 40%; font-weight: 500; }
+.chat-aside-row .chat-prompt-tag { flex: 0 1 auto; max-width: 24%; }
+.chat-aside-row .chat-row-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-aside-row .chat-time { font-size: 12.5px; }
+.chat-msg.user.aside .chat-user-bubble { margin: 0 0 6px 22px; padding-left: 12px; border-left: 2px solid var(--line); }
+.chat-msg.assistant.aside { position: relative; padding-left: 22px; }
+/* An aside is one group: its line, the work, a short reply. The line above
+   has the time, so the reply needs no heading of its own. */
+.chat-msg.assistant.aside .chat-msg-meta { position: absolute; top: 0; right: 0; z-index: 2; padding: 0; background: var(--panel); border-radius: 6px; }
+.chat-msg.assistant.aside .chat-msg-meta > :not(.chat-copy, .chat-sections) { display: none; }
+.chat-msg.user.aside + :is(.chat-activity, .chat-msg.assistant) { margin-top: -12px; }
+.chat-msg.user.aside + .chat-activity { margin-left: 22px; }
+.chat-msg.user.aside + .chat-activity.folded + .chat-msg.assistant { margin-top: 0; }
+.chat-msg.assistant.aside .chat-assistant-body { color: color-mix(in srgb, var(--ink) 78%, var(--ink-muted)); }
+.chat-msg.short .chat-assistant-body > :not(:first-child) { display: none; }
+.chat-msg.short .chat-assistant-body > :first-child { margin-bottom: 0; }
+.chat-msg > .chat-fold-btn { align-self: flex-start; margin-top: 2px; }
+.chat-earlier-steps { align-self: flex-start; margin: 0; padding: 5px 0; }
+/* The opening line of an answer, and a question it leaves for the reader. */
+.chat-assistant-body.leads > p:first-child { font-size: 1.08em; font-weight: 500; line-height: 1.45; }
+.chat-assistant-body.leads > p:first-child strong { font-weight: 650; }
+.chat-for-you {
+  margin: 0.9em 0; padding: 9px 14px; border-radius: 6px; font-weight: 500;
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel)); box-shadow: inset 3px 0 var(--accent);
+}
+.chat-for-you > :last-child { margin-bottom: 0; }
+/* The question being answered, while its own row is out of sight. */
+.chat-question {
+  display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 30px; padding: 4px 9px; border: 0; border-radius: 6px;
+  background: none; color: var(--ink); font: 500 13px/1.3 var(--font-sans); text-align: left; cursor: pointer;
+}
+.chat-question svg { width: 14px; height: 14px; color: var(--chat-muted); }
+.chat-question span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-question:hover { background: var(--chat-hover); }
+.chat-head:has(> .chat-question) { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
 .chat-origin-tag { color: var(--chat-muted); font-weight: 600; }
 .chat-prompt-tag {
   font: 400 12px/1.4 var(--font-sans);
@@ -8677,18 +8729,17 @@ a.session-badge:hover { text-decoration: underline; }
   text-overflow: ellipsis;
 }
 .chat-msg.user .chat-msg-meta { flex-wrap: wrap; row-gap: 3px; }
-.chat-msg.origin-you .chat-origin-tag { color: var(--ink); }
 .chat-msg.user:not(.origin-you) .chat-user-bubble {
   color: color-mix(in srgb, var(--ink) 86%, var(--ink-muted));
 }
 
 .chat-assistant-body { font: var(--chat-size)/1.5 var(--font-sans); min-width: 0; }
 .chat-assistant-body strong { font-weight: 600; }
-.chat-view .prose a {
+.chat-view.chat-view.chat-view .prose a {
   color: inherit; text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent);
   text-underline-offset: 3px;
 }
-.chat-view .prose a:hover { text-decoration-color: currentColor; }
+.chat-view.chat-view.chat-view .prose a:hover { text-decoration-color: currentColor; }
 .chat-assistant-body blockquote { padding: 2px 0 2px 14px; color: var(--ink); border-left-color: var(--ink); }
 .chat-assistant-body hr { margin: 1.1em 0; }
 .chat-assistant-body li.prose-task { margin-left: -1.3em; }
@@ -8780,6 +8831,9 @@ a.session-badge:hover { text-decoration: underline; }
 /* With a mouse, copy buttons wait until the reply is under it. A copied
    note, keyboard focus and touch screens always show them. */
 @media (hover: hover) and (pointer: fine) {
+  .chat-table { position: relative; width: fit-content; max-width: 100%; }
+  .chat-table > .chat-copy { position: absolute; z-index: 2; top: 3px; right: 3px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+  .chat-table:not(:hover) > .chat-copy:not(:focus-visible, [aria-label$="ied"], [aria-label$="failed"]) { opacity: 0; }
   .chat-msg:not(:hover) .chat-copy:not(:focus-visible, [aria-label^="Cop"][aria-label$="ied"], [aria-label$="failed"]),
   .chat-msg:not(:hover) .prose-code .prose-copy:not(:focus-visible) { opacity: 0; }
 }
@@ -8871,7 +8925,7 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-activity-row > svg { width: 14px; height: 14px; fill: currentColor; stroke-width: 1; transition: transform 120ms ease; }
 .chat-errors { flex: none; color: var(--err); font-weight: 500; }
 
-.chat-tool-head { padding: 5px 8px; gap: 9px; }
+.chat-tool-head { padding: 3px 8px; gap: 9px; min-height: 26px; }
 .chat-tool-detail { padding: 2px 0 10px 23px; display: flex; flex-direction: column; gap: 6px; }
 .chat-tool-detail:only-child { padding: 4px 0 8px; }
 .chat-activity.open .chat-activity-summary { white-space: normal; overflow-wrap: anywhere; }
@@ -9154,6 +9208,12 @@ a.session-badge:hover { text-decoration: underline; }
 @container chat (max-width: 670px) {
   .chat-head { grid-template-columns: 1fr auto auto; gap: 9px 4px; }
   .chat-head-left { grid-column: 1 / -1; }
+  .chat-head:has(> .chat-question) { grid-template-columns: 1fr auto auto; }
+  /* It takes the place of the model line: the header must not grow while
+     someone scrolls. */
+  .chat-head:has(> .chat-question) .chat-details { display: none; }
+  .chat-question { grid-column: 1 / -1; padding: 0; min-height: 0; height: 19px; margin-top: -9px; }
+  .chat-view.in-session .chat-question { height: 16.875px; }
   .chat-head-right { gap: 4px; }
   .chat-find-menu { right: 6px; width: min(440px, 100% - 12px); }
 }
@@ -9193,7 +9253,7 @@ a.session-badge:hover { text-decoration: underline; }
    draft and a queue are both present. AutoGrow sets an inline height cap. */
 @container chat (max-height: 560px) {
   .chat-head { padding-block: 5px; row-gap: 4px; }
-  .chat-details { display: none; }
+  .chat-details, .chat-question { display: none; }
   .chat-feed { --chat-inset: 8px; padding-bottom: 8px; }
   .chat-queue-list { max-height: 15cqh; }
   .chat-queue-row { flex-wrap: nowrap; }
@@ -9205,7 +9265,7 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-input { max-height: 20cqh !important; overflow-y: auto !important; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-view button, .chat-activity-row > svg { transition: none; }
+  .chat-view button, .chat-activity-row > svg, .chat-aside-row > svg { transition: none; }
   .chat-working-dot, .chat-tool-dot.st-running { animation: none; }
 }
 

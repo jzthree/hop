@@ -68,7 +68,8 @@ hop. If a running app is updated and the new window fails to open, it
 automatically restores the previous bundle, reopens it, and reports the
 failed update. One working copy is retained for repairs on the next
 `hop restart --mac`. A deliberately closed app stays closed on install.
-`hop restart` leaves the Mac app alone. Both keep the terminals running.
+`hop restart` leaves the Mac app open: its page picks up a new version by
+itself, so only a change to the app's own code needs it reopened. Both keep the terminals running.
 
 Swift Package Manager; Xcode's command-line tools are enough. Signed with
 your "Developer ID Application" identity when the Keychain has one

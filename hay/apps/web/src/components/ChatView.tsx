@@ -26,7 +26,7 @@ import { isQueueChord } from "../utils/fullscreenChord";
 export type ChatViewLink = { session: string; name: string; href: string };
 
 export type ChatItem =
-  | { id: string; kind: "user"; at: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string }
+  | { id: string; kind: "user"; at: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string; report?: boolean }
   | { id: string; kind: "thinking"; at: number; text: string; durationMs?: number }
   | { id: string; kind: "assistant"; at: number; markdown: string; progress?: boolean; views?: ChatViewLink[] }
   | {
@@ -724,7 +724,7 @@ const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
         <span className="chat-row-preview">{expanded ? "" : preview}</span>
         {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
       </button>
-      {expanded && text && <div className="chat-user-bubble"><div className="chat-user-text prose"><ChatContent source={text} /></div></div>}
+      {expanded && text && <div className="chat-user-bubble"><div className="chat-user-text prose"><ChatContent source={text} markdown={item.report} /></div></div>}
     </article>
   );
   const brief = text.length <= 220 && text.split("\n").length <= 3;
@@ -1586,9 +1586,10 @@ export const ChatView = ({
         }
         const it = entry.item;
         if (it.kind === "user") {
-          aside = !personalPrompt(it);
+          const theirs = !personalPrompt(it);
+          if (!it.report) aside = theirs;
           // All means all: another agent's words are open until folded there.
-          const shut = aside && mode === "all" && "shut:" + it.id;
+          const shut = theirs && mode === "all" && "shut:" + it.id;
           return <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
             expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
             onToggle={() => togglePrompt(shut || it.id)} />;

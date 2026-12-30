@@ -30,7 +30,7 @@ Guidance for agents working on hop2.
 
 ## Going live
 
-- Relaunch hop with `hop restart --mac` on the Mac as soon as an update is implemented and its tests pass, unless that would disrupt running agents. Do not leave finished work waiting for a commit or a batch.
+- Relaunch hop with `hop restart` as soon as an update is implemented and its tests pass, unless that would disrupt running agents. Open pages, the Mac app included, load the new page by themselves within about a minute. Reopen the Mac app (`macos/build.sh install`) only when files under `macos/` changed. Do not leave finished work waiting for a commit or a batch.
 - The main process and the session host restart without ending sessions. Anything that ends terminals or interrupts agents (the terminal keeper) needs the owner's yes first.
 
 ## Build & test

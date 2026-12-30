@@ -47,7 +47,15 @@ export const addressed = (item: Answer) =>
 export const conversation = (items: ChatItem[]) => {
   const out: (ChatItem | AgentRun)[] = [];
   let background = false, waiting = false;
+  const aside = (item: ChatItem) => {
+    const last = out[out.length - 1];
+    if (last?.kind === "run") last.items.push(item);
+    else out.push({ kind: "run", id: item.id, items: [item] });
+  };
   for (const item of items) {
+    // A subagent handing its work back is part of the job it was sent on:
+    // what is said next still answers whoever asked for that job.
+    if (item.kind === "user" && item.report) { aside(item); continue; }
     if (item.kind === "user") {
       background = !personalPrompt(item) && !direct(item);
       if (!background) waiting = true;
@@ -60,9 +68,7 @@ export const conversation = (items: ChatItem[]) => {
       out.push(item);
       continue;
     }
-    const last = out[out.length - 1];
-    if (last?.kind === "run") last.items.push(item);
-    else out.push({ kind: "run", id: item.id, items: [item] });
+    aside(item);
   }
   return out;
 };

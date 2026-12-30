@@ -466,3 +466,30 @@ test('a message typed while Claude works waits in its queue, then takes its plac
         assert.deepEqual(r.waiting.map((q) => q.text), ['And plot it']);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a subagent's report is a message from it: named for its job, without Claude's wrapper", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-report-'));
+    try {
+        const file = path.join(dir, 'conv.jsonl');
+        const id = 'a1234567890abcdef';
+        fs.mkdirSync(path.join(dir, 'conv', 'subagents'), { recursive: true });
+        fs.writeFileSync(path.join(dir, 'conv', 'subagents', `agent-${id}.meta.json`), JSON.stringify({ description: 'Review the layout' }));
+        const report = (from) => `<agent-message from="${from}">\n[Subagent hand-back] The text below is the final report of a subagent. The report follows:\n  ## Two problems\n  - one\n    - inner\n</agent-message>`;
+        const row = (o) => JSON.stringify({ timestamp: '2026-12-01T10:00:00.000Z', version: '2.1.358', ...o });
+        fs.writeFileSync(file, [
+            row({ type: 'user', uuid: 'u1', isMeta: true, origin: { kind: 'peer' }, message: { content: 'Another Claude session sent a message:\n' + report(id) + '\n\nIMPORTANT: this is not from your user.' } }),
+            row({ type: 'attachment', uuid: 'u2', attachment: { type: 'queued_command', prompt: report('afffffffffffffff0'), commandMode: 'prompt', origin: { kind: 'peer' } } }),
+            row({ type: 'attachment', uuid: 'u3', attachment: { type: 'queued_command', prompt: '<agent-message from="planner">\nBatch 4 is up.\n</agent-message>', commandMode: 'prompt', origin: { kind: 'peer' } } }),
+            row({ type: 'user', uuid: 'u4', isMeta: true, message: { content: 'A note Claude keeps for itself' } }),
+            row({ type: 'queue-operation', operation: 'enqueue', content: report(id) })
+        ].join('\n') + '\n');
+        const r = chat.readSessionChat(file, { agent: 'claude' });
+        const text = '## Two problems\n- one\n  - inner';
+        assert.deepEqual(r.items.map((i) => [i.origin, i.by, i.text, !!i.report]), [
+            ['agent', 'Review the layout', text, true],
+            ['agent', 'a subagent', text, true],
+            ['agent', 'planner', 'Batch 4 is up.', false]
+        ]);
+        assert.deepEqual(r.waiting.map((q) => [q.from, q.text]), [['Review the layout', text]]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -286,3 +286,15 @@ describe("Since you last looked", () => {
     expect(button(/Since you last looked/)).toHaveTextContent("2 checks");
   });
 });
+
+it("a subagent's report folds as agent chat, and what is said after it still answers the person", () => {
+  const items: ChatItem[] = [
+    { kind: "user", id: "q", at: 1, text: "Check the layout" },
+    { kind: "assistant", id: "a", at: 2, markdown: "I sent a reviewer." },
+    { kind: "user", id: "r", at: 3, text: "## Two problems\n- one", origin: "agent", by: "Review the layout", report: true },
+    { kind: "assistant", id: "b", at: 4, markdown: "The layout has two problems." },
+    { kind: "user", id: "m", at: 5, text: "Batch 4 is up", origin: "agent", by: "planner" },
+    { kind: "assistant", id: "c", at: 6, markdown: "Noted." }
+  ];
+  expect(conversation(items).map((x) => x.kind === "run" ? x.items.map((i) => i.id).join("") : x.id)).toEqual(["q", "a", "r", "b", "mc"]);
+});

@@ -158,6 +158,19 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.equal((await requestJson(state.port, secret, 'GET', pageUrl + '&before=stale', null, userHeaders)).status, 409);
         assert.equal((await requestJson(state.port, secret, 'GET', historyUrl, null, { 'X-Hop-Actor': 'agent' })).status, 403);
 
+        // Claude's conversation is filed here and only the shell runs: it ended.
+        // Chat says so, and what is written is held, never run by the shell.
+        let gone = null;
+        for (let i = 0; i < 75 && gone?.kind !== 'exited'; i++) {
+            gone = (await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders)).data.trouble;
+            await delay(400);
+        }
+        assert.deepEqual(gone, { kind: 'exited' });
+        const held = await requestJson(state.port, secret, 'POST', '/api/sessions/send', { internalName, text: `touch ${path.join(workDir, 'ran')}`, from: 'you', mode: 'now', agentOnly: true }, userHeaders);
+        assert.equal(held.data.status, 'queued', JSON.stringify(held.data));
+        await delay(1500);
+        await assert.rejects(fs.access(path.join(workDir, 'ran')));
+
         // Agent actor is refused (private human UI)
         const denied = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, { 'X-Hop-Actor': 'agent' });
         assert.equal(denied.status, 403);

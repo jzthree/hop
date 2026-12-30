@@ -6801,7 +6801,8 @@ async function agentPhaseFieldsForAll(entries) {
     return out;
 }
 async function chatStatus(entry) {
-    if (!entry || entry.live === false || entry.active === false) return { phase: null, pendingAsk: null };
+    const trouble = await chatTrouble(entry);
+    if (!entry || entry.live === false || entry.active === false || trouble?.kind === 'exited' || trouble?.kind === 'moving') return { phase: null, pendingAsk: null, trouble };
     const id = entry.internalName;
     const activity = readSessionActivity(id);
     const pendingAsk = await sessionChat.pendingChatAsk(askOf(id), activity, () => readRoomComposer(id, entry.agent));
@@ -6809,7 +6810,42 @@ async function chatStatus(entry) {
     // repaints, or someone typing, look like work from the times alone.
     const guess = agentPhaseFields(entry, null, activity).agentPhase;
     const { agentPhase } = guess === 'working' ? agentPhaseFields(entry, await screenWorkingOf(id, activity.promptAt), activity) : { agentPhase: guess };
-    return { phase: agentPhase, pendingAsk };
+    return { phase: agentPhase, pendingAsk, trouble: agentPhase === 'working' ? null : trouble };
+}
+// Why no agent will answer in this session right now, for Chat: its terminal
+// is stopped, hop is moving it to another account, the agent has ended, or it
+// is stopped at a limit or signed out. Null: nothing in the way.
+const agentGoneSince = new Map(); // internalName → when its shell was first seen in front
+const agyStopLook = new Map();    // internalName → { at, stop }: read off its screen, so not at every poll
+async function chatTrouble(entry) {
+    if (!entry) return null;
+    const id = entry.internalName, now = Date.now();
+    const move = accountSwitches.get(id);
+    if (move) return { kind: 'moving', to: move.to, ...(move.why ? { why: move.why } : {}) };
+    if (entry.live !== true) {
+        const parked = getEffectiveSessionConfig(id)?.parked === true;
+        return { kind: parked ? 'parked' : 'stopped' };
+    }
+    if (!entry.agent) return null;
+    // (No name at all is a host that has not said, not a shell.)
+    if (entry.foregroundProcess && isShellProcName(entry.foregroundProcess)) {
+        if (!agentGoneSince.has(id)) agentGoneSince.set(id, now);
+        // A CLI hands the terminal to a shell for a moment as it starts or updates itself.
+        return now - agentGoneSince.get(id) >= 4000 && now - (relaunchedAt.get(id) || 0) >= RELAUNCH_SETTLE_MS ? { kind: 'exited' } : null;
+    }
+    agentGoneSince.delete(id);
+    if (entry.agent === 'antigravity') {
+        let look = agyStopLook.get(id);
+        if (!look || now - look.at > 15_000) {
+            look = { at: now, stop: await agySessionLimitStop(id) };
+            if (agyStopLook.size > 500) agyStopLook.clear();
+            agyStopLook.set(id, look);
+        }
+        return look.stop && !look.stop.answered ? { kind: 'limit' } : null;
+    }
+    if (sessionLimitStop(id, entry.agent)) return { kind: 'limit' };
+    if (entry.agent === 'claude' ? sessionSignedOutStop(id) : sessionSignInStop(id)) return { kind: 'signedOut' };
+    return null;
 }
 // WHY a session wants attention — the thing Jian could not find when the UI
 // said a Codex session "needs your input" and the screen showed a finished
@@ -14097,7 +14133,9 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
                 continue;
             }
             if (dryRun) { live.delete(internalName); continue; }
-            if (replaceIdleAgent && isExternalTerminalBackend()) {
+            // An ended agent's shell too: closed and opened again, a busy
+            // Mac took longer than the wait below and both were lost.
+            if (isExternalTerminalBackend()) {
                 inPlace.add(internalName);
                 live.delete(internalName);
                 continue;
@@ -20933,7 +20971,7 @@ happens until someone clicks it.
                         { ok: true, items: page.items, older: page.older, hasMore: page.hasMore }));
                     return;
                 }
-                const { phase, pendingAsk } = await chatStatus(entry);
+                const { phase, pendingAsk, trouble } = await chatStatus(entry || (cfg ? { internalName: resolved, live: false } : null));
                 const qInfo = queuedForList(resolved, loadCheckbacks().items);
                 const qList = Array.isArray(qInfo.queued) ? qInfo.queued : [];
                 const qSig = qList.map((q) => `${q.id}:${q.sending ? 1 : 0}:${q.failed ? 1 : 0}:${q.paused || ''}:${(q.message || '').length}`).join(',');
@@ -20942,7 +20980,7 @@ happens until someone clicks it.
                     sinceRev,
                     limit
                 });
-                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}|${qSig}`;
+                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}`;
                 if (sinceRev && sinceRev === stateSig) {
                     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify({ ok: true, rev: stateSig, unchanged: true }));
@@ -20970,6 +21008,7 @@ happens until someone clicks it.
                     hasMore: !!fullData.hasMore,
                     older: fullData.older || null,
                     pendingAsk,
+                    ...(trouble ? { trouble } : {}),
                     queued: qList,
                     ...(qInfo.queuedCount ? { queuedCount: qInfo.queuedCount } : {})
                 }));

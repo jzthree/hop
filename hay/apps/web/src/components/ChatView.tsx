@@ -60,6 +60,8 @@ export type ChatSnapshot = {
   hasMore: boolean;
   older?: string | null;
   pendingAsk: { reason: string; at: number; type?: string } | null;
+  /** Why no agent will answer right now. */
+  trouble?: { kind: "stopped" | "parked" | "exited" | "moving" | "limit" | "signedOut"; to?: string; why?: string } | null;
   queued?: QueuedMessage[];
   queuedCount?: number;
   /** What Enter does in this agent while it works. */
@@ -874,6 +876,7 @@ export const ChatView = ({
 }: Props) => {
   const [snap, setSnap] = useState<ChatSnapshot | null>(initial ?? null);
   const [failed, setFailed] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [limit, setLimit] = useState(160);
   const [earlier, setEarlier] = useState<"ready" | "loading" | "failed">("ready");
   const loadingEarlier = useRef(false);
@@ -1055,6 +1058,7 @@ export const ChatView = ({
   const pending = snap?.pendingAsk;
   const ask = pending && (readFrom || pending.type || (pending.reason && !/^waiting for (?:your )?input[.!]?$/i.test(pending.reason))) ? pending : null;
   const approval = ask?.type === "plan" || ask?.type?.startsWith("permission");
+  const trouble = readFrom ? null : snap?.trouble ?? null;
   const askTitle = ask?.type === "plan" ? "Plan ready for review" : approval ? "Approval requested" : "Question in Terminal";
   const isWorking = snap?.phase === "working" && !ask;
   const hasQueued = queuedList.length > 0;
@@ -1384,7 +1388,7 @@ export const ChatView = ({
       setOptimistic((prev) => [...prev, { id: optId, text, at: now }]);
     }
 
-    const r = await sendToSession(session, text, "you", held || canChooseDelivery ? mode : undefined);
+    const r = await sendToSession(session, text, "you", held || canChooseDelivery ? mode : undefined, true);
     finishSend(!!r.status);
     setSending(false);
     if (!r.status) {
@@ -1406,6 +1410,26 @@ export const ChatView = ({
     }
     onSent?.();
     if (!initial) window.setTimeout(() => { if (viewRef.current && !viewRef.current.inert) void load(true); }, 350);
+  };
+
+  // Started again with the conversation it had. hop may take a minute over
+  // it; the notice goes when the agent is back, not when this answers.
+  const restartAgent = async () => {
+    setRestarting(true);
+    setSendNote(null);
+    try {
+      const res = await fetch("/api/sessions/restore", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ only: [session], includeAgents: true })
+      });
+      const d = await res.json().catch(() => ({})) as { skipped?: { reason?: string }[]; error?: string };
+      const why = d.skipped?.[0]?.reason || (!res.ok && (d.error || "That didn’t work"));
+      if (why) setSendNote(`Couldn’t start it: ${why}`);
+    } catch {
+      setSendNote("Couldn’t reach hop. Try again in a moment.");
+    }
+    setRestarting(false);
+    void load(true);
   };
 
   const sendWaiting = async () => {
@@ -1878,6 +1902,24 @@ export const ChatView = ({
           </div>
         )}
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
+        {!readFrom && snap && (failed || trouble) && (() => {
+          const who = agentBadge || "The agent";
+          const canStart = !failed && !snap.machine && snap.transcriptFound && (trouble?.kind === "exited" || trouble?.kind === "stopped");
+          const says = failed ? "hop isn’t answering. Reconnecting…"
+            : trouble!.kind === "moving" ? `Moving to the ${chatText(trouble!.to || "other")} account. ${who} restarts with the same conversation.`
+            : trouble!.kind === "exited" ? `${who} isn’t running. Messages wait until it is.`
+            : trouble!.kind === "stopped" ? "This session isn’t running."
+            : trouble!.kind === "parked" ? "This session is stopped and parked."
+            : trouble!.kind === "limit" ? `${who} is stopped at its usage limit. Messages wait until it can answer.`
+            : `${who} is signed out.`;
+          return (
+            <div className="chat-trouble" role="status">
+              <span>{restarting && canStart ? `Starting ${who}…` : says}</span>
+              {canStart && <button type="button" disabled={restarting} onClick={() => void restartAgent()}>Start again</button>}
+              {!failed && trouble!.kind !== "moving" && <button type="button" onClick={onOpenTerminal}>Open Terminal</button>}
+            </div>
+          );
+        })()}
         <div className={"chat-composer" + (canChooseDelivery ? "" : " direct-only") + (dropping ? " dropping" : "")}
              onDragOver={(e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}

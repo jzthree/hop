@@ -384,7 +384,7 @@ describe("ChatView", () => {
         "/api/sessions/send",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ internalName: "s_demo", text: "Also check memory usage", from: "you", mode: "queue" })
+          body: JSON.stringify({ internalName: "s_demo", text: "Also check memory usage", from: "you", mode: "queue", agentOnly: true })
         })
       );
     });
@@ -400,7 +400,7 @@ describe("ChatView", () => {
         "/api/sessions/send",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ internalName: "s_demo", text: "Stop and pivot to X", from: "you", mode: "enter" })
+          body: JSON.stringify({ internalName: "s_demo", text: "Stop and pivot to X", from: "you", mode: "enter", agentOnly: true })
         })
       );
     });
@@ -421,7 +421,7 @@ describe("ChatView", () => {
         "/api/sessions/send",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ internalName: "s_demo", text: "Queued via selector", from: "you", mode: "queue" })
+          body: JSON.stringify({ internalName: "s_demo", text: "Queued via selector", from: "you", mode: "queue", agentOnly: true })
         })
       );
     });
@@ -478,7 +478,7 @@ describe("Sending", () => {
     fireEvent.change(box, { target: { value: "What is this?" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/sessions/send", expect.objectContaining({
-      body: JSON.stringify({ internalName: "s_demo", text: `What is this?\nAttached image: ${path}`, from: "you" })
+      body: JSON.stringify({ internalName: "s_demo", text: `What is this?\nAttached image: ${path}`, from: "you", agentOnly: true })
     })));
     // In the thread: the picture, not its path. Nothing left in the box.
     expect(screen.getAllByAltText("image.png")).toHaveLength(1);
@@ -810,5 +810,45 @@ describe("Session modes and reading history", () => {
     expect(screen.getByRole("option")).toHaveTextContent("Keep which?");
     expect(container.textContent).not.toMatch(/private-route|questionItemId|[{}]|send_user_message_question_reply/);
     expect(container.querySelector('[title*="{"]')).toBeNull();
+  });
+});
+
+describe("when no agent will answer", () => {
+  const said = (trouble: unknown) => ({ ok: true, session: "s1", displayName: "s1", agent: "claude", model: null, phase: null, rev: "r1", transcriptFound: true,
+    items: [{ kind: "assistant", id: "a1", at: 1, markdown: "Done earlier." }], totalItems: 1, hasMore: false, pendingAsk: null, trouble });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("says the agent has ended, keeps the conversation, and starts it again", async () => {
+    let trouble: unknown = { kind: "exited" };
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith("/api/sessions/restore")) { calls.push(String(init?.body)); trouble = null; return new Response(JSON.stringify({ skipped: [] })); }
+      return new Response(JSON.stringify({ ...said(trouble), rev: trouble ? "r1" : "r2" }));
+    }));
+    render(<ChatView session="s1" sessionLabel="s1" placement="tab" pollMs={50} onOpenTerminal={() => {}} onClose={() => {}} onOpenView={() => {}} />);
+    await screen.findByText(/isn’t running\. Messages wait/);
+    expect(screen.getByText("Done earlier.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => expect(screen.queryByText(/isn’t running/)).toBeNull());
+    expect(JSON.parse(calls[0])).toEqual({ only: ["s1"], includeAgents: true });
+  });
+
+  it("says when hop stops answering, keeps what is on screen, and clears it when hop is back", async () => {
+    let up = true;
+    vi.stubGlobal("fetch", vi.fn(async () => { if (!up) throw new TypeError("offline"); return new Response(JSON.stringify(said(null))); }));
+    render(<ChatView session="s1" sessionLabel="s1" placement="tab" pollMs={50} onOpenTerminal={() => {}} onClose={() => {}} onOpenView={() => {}} />);
+    await screen.findByText("Done earlier.");
+    up = false;
+    await screen.findByText(/hop isn’t answering/);
+    expect(screen.getByText("Done earlier.")).toBeTruthy();
+    up = true;
+    await waitFor(() => expect(screen.queryByText(/hop isn’t answering/)).toBeNull());
+  });
+
+  it("names the account a session is being moved to, with nothing to press", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(said({ kind: "moving", to: "second" })))));
+    render(<ChatView session="s1" sessionLabel="s1" placement="tab" pollMs={50} onOpenTerminal={() => {}} onClose={() => {}} onOpenView={() => {}} />);
+    await screen.findByText(/Moving to the second account/);
+    expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
   });
 });

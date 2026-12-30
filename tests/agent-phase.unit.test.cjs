@@ -89,11 +89,12 @@ test('Chat checks the screen before it says an agent is working', async () => {
   let screen = '', reads = 0, promptAt = 0, active = Date.now() - 1000;
   const chatStatus = require('node:vm').runInNewContext(code, {
     Date, Map, Number, agentPhase, screenSaysWorking, stripAnsiForSearch: (t) => t, askOf: () => null, readRoomComposer: () => null,
-    sessionChat: { pendingChatAsk: async () => null },
+    sessionChat: { pendingChatAsk: async () => null }, accountSwitches: new Map(), isShellProcName: (p) => p === 'zsh', relaunchedAt: new Map(), RELAUNCH_SETTLE_MS: 0,
+    sessionLimitStop: (id) => id === 'limited' && { at: 1 }, sessionSignInStop: () => null, sessionSignedOutStop: () => null, getEffectiveSessionConfig: () => null,
     readSessionActivity: () => ({ turnAt: Date.now() - 60_000, promptAt }),
     readComposerScreen: async () => { reads++; return { data: screen }; }
   });
-  const phase = async (id) => (await chatStatus({ internalName: id, agent: 'codex', lastActivityAt: active })).phase;
+  const phase = async (id) => (await chatStatus({ internalName: id, live: true, agent: 'codex', lastActivityAt: active })).phase;
   screen = '> half a message';
   assert.equal(await phase('a'), 'done', 'someone typing at an idle agent');
   screen = 'Working (3s, esc to interrupt)';
@@ -106,4 +107,7 @@ test('Chat checks the screen before it says an agent is working', async () => {
   reads = 0; promptAt = 0; active = Date.now() - 120_000;
   assert.equal(await phase('c'), 'done');
   assert.equal(reads, 0);
+  // Stopped at a limit is said once it is not at work; an ended terminal, always.
+  assert.equal((await chatStatus({ internalName: 'limited', live: true, agent: 'codex', lastActivityAt: active })).trouble.kind, 'limit');
+  assert.equal((await chatStatus({ internalName: 'c', live: false, agent: 'codex' })).trouble.kind, 'stopped');
 });

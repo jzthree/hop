@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { ChatOnly } from "./components/ChatOnly";
 import { DesktopView } from "./components/DesktopView";
 import { PartnerApprovals } from "./components/PartnerApprovals";
 import { UsagePage } from "./components/UsagePage";
@@ -14,6 +15,8 @@ const desktopOnly = new URLSearchParams(window.location.search).get("desktop") =
 // `?usage=only`: the usage panel alone — what hop for Mac shows from its
 // menu-bar pies, in a popover.
 const usageOnly = new URLSearchParams(window.location.search).get("usage") === "only";
+// `?chat=<session>`: that session's Chat alone — what the iOS app shows.
+const chatOnly = new URLSearchParams(window.location.search).get("chat");
 const closeDesktopOnly = () => {
   const hop = (window as unknown as { webkit?: { messageHandlers?: { hop?: { postMessage: (m: string) => void } } } }).webkit?.messageHandlers?.hop;
   if (hop) hop.postMessage("close");
@@ -28,6 +31,7 @@ if (container) {
     <React.StrictMode>
       {desktopOnly
         ? <DesktopView wsBase={`${protocol === "https:" ? "wss" : "ws"}://${host}/ws`} onClose={closeDesktopOnly} />
+        : chatOnly ? <ChatOnly session={chatOnly} />
         : usageOnly ? <UsagePage /> : <><App /><PartnerApprovals /></>}
     </React.StrictMode>
   );

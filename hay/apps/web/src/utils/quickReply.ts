@@ -3,7 +3,8 @@
  * composer submit — sent through hop (/api/sessions/send), never typed straight
  * down a socket: hop types it into the agent's input box when idle, or holds it
  * in the session queue until the turn ends (`mode: "queue"`), or types it now
- * mid-turn (`mode: "now"`, matching pressing Enter in the CLI).
+ * mid-turn: `mode: "enter"` as Enter does in that CLI, `mode: "now"` with the
+ * CLI's own send-now key, so it isn't left in the CLI's queue.
  *
  * Resolves "sent", "queued", or false (with the reason, when hop gave one).
  */
@@ -11,7 +12,7 @@ export const sendToSession = async (
   internalName: string,
   text: string,
   from = "you",
-  mode?: "now" | "queue"
+  mode?: "now" | "enter" | "queue"
 ): Promise<{ status: "sent" | "queued" | false; id?: string; reason?: string; error?: string }> => {
   if (!text) return { status: false };
   try {

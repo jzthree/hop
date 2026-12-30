@@ -340,7 +340,7 @@ describe("ChatView", () => {
     expect(ta.style.overflowY).toBe("hidden");
   });
 
-  it("matches CLI typing while working/queued: Tab queues, Enter sends now, and queue strip shows pending items", async () => {
+  it("matches CLI typing while working/queued: Tab holds, Enter is the agent’s own, and queue strip shows pending items", async () => {
     const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body || "{}"));
       return Promise.resolve({
@@ -367,9 +367,8 @@ describe("ChatView", () => {
       />
     );
 
-    // Defaults to Direct (CLI default); user can toggle between Direct and Queue
-    expect(screen.getByRole("radio", { name: "Direct" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("radio", { name: "Queue" })).toHaveAttribute("aria-checked", "false");
+    // What Enter does in Claude's own terminal comes first
+    expect(screen.getAllByRole("radio", { checked: true }).map((r) => r.textContent)).toContain("Next step");
 
     // Existing queued message is visible in the compact queue tray (not faked as a sent bubble)
     expect(screen.getByText("1 queued")).toBeInTheDocument();
@@ -392,7 +391,7 @@ describe("ChatView", () => {
     expect(screen.getByText("Also check memory usage")).toBeInTheDocument();
     expect(screen.getByText("2 queued")).toBeInTheDocument();
 
-    // Typing while queued is never locked: Enter in Direct mode delivers directly (mode="now"), matching CLI default
+    // Typing while queued is never locked: Enter is Claude's own Enter
     fireEvent.change(ta, { target: { value: "Stop and pivot to X" } });
     fireEvent.keyDown(ta, { key: "Enter" });
 
@@ -401,13 +400,19 @@ describe("ChatView", () => {
         "/api/sessions/send",
         expect.objectContaining({
           method: "POST",
-          body: JSON.stringify({ internalName: "s_demo", text: "Stop and pivot to X", from: "you", mode: "now" })
+          body: JSON.stringify({ internalName: "s_demo", text: "Stop and pivot to X", from: "you", mode: "enter" })
         })
       );
     });
 
-    // Switching the selector to Queue makes Enter queue as well
-    fireEvent.click(screen.getByRole("radio", { name: "Queue" }));
+    // ⌘Enter reaches it right away
+    fireEvent.change(ta, { target: { value: "Stop now" } });
+    fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
+    await waitFor(() => expect(JSON.parse(String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1].body)))
+      .toMatchObject({ text: "Stop now", mode: "now" }));
+
+    // Choosing "When done" makes Enter hold it as well
+    fireEvent.click(screen.getByRole("radio", { name: "When done" }));
     fireEvent.change(ta, { target: { value: "Queued via selector" } });
     fireEvent.keyDown(ta, { key: "Enter" });
 
@@ -424,6 +429,70 @@ describe("ChatView", () => {
     // Queue actions ("Send now") route directly through hop's queue ops
     fireEvent.click(screen.getAllByRole("button", { name: "Send now" })[0]);
     expect(onQueueOp).toHaveBeenCalledWith("now", "q_1", undefined);
+  });
+});
+
+describe("Sending", () => {
+  const working = (over: Partial<ChatSnapshot> = {}) => render(
+    <ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}}
+              initial={{ ...SAMPLE, phase: "working", ...over }} />);
+  const choices = () => screen.getAllByRole("radio").map((r) => r.textContent).filter((t) => /now|step|done/i.test(t || ""));
+
+  it("starts from what Enter does in each agent", () => {
+    for (const [agent, onEnter, want] of [
+      ["codex", "now", ["Now", "When done"]],
+      ["claude", "queue", ["Next step", "Now", "When done"]],
+      ["antigravity", "queue", ["When done", "Now"]],
+      ["antigravity", "now", ["Now", "When done"]]
+    ] as const) {
+      const { unmount } = working({ agent, onEnter });
+      expect(choices()).toEqual(want);
+      expect(screen.getByRole("radio", { name: want[0] })).toHaveAttribute("aria-checked", "true");
+      unmount();
+    }
+  });
+
+  it("sends Claude's own queue now", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "sent" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    working({ waiting: [{ at: 1, text: "Also check the pond", from: "you" }, { at: 2, text: "Batch 4 is up", from: "planner" }] });
+    expect(screen.getByText("Also check the pond")).toBeInTheDocument();
+    expect(screen.getByText("From planner")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Send all now" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/sessions/send-queued",
+      expect.objectContaining({ body: JSON.stringify({ name: "s_demo" }) })));
+  });
+
+  it("takes a pasted picture, sends its path and shows it again", async () => {
+    const path = "/home/me/.hop2/uploads/s_demo/image.png";
+    const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve({
+      ok: true, json: async () => url.startsWith("/api/sessions/upload") ? { ok: true, path } : { status: "sent" }
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}} initial={SAMPLE} />);
+    const box = screen.getByRole("textbox", { name: "Message demo" });
+    const file = new File(["x"], "image.png", { type: "image/png" });
+    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [file], items: [] } });
+    const src = "/api/sessions/upload?name=s_demo&file=image.png";
+    await waitFor(() => expect(screen.getByAltText("image.png")).toHaveAttribute("src", src));
+    fireEvent.change(box, { target: { value: "What is this?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/sessions/send", expect.objectContaining({
+      body: JSON.stringify({ internalName: "s_demo", text: `What is this?\nAttached image: ${path}`, from: "you" })
+    })));
+    // In the thread: the picture, not its path. Nothing left in the box.
+    expect(screen.getAllByAltText("image.png")).toHaveLength(1);
+    expect(screen.queryByText(/Attached image/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove image.png" })).toBeNull();
+  });
+
+  it("leaves copied text with a picture in it as text", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ChatView session="s_demo2" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}} initial={SAMPLE} />);
+    fireEvent.paste(screen.getByRole("textbox", { name: "Message demo" }),
+      { clipboardData: { getData: () => "a table", files: [new File(["x"], "t.png", { type: "image/png" })], items: [] } });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
@@ -711,6 +780,14 @@ describe("Session modes and reading history", () => {
     expect(newest).not.toHaveClass("short");
     fireEvent.click(screen.getByRole("button", { name: "Show the rest" }));
     expect(older).not.toHaveClass("short");
+    // All shows all of it, until folded there.
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    expect(container).toHaveTextContent("END");
+    expect(container).toHaveTextContent("Closed.");
+    expect(container.querySelector(".chat-msg.short")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show the rest" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: /From planner/ })[0]);
+    expect(container).not.toHaveTextContent("END");
   });
 
   it("renders data as properties and tables, including tools, search previews and queued messages", () => {

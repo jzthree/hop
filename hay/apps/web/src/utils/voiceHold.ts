@@ -103,7 +103,7 @@ export const createVoiceHold = (opts: VoiceHoldOptions) => {
     if (sendText && text) opts.send(text);
   };
 
-  const start = () => {
+  const start = (byKey = true) => {
     pending = false;
     if (active) return;
     const Ctor = speechRecognitionCtor();
@@ -117,9 +117,9 @@ export const createVoiceHold = (opts: VoiceHoldOptions) => {
     finalText = "";
     interimText = "";
     // Erase every space that reached the app during this hold.
-    for (let i = 0; i < Math.max(1, spacesTyped); i++) opts.send("\x7f");
+    if (byKey) for (let i = 0; i < Math.max(1, spacesTyped); i++) opts.send("\x7f");
     spacesTyped = 0;
-    armWatchdog();
+    armWatchdog(byKey ? MAX_HOLD_MS : 5 * MAX_HOLD_MS);
     window.addEventListener("blur", onWindowBlur);
     opts.setOverlay("");
     if (!listen(Ctor)) { opts.notify("Voice input could not start"); finish(false, "listen-failed"); }
@@ -219,9 +219,9 @@ export const createVoiceHold = (opts: VoiceHoldOptions) => {
 
   // Last line of defence. Nothing should hold the microphone for a minute,
   // and no failure mode of this controller may leave the space bar dead.
-  const armWatchdog = () => {
+  const armWatchdog = (after: number) => {
     window.clearTimeout(watchdog);
-    watchdog = window.setTimeout(() => { if (active) stop(); }, MAX_HOLD_MS);
+    watchdog = window.setTimeout(() => { if (active) stop(); }, after);
   };
   // Releasing space outside the terminal (window switch mid-hold) means the
   // keyup never arrives, so end the hold when focus leaves.
@@ -278,7 +278,7 @@ export const createVoiceHold = (opts: VoiceHoldOptions) => {
           // Types via the keypress this keydown will spawn; counted so a
           // matured hold knows to erase it.
           spacesTyped = 1;
-          timer = window.setTimeout(start, threshold);
+          timer = window.setTimeout(() => start(), threshold);
           return true;
         }
         // Auto-repeat while held: preventDefault suppresses its keypress,
@@ -318,7 +318,8 @@ export const createVoiceHold = (opts: VoiceHoldOptions) => {
     opts.setOverlay(null);
   };
 
-  return { handleKey, dispose, isActive: () => active };
+  /** From a button: listens until stop(), with no space to take back. */
+  return { handleKey, dispose, begin: () => start(false), stop: () => { if (active) stop(); }, isActive: () => active };
 };
 
 /**

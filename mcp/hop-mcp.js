@@ -327,7 +327,8 @@ const REQUEST_JSON_TIMEOUT_MS = 30000;
 const CREATE_TERMINAL_OUTPUT_WARMUP_MS = 1200;
 const DEFAULT_TERMINAL_COLS = 140;
 const DEFAULT_TERMINAL_ROWS = 40;
-const UI_PARSER_FLUSH_TIMEOUT_MS = 200;
+const UI_PARSER_FLUSH_TIMEOUT_MS = 2000;
+const UI_REPLAY_TIMEOUT_MS = 4000;
 const DEFAULT_SEND_KEY_REPEAT = 1;
 const WAIT_POLL_INTERVAL_MS = 40;
 const DEFAULT_WAIT_MAX_MS = 30000;
@@ -2259,6 +2260,14 @@ class TerminalStreamManager {
   async flushVirtualScreen(terminalId, timeoutMs = UI_PARSER_FLUSH_TIMEOUT_MS) {
     const state = this.streams.get(terminalId);
     if (!state || !state.virtualScreen) return;
+    // A new reader (every hopa command is one) is sent the terminal's history
+    // first. Read before it had all arrived, the screen was one from the past.
+    const until = Date.now() + UI_REPLAY_TIMEOUT_MS;
+    const replaying = () => !state.closed && (state.replayUntil || 0) > state.lastServerEventId;
+    if (replaying()) {
+      while (replaying() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 15));
+      timeoutMs = Math.max(timeoutMs, until - Date.now());
+    }
     const timeout = new Promise((resolve) => setTimeout(resolve, timeoutMs));
     await Promise.race([state.parseQueue.catch(() => {}), timeout]);
   }
@@ -2462,7 +2471,10 @@ class TerminalStreamManager {
       state.error = null;
       this.resolveConnection(state);
 
-      res.on('data', chunk => this.handleChunk(state, chunk.toString('utf8')));
+      state.replayUntil = Number(res.headers['x-hop-stream-latest']) || 0;
+      // (A character can be split between two chunks.)
+      res.setEncoding('utf8');
+      res.on('data', chunk => this.handleChunk(state, chunk));
       res.on('end', () => {
         state.connected = false;
         state.connecting = false;

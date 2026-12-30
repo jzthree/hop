@@ -6,6 +6,8 @@ import { hasMore, opensBriefly, replyParts } from "../utils/chatReply";
 import { addressed, conversation, excerpt, personalPrompt, placeRuns, promptParts, runBrief, spell, viewLinks, type AgentRun, type RunPlace } from "../utils/chatTimeline";
 import { savedMode, savedPaneWidth, saveMode, savePaneWidth, useChatVisit, type ChatMode } from "../utils/chatVisit";
 import { useChatDraft } from "../utils/chatDraft";
+import { fileName, imageUrl, splitFiles, useChatFiles, withFiles } from "../utils/chatFiles";
+import { createVoiceHold, speechRecognitionCtor } from "../utils/voiceHold";
 import { SessionModeSwitch } from "./SessionMode";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
@@ -60,7 +62,23 @@ export type ChatSnapshot = {
   pendingAsk: { reason: string; at: number; type?: string } | null;
   queued?: QueuedMessage[];
   queuedCount?: number;
+  /** What Enter does in this agent while it works. */
+  onEnter?: "now" | "queue";
+  /** In the agent's own queue: typed while it works, not read yet. */
+  waiting?: { at: number; text: string; from: string }[];
 };
+
+/** When a message written during a turn reaches the agent. */
+type Delivery = "now" | "step" | "done";
+const DELIVERY: Record<Delivery, { label: string; mode: "now" | "enter" | "queue"; says: string }> = {
+  now: { label: "Now", mode: "now", says: "Reaches the agent right away" },
+  step: { label: "Next step", mode: "enter", says: "Read as soon as the current step ends" },
+  done: { label: "When done", mode: "queue", says: "Held until the turn ends. You can still edit it" }
+};
+/** Its first is what Enter does in that agent's own terminal. */
+const deliveriesFor = (agent: string | null | undefined, onEnter?: "now" | "queue"): Delivery[] =>
+  (onEnter ?? (agent === "codex" ? "now" : "queue")) === "now" ? ["now", "done"]
+    : agent === "claude" ? ["step", "now", "done"] : ["done", "now"];
 
 type Reply = Extract<ChatItem, { kind: "assistant" }>;
 type WorkItem = Extract<ChatItem, { kind: "thinking" | "tool" }> | Reply;
@@ -113,6 +131,9 @@ const icons = {
   queue: "M4 5h16M4 11h9M4 17h6m8-3v7m-3.5-3.5h7",
   view: "M4 3h11l5 5v13H4zM14 3v6h6M8 13h8m-8 4h5",
   latest: "M12 4v16m-7-7 7 7 7-7",
+  attach: "M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
+  mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3ZM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21",
+  file: "M6 3h8l4 4v14H6zM14 3v5h4",
   up: "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v5"
 };
 
@@ -668,13 +689,28 @@ const ActivityCluster = ({
   );
 };
 
-const UserMessage = ({ item, readOnly, expanded, onToggle }: {
+/** The pictures and files that went with a message. */
+const SentFiles = ({ session, paths }: { session: string; paths: string[] }) => (
+  <div className="chat-files sent">{paths.map((path, i) => <SentFile key={i} path={path} url={imageUrl(session, path)} />)}</div>
+);
+const SentFile = ({ path, url }: { path: string; url: string | null }) => {
+  const [gone, setGone] = useState(false);
+  return url && !gone
+    ? <a className="chat-picture" href={url} target="_blank" rel="noreferrer" title={path}>
+        <img src={url} alt={fileName(path)} loading="lazy" onError={() => setGone(true)} />
+      </a>
+    : <span className="chat-file" title={path}><ChatIcon name="file" /><span>{fileName(path)}</span></span>;
+};
+
+const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
   item: Extract<ChatItem, { kind: "user" }>;
+  session: string;
   readOnly: boolean;
   expanded: boolean;
   onToggle: () => void;
 }) => {
-  const { author, tags, text } = promptParts(item, readOnly);
+  const { author, tags, text: whole } = promptParts(item, readOnly);
+  const { text, paths } = useMemo(() => splitFiles(whole), [whole]);
   const isLong = text.length > LONG_USER_CHARS || text.split("\n").length > LONG_USER_LINES;
   const own = personalPrompt(item);
   const preview = useMemo(() => own ? "" : oneLinePreview(chatText(text), 320), [own, text]);
@@ -701,6 +737,7 @@ const UserMessage = ({ item, readOnly, expanded, onToggle }: {
       </div>
       <div className={"chat-user-bubble" + (isLong && !expanded ? " clamped" : "")}>
         {text && <div className="chat-user-text prose"><ChatContent source={text} /></div>}
+        {paths.length > 0 && <SentFiles session={session} paths={paths} />}
         {isLong && (
           <button type="button" className="chat-fold-btn" aria-expanded={expanded} onClick={onToggle}>
             {expanded ? "Show less" : "Show more"}
@@ -859,8 +896,11 @@ export const ChatView = ({
   const finder = useRef<HTMLDivElement>(null);
   const [draft, setDraft, beginSend] = useChatDraft(readFrom ? null : session);
   const recalled = useRef<string | null>(null);
-  // While an agent is busy/queued, user can pick Direct (CLI default) vs Queue (wait for turn end).
-  const [deliveryMode, setDeliveryMode] = useState<"direct" | "queue">("direct");
+  const { files, add: addFiles, remove: removeFiles, restore: restoreFiles } = useChatFiles(readFrom ? null : session);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
+  // Null until chosen: what Enter does in this agent's own terminal.
+  const [pickedDelivery, setPickedDelivery] = useState<Delivery | null>(null);
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<{ id: string; text: string; at: number }[]>([]);
@@ -1019,6 +1059,9 @@ export const ChatView = ({
   const isWorking = snap?.phase === "working" && !ask;
   const hasQueued = queuedList.length > 0;
   const canChooseDelivery = !!snap?.agent && (isWorking || hasQueued);
+  const deliveries = deliveriesFor(snap?.agent, snap?.onEnter);
+  const delivery = pickedDelivery && deliveries.includes(pickedDelivery) ? pickedDelivery : deliveries[0];
+  const waiting = snap?.waiting ?? [];
   const effectivePollMs = !readFrom && (isWorking || hasQueued) ? Math.min(pollMs, 750) : pollMs;
 
   useEffect(() => {
@@ -1142,7 +1185,7 @@ export const ChatView = ({
     }
     if (jump.query || (item.kind === "assistant" && !item.progress)) setExpandedPrompts((prev) => {
       const next = new Set(prev).add(item.id);
-      next.delete("full:" + item.id);
+      next.delete("shut:" + item.id);
       return next;
     });
     setDestination(jump);
@@ -1314,17 +1357,18 @@ export const ChatView = ({
     }
   };
 
-  // Match hop's CLI behavior:
-  //  - Defaults to "direct" (adopts the underlying CLI's native Enter behavior via mode="now").
-  //  - When an agent is working or has queued messages, the user can switch between Direct and Queue.
-  //  - Tab (with text in the box while working/queued) or ⌘⌥⏎ always queues (mode="queue").
-  //  - Typing is never locked while working or while messages are queued.
-  const submit = async (overrideIntent?: "direct" | "queue") => {
-    const text = draft.trim();
-    if (!text) return;
-    const chosen: "direct" | "queue" = overrideIntent ?? (canChooseDelivery ? deliveryMode : "direct");
-    const mode: "now" | "queue" | undefined =
-      chosen === "queue" ? "queue" : (isWorking || hasQueued ? "now" : undefined);
+  // During a turn the message goes as chosen. Enter starts as the agent's own
+  // Enter; Tab and ⌘⌥⏎ hold it for the end, ⌘⏎ sends it right away. Typing is
+  // never locked.
+  const adding = files.some((f) => !f.path && !f.error);
+  const canSend = !adding && (!!draft.trim() || files.some((f) => f.path));
+  const submit = async (as?: Delivery) => {
+    if (!canSend) return;
+    const sent = files.filter((f) => f.path);
+    const text = withFiles(draft.trim(), sent);
+    const chosen = as ?? delivery;
+    const mode = chosen === "done" && snap?.agent ? "queue" as const : canChooseDelivery ? DELIVERY[chosen].mode : undefined;
+    const held = canChooseDelivery ? chosen === "done" : as === "done";
 
     inputRef.current?.focus({ preventScroll: true });
     setSending(true);
@@ -1333,17 +1377,19 @@ export const ChatView = ({
     const optId = `opt-${now}`;
     recalled.current = null;
     const finishSend = beginSend();
+    removeFiles(files.map((f) => f.id));
     jumpBottom();
 
-    if (chosen === "direct" && !isWorking && !hasQueued) {
+    if (!held && !canChooseDelivery) {
       setOptimistic((prev) => [...prev, { id: optId, text, at: now }]);
     }
 
-    const r = await sendToSession(session, text, "you", mode);
+    const r = await sendToSession(session, text, "you", held || canChooseDelivery ? mode : undefined);
     finishSend(!!r.status);
     setSending(false);
     if (!r.status) {
       setOptimistic((prev) => prev.filter((o) => o.id !== optId));
+      restoreFiles(sent);
       setSendNote(r.error || "Could not send message");
       return;
     }
@@ -1355,14 +1401,59 @@ export const ChatView = ({
         { id: r.id || `q-${now}`, from: "you", message: text, createdAt: now, note: r.reason }
       ]);
       setQueueFolded(false);
-    } else if (chosen === "direct" && (isWorking || hasQueued)) {
+    } else if (!held && canChooseDelivery) {
       setOptimistic((prev) => [...prev, { id: optId, text, at: now }]);
     }
     onSent?.();
     if (!initial) window.setTimeout(() => { if (viewRef.current && !viewRef.current.inert) void load(true); }, 350);
   };
 
+  const sendWaiting = async () => {
+    setQueueBusyId("waiting");
+    setSendNote(null);
+    try {
+      const res = await fetch("/api/sessions/send-queued", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: session })
+      });
+      if (!res.ok) setSendNote(((await res.json().catch(() => ({}))) as { error?: string }).error || "That didn’t work");
+      if (!initial) void load(true);
+    } catch {
+      setSendNote("Couldn’t reach hop");
+    } finally {
+      setQueueBusyId(null);
+    }
+  };
+
+  // Dictation: the terminal's own, from a button. The words are added to the
+  // message and never sent by themselves.
+  const draftNow = useRef({ draft, setDraft });
+  draftNow.current = { draft, setDraft };
+  const [heard, setHeard] = useState<string | null>(null);
+  const voice = useMemo(() => readFrom || !speechRecognitionCtor() ? null : createVoiceHold({
+    send: (words) => {
+      const { draft: was, setDraft: write } = draftNow.current;
+      write(was + (was && !/\s$/.test(was) ? " " : "") + words);
+    },
+    notify: setSendNote,
+    setOverlay: setHeard,
+    eligible: () => false
+  }), [readFrom]);
+  useEffect(() => () => voice?.dispose(), [voice]);
+  useEffect(() => { if (hidden) voice?.stop(); }, [hidden, voice]);
+
+  const takeFiles = (data: DataTransfer | null) => {
+    const picked = Array.from(data?.files || []);
+    if (!picked.length) for (const it of Array.from(data?.items || [])) {
+      const f = it.kind === "file" ? it.getAsFile() : null;
+      if (f) picked.push(f);
+    }
+    if (picked.length) void addFiles(picked);
+    return picked.length > 0;
+  };
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    // While listening, Enter ends the dictation; the next one sends.
+    if (heard !== null && e.key === "Enter") { e.preventDefault(); voice?.stop(); return; }
     // Empty-box history only. Never take the arrow keys from someone
     // editing a draft, selecting text or composing with an IME.
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.nativeEvent.isComposing &&
@@ -1383,7 +1474,7 @@ export const ChatView = ({
     // ⌘⌥⏎ / Ctrl+Alt+Enter queues just like in the CLI.
     if (isQueueChord(e) && snap?.agent) {
       e.preventDefault();
-      if (draft.trim()) void submit("queue");
+      void submit("done");
       return;
     }
     // Bare Tab with text in the box while working/queued queues for after the turn,
@@ -1399,14 +1490,14 @@ export const ChatView = ({
       canChooseDelivery
     ) {
       e.preventDefault();
-      void submit("queue");
+      void submit("done");
       return;
     }
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     // On touch keyboards Enter inserts a newline; the action button submits (or Cmd/Ctrl+Enter).
     if (window.matchMedia?.("(pointer: coarse)").matches && !e.metaKey && !e.ctrlKey) return;
     e.preventDefault();
-    void submit();
+    void submit(canChooseDelivery && (e.metaKey || e.ctrlKey) ? "now" : undefined);
   };
 
   const agentBadge = snap?.agent ? (AGENT_LABEL[snap.agent] || snap.agent) : null;
@@ -1496,12 +1587,16 @@ export const ChatView = ({
         const it = entry.item;
         if (it.kind === "user") {
           aside = !personalPrompt(it);
-          return <UserMessage key={it.id} item={it} readOnly={!!readFrom} expanded={expandedPrompts.has(it.id)}
-            onToggle={() => togglePrompt(it.id)} />;
+          // All means all: another agent's words are open until folded there.
+          const shut = aside && mode === "all" && "shut:" + it.id;
+          return <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
+            expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
+            onToggle={() => togglePrompt(shut || it.id)} />;
         }
-        // Answers to other agents stay short until opened, the last one aside.
+        // Answers to other agents are quieter. Opened inside the person's own
+        // chat, or beside it, they stay short too, the last one aside.
         const quiet = aside && (nested || mode === "all");
-        const brief = quiet && idx < list.length - 1;
+        const brief = quiet && nested && idx < list.length - 1;
         return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet}
           awaiting={!readFrom && !nested && idx > lastOwn}
           folded={brief && !expandedPrompts.has(it.id)} onToggle={brief ? () => togglePrompt(it.id) : undefined}
@@ -1509,11 +1604,11 @@ export const ChatView = ({
       });
     };
     return render;
-  }, [grouped, mode, reveal, shownRun, readFrom, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition]);
+  }, [grouped, mode, reveal, shownRun, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 
-  const queueMode = canChooseDelivery && deliveryMode === "queue";
+  const holds = canChooseDelivery && delivery === "done";
 
   return (
     <div
@@ -1762,54 +1857,91 @@ export const ChatView = ({
             )}
           </div>
         )}
+        {waiting.length > 0 && (
+          <div className="chat-queue-tray" role="region" aria-label={`In ${agentBadge || "the agent"}’s own queue`}>
+            <div className="chat-queue-list own">
+              {waiting.map((q, i) => (
+                <div key={i} className="chat-queue-row">
+                  {q.from !== "you" && <span className="chat-queue-from" title={q.from}>From {q.from}</span>}
+                  <span className="chat-queue-text" title={q.text}>{chatText(q.text)}</span>
+                  {i === 0 && <>
+                    <span className="chat-queue-when">Read at the next step</span>
+                    <div className="chat-queue-acts">
+                      <button type="button" className="chat-queue-btn" disabled={queueBusyId === "waiting"}
+                              onClick={() => void sendWaiting()}>{waiting.length > 1 ? "Send all now" : "Send now"}</button>
+                    </div>
+                  </>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
-        <div className={"chat-composer" + (canChooseDelivery ? "" : " direct-only")}>
+        <div className={"chat-composer" + (canChooseDelivery ? "" : " direct-only") + (dropping ? " dropping" : "")}
+             onDragOver={(e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
+             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+             onDrop={(e) => { setDropping(false); if (takeFiles(e.dataTransfer)) { e.preventDefault(); e.stopPropagation(); } }}>
+          {(files.length > 0 || heard !== null) && <div className="chat-composer-extra">
+            {files.length > 0 && <div className="chat-files">
+              {files.map((f) => {
+                const url = f.path ? imageUrl(session, f.path) : null;
+                return (
+                  <span key={f.id} className={"chat-file" + (f.error ? " trouble" : "") + (url ? " picture" : "")} title={f.error || f.path || f.name}>
+                    {url ? <img src={url} alt={f.name} /> : <ChatIcon name="file" />}
+                    {!url && <span>{f.error ? `${f.name}: ${f.error}` : f.path ? f.name : `Adding ${f.name}…`}</span>}
+                    <button type="button" aria-label={`Remove ${f.name}`} onClick={() => removeFiles([f.id])}>×</button>
+                  </span>
+                );
+              })}
+            </div>}
+            {heard !== null && <div className="chat-heard" role="status"><span className="chat-working-dot" />{heard || "Listening…"}</div>}
+          </div>}
           <AutoGrowTextarea
             textSize={fontSize}
             ref={inputRef}
             className="chat-input"
             maxHeight={200}
             aria-label={`Message ${sessionLabel}`}
-            placeholder={queueMode ? `Queue for after ${agentBadge || "the agent"} finishes…` : `Message ${sessionLabel}…`}
+            placeholder={holds ? `For when ${agentBadge || "the agent"} is done…` : `Message ${sessionLabel}…`}
             value={draft}
             onChange={(e) => { recalled.current = null; setDraft(e.target.value); }}
             onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              // A copied picture has no text with it; a copied table or slide
+              // has both, and its text is what was meant.
+              if (!e.clipboardData.getData("text/plain") && takeFiles(e.clipboardData)) e.preventDefault();
+            }}
           />
           <div className="chat-composer-actions">
+            <button type="button" className="chat-tool-btn" aria-label="Add a picture or file" title="Add a picture or file (or paste one)"
+                    onClick={() => filePicker.current?.click()}><ChatIcon name="attach" /></button>
+            <input ref={filePicker} type="file" multiple hidden aria-hidden="true" tabIndex={-1}
+                   onChange={(e) => { void addFiles(Array.from(e.target.files || [])); e.target.value = ""; inputRef.current?.focus({ preventScroll: true }); }} />
+            {voice && <button type="button" className="chat-tool-btn" aria-pressed={heard !== null}
+                              aria-label={heard === null ? "Dictate" : "Stop dictating"} title={heard === null ? "Dictate" : "Stop dictating"}
+                              onClick={() => { if (heard === null) voice.begin(); else voice.stop(); inputRef.current?.focus({ preventScroll: true }); }}>
+              <ChatIcon name="mic" />
+            </button>}
             {canChooseDelivery && (
-              <div className="chat-delivery-mode" role="radiogroup" aria-label="Delivery mode">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={deliveryMode === "direct"}
-                  title={`Deliver directly to ${agentBadge || "the CLI"} now (CLI default)`}
-                  onClick={() => setDeliveryMode("direct")}
-                >
-                  Direct
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={deliveryMode === "queue"}
-                  title={`Hold in hop queue until ${agentBadge || "the agent"}'s turn ends`}
-                  onClick={() => setDeliveryMode("queue")}
-                >
-                  Queue
-                </button>
+              <div className="chat-delivery-mode" role="radiogroup" aria-label="When to send">
+                {deliveries.map((d) => (
+                  <button key={d} type="button" role="radio" aria-checked={delivery === d} title={DELIVERY[d].says}
+                          onClick={() => setPickedDelivery(d)}>{DELIVERY[d].label}</button>
+                ))}
               </div>
             )}
             <span className="chat-shortcuts" aria-hidden="true">
-              {queueMode ? "Enter queues" : canChooseDelivery ? "Enter sends · Tab queues" : "Enter sends · Shift + Enter for a new line"}
+              {canChooseDelivery ? delivery === "now" ? "Tab: when done" : "⌘ Enter: now" : ""}
             </span>
             <button
               type="button"
               className="chat-send-btn"
-              disabled={!draft.trim()}
-              title={queueMode ? "Queue for when the turn ends" : "Send message"}
+              disabled={!canSend}
+              title={canChooseDelivery ? DELIVERY[delivery].says : "Send message"}
               onClick={() => void submit()}
             >
-              {sending && !draft.trim() ? "Sending…" : queueMode ? "Queue" : "Send"}
-              <ChatIcon name={queueMode ? "queue" : "send"} />
+              <span>{sending && !draft.trim() ? "Sending…" : adding ? "Adding…" : holds ? "Queue" : "Send"}</span>
+              <ChatIcon name={holds ? "queue" : "send"} />
             </button>
           </div>
         </div>

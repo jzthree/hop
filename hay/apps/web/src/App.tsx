@@ -16,6 +16,7 @@ import { installTypeAhead, type TypeAheadLayer } from "./utils/typeAheadLayer";
 import { attachScrollFlywheel, batchWheelInput } from "./utils/scrollFlywheel";
 import { collectTerminalMatches, selectTerminalMatch } from "./utils/terminalSearch";
 import { createVoiceHold, speechRecognitionCtor } from "./utils/voiceHold";
+import { carryDraft } from "./utils/chatDraft";
 import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
 import { cellAtPoint } from "./utils/urlAtCell";
@@ -5155,6 +5156,8 @@ const App = () => {
     if (viewsPage) setViewsOpen(null);
     setSideTab(null);
     setSessionMode(next);
+    // The unsent message comes along.
+    if (currentKey && !wallUnder && next !== (visibleChatKey === currentKey ? "chat" : "terminal")) void carryDraft(currentKey, next);
     if (!wallUnder && !touchKeyboard) focusTerminalSoon();
   };
   const closeChat = () => chooseMode("terminal");

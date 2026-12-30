@@ -1003,6 +1003,16 @@ test('a dropped file uploads to host staging and never escapes it', async () => 
     `traversal stayed in staging, got ${evil.data.path}`);
   assert.equal(path.basename(evil.data.path), 'hop-pwned');
 
+  // Chat shows a picture that was sent, as a picture and nothing else.
+  const see = async (file) => fetch(`http://127.0.0.1:${state.port}/api/sessions/upload?name=${encodeURIComponent(session)}&file=${encodeURIComponent(file)}`,
+    { headers: { Authorization: `Bearer ${state.sessionSecret}` } });
+  const shown = await see('shot.png');
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get('content-type'), 'image/png');
+  assert.equal(shown.headers.get('x-content-type-options'), 'nosniff');
+  assert.ok(Buffer.from(await shown.arrayBuffer()).equals(bytes));
+  for (const file of ['hop-pwned', 'none.png', '../shot.png/../../x.png', '']) assert.equal((await see(file)).status, 404, file);
+
   // An unknown session is not a place to write files.
   const nowhere = await requestUpload(
     state.port, state.sessionSecret,
@@ -2180,6 +2190,7 @@ process.stdin.on('data', (d) => {
       // Codex mid-turn: Tab takes what is typed into its own queue.
       fs.appendFileSync(path.join(dir, 'tabbed.log'), box + '\\n'); box = '';
     }
+    else if (c === '\\n') box += c;
     else if (c === '\\x05' || c === '\\t') { /* end / tab: nothing here */ }
     else if (c >= ' ') box += c;
   }
@@ -2517,6 +2528,48 @@ test('a message for an agent never joins a draft: it goes past one that sat stil
   const asAgentOnly = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName: shellInternal, text: 'echo hi', agentOnly: true }, userHeaders);
   assert.equal(asAgentOnly.data.status, 'not-agent', JSON.stringify(asAgentOnly));
   assert.ok(notAgent.data.id);
+});
+
+test('an unsent message moves between the terminal and Chat, whole or not at all', async () => {
+  const dir = path.join(tempDir, 'draft-claude');
+  await fs.mkdir(dir, { recursive: true });
+  const script = path.join(dir, 'fake-claude.js');
+  await fs.writeFile(script, FAKE_CLAUDE);
+  const box = async () => { try { return await fs.readFile(path.join(dir, 'box.txt'), 'utf8'); } catch { return null; } };
+  const until = async (want) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15_000) { if ((await box()) === want) return; await delay(150); }
+    assert.equal(await box(), want);
+  };
+  const term = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', {
+    name: 'draftfake', cwd: dir, startup: `node ${script} ${dir}`, autoStart: true
+  }, userHeaders);
+  assert.equal(term.status, 200);
+  await until('');
+  const internal = term.data.sessionName;
+  const sessDir = path.join(hopHome, 'claude-sessions');
+  await fs.mkdir(sessDir, { recursive: true });
+  await fs.writeFile(path.join(sessDir, `${internal}.turn`), JSON.stringify({ sessionId: 'fake-draft', agent: 'claude', at: new Date(Date.now() - 60_000).toISOString() }));
+  const draft = (body, headers = userHeaders) => requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/draft', { name: internal, ...body }, headers);
+
+  assert.equal((await draft({ op: 'take' })).data.status, 'none');
+  const put = await draft({ op: 'put', text: 'half a thought\nand its second line' });
+  assert.equal(put.data.status, 'moved', JSON.stringify(put.data));
+  await until('half a thought\nand its second line');
+  // It never joins what is already there.
+  assert.equal((await draft({ op: 'put', text: 'another' })).data.status, 'left');
+  assert.equal((await draft({ op: 'take' }, agentHeaders)).status, 403, 'an agent does not read it');
+  const took = await draft({ op: 'take' });
+  assert.equal(took.data.status, 'moved', JSON.stringify(took.data));
+  assert.equal(took.data.text, 'half a thought\nand its second line');
+  await until('');
+  // Nothing was sent, and a question on screen gets no keys.
+  assert.equal(await fs.readFile(path.join(dir, 'got.log'), 'utf8').catch(() => ''), '');
+  await fs.writeFile(path.join(dir, 'MENU'), '');
+  await delay(1200);
+  assert.equal((await draft({ op: 'put', text: 'x' })).data.status, 'left');
+  assert.equal(await fs.readFile(path.join(dir, 'menu-keys.log'), 'utf8').catch(() => ''), '');
+  await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/delete', { name: 'draftfake', internalName: internal });
 });
 
 test('hop send to agy: one paste across writes, no Enter on a clipped tail', async () => {

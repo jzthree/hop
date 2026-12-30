@@ -166,7 +166,7 @@ On Mac, select terminal text and press ⌘C or choose **Edit → Copy**. This wo
 Switch between **Terminal** and **Chat** in the session header. The session stays connected. Both modes use the same text size. Change it in Settings or use ⌘+ and ⌘− on Mac. Chat keeps your reading position and filter while you switch modes or move the conversation into a side column.
 
 - **My chat** opens first: your messages, the replies to them and any question for you. Each stretch of check-backs and messages between agents folds into one line, such as **Agent chat for 3m 15s**. Open it to read it in place. Views published along the way stay visible. When the latest page contains only agent chat, Chat can look back up to three pages for your last exchange.
-- **All** shows everything in order, with messages from other agents and timers on one line each.
+- **All** shows everything in order, including messages between agents in full. Select one to fold it to a line.
 - **Side by side**, on wide screens, keeps **My chat** on the left and puts agent chat in its own column. **Before** and **After** show what your chat said on either side of the stretch you are reading. Select one to go there, or select an **Agent chat** line to show it in the column. Drag the column's edge to resize it and double-click the edge for the default width.
 - Chat remembers the choice for each session on this device. Other sessions start in the one you chose last.
 - **Since you last looked** shows counts and a short excerpt when you return to new work. Select it to jump back in. The reading marker stays on this device and advances when the latest timeline entry is in view. If the marker falls outside the loaded history, **Recent** counts only the available entries.
@@ -178,7 +178,17 @@ Switch between **Terminal** and **Chat** in the session header. The session stay
 - Chat presents structured results as labeled properties or tables. **Copy table** copies the displayed cells for a spreadsheet. Multiline commands appear as code. **Copy** on the code block preserves line breaks, indentation and escapes. The reply's copy button preserves its original Markdown.
 - Each session has its own draft in this window. It survives switching sessions, reloading the page and restoring the Mac window after a normal quit. In an empty composer, ↑ and ↓ recall your previous text prompts. A request for approval opens in Terminal for review.
 
-While an agent is busy, **Direct** sends to the terminal immediately and **Queue** waits for the turn to finish. On a computer, Enter uses the selected mode, Shift+Enter adds a line, and Tab queues a draft when the delivery controls are visible. On a touch keyboard, Enter adds a line. Tap **Send** or **Queue** to submit.
+While an agent is busy, choose when your message reaches it. The first choice is what Enter does in that agent's own terminal:
+
+- **Now**: right away. This is Codex's Enter. In Claude and Antigravity it uses their own send-now key. ⌘Enter (Ctrl+Enter elsewhere) does it once.
+- **Next step** (Claude): Claude queues it and reads it when the current step ends. What is waiting there shows above the box, with **Send now**.
+- **When done**: hop holds it until the turn ends, and you can still edit or cancel it. Tab or ⌘⌥Enter does it once. This is Antigravity's Enter, unless its *Queued Messages* setting says otherwise.
+
+On a computer, Enter sends and Shift+Enter adds a line. On a touch keyboard, Enter adds a line. Tap **Send** or **Queue** to submit.
+
+Paste a picture into the box, drop files on it, or use the paperclip. The agent is given the file's path, and the picture shows in the chat. The microphone types what you say; it never sends by itself.
+
+What you have typed but not sent comes along when you switch between Terminal and Chat. A long draft, or one with a pasted block in it, stays where it is.
 
 ### Drive a Subagent Over MCP
 

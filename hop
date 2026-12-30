@@ -27,6 +27,7 @@ const recentlyClosed = require('./lib/recently-closed');
 const messageLog = require('./lib/message-log');
 const answers = require('./lib/answers');
 const sessionChat = require('./lib/session-chat');
+const sendNowKeys = require('./lib/send-now');
 const rolloutFile = require('./lib/codex-rollout');
 const nebulaRelay = require('./lib/nebula-relay');
 const notebookView = require('./lib/notebook-view');
@@ -12336,7 +12337,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         // just read says which: Tab while a turn runs, Enter should the run
         // have ended that moment (Tab sends nothing from a free Codex).
         const busy = opts.intoGoalRun === true && screenWorking !== null ? screenWorking : phase === 'working';
-        const submitKey = busy && agent === 'codex' && !cb.sendNow ? '\t' : '\r';
+        const submitKey = sendNowKeys.submitKey({ agent, busy, sendNow: cb.sendNow === true, agySettings: agent === 'antigravity' ? agySettings() : null });
         const e2 = await attachTerminalApiClient(cb.session, entry.displayName || cb.session, { actor: 'system', label: cb.queued ? 'queued' : 'checkback', typeOnly: true });
         try {
             // The attach returns before its socket is open; type only once it
@@ -12453,8 +12454,13 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         return { ok: false, unsent: true, reason: "the input box was not on screen after Enter, so hop cannot say it went; trying again" };
                     }
                     traceDelivery(cb, 'checked');
-                    if (!still) return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
-                    if (attempt < 2) sendTerminalInput(e2, submitKey);
+                    if (!still) {
+                        // Claude's Enter queued it. (Not with a draft set aside:
+                        // Claude has put that back in the box, and it would go too.)
+                        if (busy && agent === 'claude' && cb.sendNow && !aside) await claudeSendQueued(e2, cb.session, entry);
+                        return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
+                    }
+                    if (attempt < 2) sendTerminalInput(e2, submitKey === '\x1bm' ? '\r' : submitKey);
                 }
                 // Never leave it typed and unsent.
                 const cleared = gated ? await clearOwnText(e2, cb.session, sending) : false;
@@ -12475,6 +12481,19 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
         deliveriesInFlight.delete(cb.id);
         releaseDeliveryLock(cb.session, cb.id);
     }
+}
+const agySettings = () => {
+    try { return JSON.parse(readCached(path.join(AGY_DATA_DIR, 'settings.json'), { optional: true }) || '{}'); } catch (e) { return {}; }
+};
+// Claude's own queue, sent now. False where this Claude has no such key, or
+// when its box holds a draft, which the key would send as well.
+async function claudeSendQueued(e2, session, entry) {
+    const chat = sessionChat.readSessionChat(resolveSessionTranscriptPathForSearch(session, entry), { agent: 'claude', limit: 1 });
+    if (!sendNowKeys.claudeSendsNow(chat.version)) return false;
+    const box = await readRoomComposer(session, 'claude');
+    if (!box?.state.found || box.state.menu || !box.state.isEmpty) return false;
+    for (const key of sendNowKeys.CLAUDE_SEND_NOW) { sendTerminalInput(e2, key); await sleepMs(80); }
+    return true;
 }
 // What a delivery attempt does to the record. False when nothing changed.
 function applyDelivery(cb, r, now, displayName) {
@@ -20939,6 +20958,10 @@ happens until someone clicks it.
                     agent: fullData.agent || entry?.agent || null,
                     model: fullData.model || entry?.agentModel || null,
                     phase,
+                    // What Enter does in this agent while it works, and what it
+                    // holds in a queue of its own (Claude says; the others don't).
+                    onEnter: sendNowKeys.onEnter(fullData.agent || entry?.agent, entry?.agent === 'antigravity' ? agySettings() : null),
+                    waiting: phase === 'working' ? fullData.waiting || [] : [],
                     rev: stateSig,
                     transcriptFound: fullData.transcriptFound,
                     items: fullData.items || [],
@@ -21041,6 +21064,24 @@ happens until someone clicks it.
                     res.end(JSON.stringify({ error: 'Invalid request' }));
                 }
             });
+            return;
+        }
+        // An uploaded picture, shown again beside the message it went with.
+        if (parsedUrl.pathname === '/api/sessions/upload' && req.method === 'GET') {
+            const id = resolveSessionInternalName(parsedUrl.query.name, parsedUrl.query.internalName);
+            const file = path.basename(String(parsedUrl.query.file || ''));
+            const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic' }[path.extname(file).toLowerCase()];
+            const known = id && SESSION_NAME_RE.test(id) && (getEffectiveSessionConfig(id) || hopSessionExists(id)) && canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(id));
+            let bytes = null;
+            if (known && type && !file.startsWith('.')) {
+                try {
+                    const at = path.join(HOME_DIR, 'uploads', id, file);
+                    if (fs.lstatSync(at).isFile()) bytes = fs.readFileSync(at);
+                } catch (e) { /* cleaned up */ }
+            }
+            if (!bytes) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Not here any more' })); return; }
+            res.writeHead(200, { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Cache-Control': 'private, max-age=86400' });
+            res.end(bytes);
             return;
         }
         if (parsedUrl.pathname === '/api/sessions/upload' && req.method === 'POST') {
@@ -22769,7 +22810,9 @@ happens until someone clicks it.
                         // own notice, not theirs — kept off their Answers.
                         fromApp: input.app,
                         replyHere: input.replyHere === true,
-                        force: input.mode === 'now',
+                        // 'now' reaches the agent this moment, whatever its Enter
+                        // does; 'enter' is that Enter (Claude: after this step).
+                        force: input.mode === 'now' || input.mode === 'enter',
                         createdBy: actor === 'agent' ? 'agent' : 'user'
                     }, now);
                     if (input.mode === 'now') cb.sendNow = true;
@@ -22780,6 +22823,105 @@ happens until someone clicks it.
                     if (input.mode !== 'queue') await attemptQueuedNow(cb);
                     const sent = cb.status === 'delivered';
                     reply(200, { ok: true, status: sent ? 'sent' : 'queued', id: cb.id, ...(sent ? {} : { reason: cb.lastError || 'sends when the turn ends' }) });
+                } catch (e) {
+                    reply(400, { error: e?.message || 'Invalid request' });
+                }
+            });
+            return;
+        }
+        // The unsent message, between the terminal's input box and Chat.
+        // take: out of the box, to be written on in Chat. put: into it.
+        // 'left' says it stayed where it was, whole.
+        if (parsedUrl.pathname === '/api/sessions/draft' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 65536) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+                try {
+                    const { name, op, text } = JSON.parse(body || '{}');
+                    // What a person is part-way through writing is theirs.
+                    if (resolveActor(req) === 'agent') return reply(403, { error: "An unsent message is your person's" });
+                    if (op !== 'take' && op !== 'put') return reply(400, { error: 'take or put' });
+                    const draft = String(text || '').replace(/\r\n?/g, '\n').trimEnd();
+                    if (op === 'put' && !draft) return reply(400, { error: 'Nothing to put there' });
+                    const remote = machines.parseRemote(name);
+                    if (remote) {
+                        const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/draft', { name: remote.name, op, text }, resolveActor(req));
+                        return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: 'No answer from that machine' });
+                    }
+                    const target = resolveSessionInternalName(name, name);
+                    if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
+                    const { entry } = await sessionEntryAndPhase(target);
+                    const agent = entry?.live === true ? entry.agent : null;
+                    if (!BOX_AGENTS.has(agent)) return reply(200, { ok: true, status: 'left' });
+                    if (op === 'put' && (draft.length > DRAFT_RETYPE_MAX || draft.split('\n').length > DRAFT_RETYPE_ROWS)) return reply(200, { ok: true, status: 'left', reason: 'long' });
+                    const lock = `draft-${crypto.randomBytes(4).toString('hex')}`;
+                    if (!takeDeliveryLock(target, lock)) return reply(200, { ok: true, status: 'left', reason: 'busy' });
+                    let e2 = null;
+                    const open = async () => {
+                        e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'draft', typeOnly: true });
+                        try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+                    };
+                    try {
+                        const r = await readRoomComposer(target, agent);
+                        if (!r || !r.state.found || r.state.menu) return reply(200, { ok: true, status: 'left', reason: 'no box' });
+                        if (op === 'put') {
+                            if (!r.state.isEmpty) return reply(200, { ok: true, status: 'left', reason: 'not empty' });
+                            await open();
+                            await sendTerminalInput(e2, termInput.agentText(agent, draft));
+                            return reply(200, { ok: true, status: 'moved' });
+                        }
+                        if (r.state.isEmpty) return reply(200, { ok: true, status: 'none' });
+                        // Only what hop can read whole.
+                        if (r.full.collapsed || r.full.scrolled || r.full.text.length > DRAFT_RETYPE_MAX || r.full.rows > DRAFT_RETYPE_ROWS) return reply(200, { ok: true, status: 'left', reason: 'long' });
+                        noteSetAsideDraft(target, r.full.text, 'to chat');
+                        await open();
+                        if (await clearOwnText(e2, target, r.full.text)) return reply(200, { ok: true, status: 'moved', text: r.full.text });
+                        const after = await readRoomComposer(target, agent);
+                        // Part of it came out: Chat has the whole of it.
+                        if (!after?.full.found || solid(after.full.text) !== solid(r.full.text)) return reply(200, { ok: true, status: 'moved', text: r.full.text });
+                        reply(200, { ok: true, status: 'left', reason: 'would not clear' });
+                    } finally {
+                        releaseDeliveryLock(target, lock);
+                        if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
+                    }
+                } catch (e) {
+                    reply(400, { error: e?.message || 'Invalid request' });
+                }
+            });
+            return;
+        }
+        // Claude's own queue (messages typed while it works): sent now, as
+        // its Ctrl+X Ctrl+S does.
+        if (parsedUrl.pathname === '/api/sessions/send-queued' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 8192) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+                try {
+                    const { name } = JSON.parse(body || '{}');
+                    const remote = machines.parseRemote(name);
+                    if (remote) {
+                        const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/send-queued', { name: remote.name }, resolveActor(req));
+                        return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: 'No answer from that machine' });
+                    }
+                    const target = resolveSessionInternalName(name, name);
+                    if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
+                    if (!canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(target))) return reply(403, { error: 'Agent access not permitted' });
+                    const { entry } = await sessionEntryAndPhase(target);
+                    if (!entry || entry.live !== true) return reply(409, { error: 'The session is not running' });
+                    if (entry.agent !== 'claude') return reply(409, { error: 'Only Claude keeps a queue hop can send' });
+                    const lock = `send-queued-${Date.now()}`;
+                    if (!takeDeliveryLock(target, lock)) return reply(409, { error: 'A message is being typed there right now. Try again in a moment.' });
+                    const e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'send now', typeOnly: true });
+                    try {
+                        try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+                        if (!await claudeSendQueued(e2, target, entry)) return reply(409, { error: "There is a draft in the terminal's input box, or this Claude is too old to send its queue. Open Terminal to send it." });
+                        reply(200, { ok: true, status: 'sent' });
+                    } finally {
+                        releaseDeliveryLock(target, lock);
+                        try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ }
+                    }
                 } catch (e) {
                     reply(400, { error: e?.message || 'Invalid request' });
                 }
@@ -23216,14 +23358,16 @@ happens until someone clicks it.
             }
             const afterRaw = parsedUrl.query?.after;
             const after = Number.isFinite(Number(afterRaw)) ? Number(afterRaw) : 0;
+            const replayEvents = listTerminalEvents(terminalId, after);
             res.writeHead(200, {
                 'Content-Type': 'text/event-stream',
                 'Cache-Control': 'no-cache',
-                'Connection': 'keep-alive'
+                'Connection': 'keep-alive',
+                // Where the history ends: a reader has the screen once it gets here.
+                'X-Hop-Stream-Latest': String(replayEvents[replayEvents.length - 1]?.streamEventId || 0)
             });
             res.write(`data: ${JSON.stringify({ type: 'ready', timestamp: Date.now() })}\n\n`);
 
-            const replayEvents = listTerminalEvents(terminalId, after);
             for (const payload of replayEvents) {
                 res.write(`data: ${JSON.stringify(payload)}\n\n`);
             }

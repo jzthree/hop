@@ -105,6 +105,8 @@ function startMockHopStreamServer(options = {}) {
   const closeFirstStreamAfterMs = Number.isFinite(options.closeFirstStreamAfterMs) && options.closeFirstStreamAfterMs > 0
     ? Math.floor(options.closeFirstStreamAfterMs)
     : 0;
+  // What the terminal showed before this reader came, sent a piece at a time.
+  const history = Array.isArray(options.history) ? options.history : [];
   const terminals = new Map();
   const writes = [];
   let nextTerminalId = 1;
@@ -172,8 +174,12 @@ function startMockHopStreamServer(options = {}) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
-        Connection: 'keep-alive'
+        Connection: 'keep-alive',
+        ...(history.length ? { 'X-Hop-Stream-Latest': String(history.length) } : {})
       });
+      history.forEach((data, i) => setTimeout(() => {
+        if (!res.destroyed) res.write(`data: ${JSON.stringify({ type: 'output', data, streamEventId: i + 1 })}${eventDelimiter}`);
+      }, 40 * i));
       const writeStartupEvents = () => {
         if (res.destroyed || res.writableEnded) return;
         res.write(`data: ${JSON.stringify({ type: 'ready', timestamp: Date.now() })}${eventDelimiter}`);
@@ -693,6 +699,21 @@ test('hop_write_terminal reconnects stream after previous stream ended', async (
     }
 
     assert.match(output, /RECONNECT_MARKER/);
+  } finally {
+    child.kill();
+    server.close();
+  }
+});
+
+test('the screen is read once its history has arrived, not part-way through', async () => {
+  const history = Array.from({ length: 12 }, (_, i) => `\x1b[2J\x1b[Hframe ${i + 1} ✻`);
+  const { server, port } = await startMockHopStreamServer({ startupOutput: '', history });
+  const { child, call } = startMcp({ HOP_API_URL: `http://127.0.0.1:${port}`, HOP_TOKEN: 'test-token' });
+  try {
+    await call('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test', version: '0.0.1' } });
+    const created = JSON.parse((await call('tools/call', { name: 'hop_create_terminal', arguments: { name: 'replay' } })).result.content[0].text);
+    const read = await call('tools/call', { name: 'hop_read_terminal', arguments: { terminal_id: created.id, mode: 'ui' } });
+    assert.match(read.result.content[0].text, /frame 12 ✻/);
   } finally {
     child.kill();
     server.close();

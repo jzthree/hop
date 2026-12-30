@@ -436,3 +436,33 @@ test('Claude multiple edits include all replacements and prefer the returned str
     assert.match(chat.parseTranscriptLines([call], { agent: 'claude' }).items[0].diff.patch, /- before\n\+ after\n@@\n- another/);
     assert.match(chat.parseTranscriptLines([call, result], { agent: 'claude' }).items[0].diff.patch, /@@ -8,3 \+8,2 @@\n unchanged/);
 });
+
+test('a message typed while Claude works waits in its queue, then takes its place in the chat', () => {
+    const at = '2026-12-01T10:00:00.000Z';
+    const row = (o) => JSON.stringify({ timestamp: at, version: '2.1.358', ...o });
+    const typed = [
+        row({ type: 'user', uuid: 'u1', message: { content: 'Start the build' } }),
+        row({ type: 'queue-operation', operation: 'enqueue', content: 'Use the small set' }),
+        row({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>b1</task-id>' }),
+        row({ type: 'queue-operation', operation: 'enqueue', content: 'And plot it' })
+    ];
+    const read = [
+        row({ type: 'attachment', uuid: 'q1', attachment: { type: 'queued_command', prompt: 'Use the small set', commandMode: 'prompt', origin: { kind: 'human' } } }),
+        row({ type: 'queue-operation', operation: 'remove', content: 'Use the small set', reason: 'absorbed_mid_turn' }),
+        row({ type: 'attachment', uuid: 'q2', attachment: { type: 'queued_command', prompt: '<task-notification>', commandMode: 'task-notification' } }),
+        row({ type: 'queue-operation', operation: 'dequeue' })
+    ];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-queue-'));
+    try {
+        const file = path.join(dir, 'a.jsonl');
+        fs.writeFileSync(file, typed.join('\n') + '\n');
+        let r = chat.readSessionChat(file, { agent: 'claude' });
+        assert.equal(r.version, '2.1.358');
+        assert.deepEqual(r.waiting.map((q) => [q.from, q.text]), [['you', 'Use the small set'], ['you', 'And plot it']]);
+        assert.equal(r.items.length, 1);
+        fs.appendFileSync(file, read.join('\n') + '\n');
+        r = chat.readSessionChat(file, { agent: 'claude' });
+        assert.deepEqual(r.items.map((i) => [i.id, i.origin, i.text]), [['u1', 'you', 'Start the build'], ['q1', 'you', 'Use the small set']]);
+        assert.deepEqual(r.waiting.map((q) => q.text), ['And plot it']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

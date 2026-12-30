@@ -10767,7 +10767,15 @@ function sweepAnswers() {
         // Written before this daemon started: history, not news. Anything
         // since (a new session's first question included) is read.
         if (!w) {
-            w = { pm: pm && pm < answersSince ? pm : null, am: am && am < answersSince ? am : null, pending: null, asked: [] };
+            const staleAns = am && am < answersSince ? readJson(af) : null;
+            w = {
+                pm: pm && pm < answersSince ? pm : null,
+                am: am && am < answersSince ? am : null,
+                lastCount: staleAns && Number.isInteger(staleAns.count) ? staleAns.count : null,
+                lastAnswerAt: staleAns ? (Date.parse(staleAns.at) || am || 0) : 0,
+                pending: null,
+                asked: []
+            };
             answerWatch.set(s, w);
         }
         // What was asked before, for the repeat rule: this run's prompts,
@@ -10806,44 +10814,81 @@ function sweepAnswers() {
             w.am = am;
             const a = readJson(af);
             if (!a) continue;
-            const answeredAt = Date.parse(a.at) || Date.now();
-            let q = w.pending;
-            // Codex says what was asked at the end of the turn, with the answer.
-            if (!q && typeof a.question === 'string' && a.question.trim()) {
-                const at = answeredAt - 1;
-                q = { text: a.question, at, ...answers.describe(a.question, { at, typed: typedFor(), asked: askedOf() }) };
-                w.asked = [...w.asked.filter((x) => at - x.at <= answers.REPEAT_WINDOW_MS), { at, text: a.question }].slice(-50);
+            const turns = answers.unseenTurns(a, { lastCount: w.lastCount, since: answersSince });
+            for (let ti = 0; ti < turns.length; ti++) {
+                const t = turns[ti];
+                if (!t || typeof t !== 'object') continue;
+                const answeredAt = Date.parse(t.at) || Date.now();
+                const isLast = ti === turns.length - 1;
+                const automatic = answers.humanTurn(t.origins) === false;
+                const hasQuestions = Array.isArray(t.questions);
+                const agent = t.agent || a.agent || readTurnInfo(s)?.agent || 'claude';
+                const sessionId = t.sessionId || a.sessionId || null;
+                let q = null;
+                let viewPrompts = [];
+                if (hasQuestions) {
+                    const list = t.questions.filter((x) => typeof x === 'string' && x.trim());
+                    const at = answeredAt - 1;
+                    if (list.length) {
+                        for (const raw of list) settleSentByHand(s, raw, at);
+                        q = answers.pickTurnQuestion(list, { at, typed: typedFor(), asked: askedOf() });
+                        w.asked = [...w.asked.filter((x) => at - x.at <= answers.REPEAT_WINDOW_MS), ...list.map((text) => ({ at, text }))].slice(-50);
+                    }
+                    viewPrompts = list;
+                    if (isLast) w.pending = null;
+                } else {
+                    q = isLast ? w.pending : null;
+                    // Codex (and older Antigravity hooks) report one question on the answer.
+                    if (!q && typeof t.question === 'string' && t.question.trim()) {
+                        const at = answeredAt - 1;
+                        settleSentByHand(s, t.question, at);
+                        q = { text: t.question, at, ...answers.describe(t.question, { at, typed: typedFor(), asked: askedOf() }) };
+                        w.asked = [...w.asked.filter((x) => at - x.at <= answers.REPEAT_WINDOW_MS), { at, text: t.question }].slice(-50);
+                    }
+                    if (isLast) w.pending = null;
+                    if (q?.text) viewPrompts = [q.text];
+                    else if (!automatic && agent === 'claude') {
+                        // Without the question held (hop restarted mid-turn), fall back
+                        // to Claude's .prompt file only if it is newer than the last turn.
+                        const pj = readJson(pf);
+                        if (answers.promptFallbackOk(pj, { answerAt: answeredAt, lastAnswerAt: w.lastAnswerAt, sessionId, agent })) {
+                            viewPrompts = [...(Array.isArray(pj.earlier) ? pj.earlier.map((e) => e?.text) : []), pj.text];
+                        }
+                    }
+                }
+                if (Number.isInteger(t.count)) w.lastCount = t.count;
+                if (answeredAt > w.lastAnswerAt) w.lastAnswerAt = answeredAt;
+                // Its person's replies on a view, answered by this turn — never
+                // by an automatic/system turn with no human prompt.
+                if (!automatic && viewPrompts.length) {
+                    const replied = viewThreads.answer(loadViewThreads(), {
+                        session: s, agent, text: t.text, at: answeredAt,
+                        prompts: viewPrompts,
+                        newId: () => `v_${crypto.randomBytes(6).toString('hex')}`
+                    });
+                    if (replied.length) {
+                        viewThreadsFile.save(loadViewThreads());
+                        log(`[views] ${getSessionDisplayName(s) || s}: answered a reply on ${replied.map((x) => x.name).join(', ')}`, DIM);
+                    }
+                }
+                if (!q || !q.from || answeredAt < q.at) continue;
+                // The agent app says none of this turn's prompts was a person's
+                // (a scheduled run, a peer's message, a task notice).
+                if (q.from === 'you' && automatic) {
+                    const said = (t.origins || []).find((o) => o !== 'human');
+                    q = { ...q, from: 'agents', source: said === 'peer' || said === 'coordinator' ? 'message' : said === 'scheduled' ? 'scheduled' : (said || 'typed'), by: null };
+                }
+                answers.add(loadAnswers(), {
+                    id: `a_${crypto.randomBytes(6).toString('hex')}`,
+                    session: s,
+                    agent,
+                    from: q.from, source: q.source, by: q.by,
+                    question: q.text, askedAt: q.at,
+                    answer: typeof t.text === 'string' ? t.text : '', answeredAt
+                });
+                dirty = true;
+                log(`[answers] ${getSessionDisplayName(s) || s}: ${q.from === 'you' ? 'answered' : `${q.source} turn ended`} ${JSON.stringify(q.text.slice(0, 60))}`, DIM);
             }
-            w.pending = null;
-            // Its person's replies on a view, answered by this turn. Without
-            // the question held (hop restarted mid-turn), the hook's own file.
-            const pj = q?.text ? null : readJson(pf);
-            const replied = viewThreads.answer(loadViewThreads(), {
-                session: s, agent: a.agent || readTurnInfo(s)?.agent || 'claude', text: a.text, at: answeredAt,
-                prompts: q?.text ? [q.text] : pj ? [...(Array.isArray(pj.earlier) ? pj.earlier.map((e) => e?.text) : []), pj.text] : [],
-                newId: () => `v_${crypto.randomBytes(6).toString('hex')}`
-            });
-            if (replied.length) {
-                viewThreadsFile.save(loadViewThreads());
-                log(`[views] ${getSessionDisplayName(s) || s}: answered a reply on ${replied.map((x) => x.name).join(', ')}`, DIM);
-            }
-            if (!q || !q.from || answeredAt < q.at) continue;
-            // The agent app says none of this turn's prompts was a person's
-            // (a scheduled run, a peer's message, a task notice).
-            if (q.from === 'you' && answers.humanTurn(a.origins) === false) {
-                const said = (a.origins || []).find((o) => o !== 'human');
-                q = { ...q, from: 'agents', source: said === 'peer' || said === 'coordinator' ? 'message' : said === 'scheduled' ? 'scheduled' : (said || 'typed'), by: null };
-            }
-            answers.add(loadAnswers(), {
-                id: `a_${crypto.randomBytes(6).toString('hex')}`,
-                session: s,
-                agent: a.agent || readTurnInfo(s)?.agent || 'claude',
-                from: q.from, source: q.source, by: q.by,
-                question: q.text, askedAt: q.at,
-                answer: typeof a.text === 'string' ? a.text : '', answeredAt
-            });
-            dirty = true;
-            log(`[answers] ${getSessionDisplayName(s) || s}: ${q.from === 'you' ? 'answered' : `${q.source} turn ended`} ${JSON.stringify(q.text.slice(0, 60))}`, DIM);
         }
     }
     if (dirty) saveAnswers();

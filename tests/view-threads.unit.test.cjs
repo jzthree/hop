@@ -20,6 +20,9 @@ test('the turn a reply started puts its last words under it, once', () => {
     const r = reply(s);
     assert.deepEqual(vt.answer(s, { session: 's_a', prompts: ['something else'], text: 'no', at: 2000, newId }), []);
     assert.deepEqual(vt.answer(s, { session: 's_b', prompts: [r.sent], text: 'no', at: 2000, newId }), []);
+    // Empty or whitespace-only replies never settle a waiting question.
+    assert.deepEqual(vt.answer(s, { session: 's_a', prompts: [r.sent], text: '   ', at: 1500, newId }), []);
+    assert.equal(r.answered, undefined);
     // Claude wraps what was pasted, and rewraps its lines.
     const wrapped = `<pasted_content id="ab">\n${r.sent.replace('why ', 'why\n')}\n</pasted_content id="ab">`;
     assert.equal(vt.answer(s, { session: 's_a', prompts: [wrapped], text: 'Batch 3 was small.', agent: 'claude', at: 2000, newId }).length, 1);

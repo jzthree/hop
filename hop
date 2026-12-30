@@ -9013,7 +9013,8 @@ async function runAccountSweep() {
                 if (borrowed) log(`[account] ${name}: stays for now on an account used last: ${reason}`, DIM);
             };
             if (plan.action !== 'move' && plan.action !== 'reset') { stays(plan.reason || 'nothing to do'); continue; }
-            if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) { stays('its screen changed within the minute'); continue; }
+            // What it says, not that it wrote: an idle Codex redraws every minute.
+            if (Date.now() - (contentTimeOf(entry) || 0) < 60_000) { stays('something happened there within the minute'); continue; }
             const box = await readRoomComposer(entry.internalName, agent);
             if (!box || !box.state?.found) { stays('its input box cannot be seen'); continue; }
             if (box.working) { stays('it is working'); continue; }

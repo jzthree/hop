@@ -116,6 +116,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     const accountSweepSoon = () => { soon.n++; };
     ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
     os, path, agentUsage, agentHomesLib, soon,
+    contentTimeOf: (e) => e.contentAt ?? e.lastActivityAt ?? 0,
     process: { env: codex.env || {} },
     fs: { statSync: () => ({ mtimeMs: codex.authAt }) },
     psAgeSnapshot: async () => 'ps',
@@ -663,7 +664,7 @@ test('idle on an account spending paid credits: moved to one to be used up first
 });
 
 test('idle on an account to be used last, however it got there: off it once another has room, with nothing typed', async () => {
-  const set = (b) => { const env = sweepEnv({ entries: [live('s_1')], stops: {}, accounts: [account('a', ROOMY, { keepLast: true }), account('b', b)], cached: { a: { usage: ROOMY, at: Date.now() } } }); env.state.keepLast = [{ agent: 'claude', dir: 'a' }]; return env; };
+  const set = (b, more) => { const env = sweepEnv({ entries: [live('s_1', more)], stops: {}, accounts: [account('a', ROOMY, { keepLast: true }), account('b', b)], cached: { a: { usage: ROOMY, at: Date.now() } } }); env.state.keepLast = [{ agent: 'claude', dir: 'a' }]; return env; };
   const put = { at: Date.now() - 3600_000, kind: 'move', session: 's_1', from: 'b', to: 'a' };
   const env = set(ROOMY);
   env.state.actions.push(put);
@@ -688,6 +689,12 @@ test('idle on an account to be used last, however it got there: off it once anot
   own.state.logins = { 'claude:a': { email: null, since: Date.now() } };
   await own.sweep();
   assert.deepEqual(own.calls.moves, [['s_1', 'b']]);
+  // An idle Codex redraws every minute: that is not someone at work there.
+  for (const [contentAt, moves] of [[Date.now() - 600_000, 1], [Date.now() - 5000, 0]]) {
+    const redraws = set(ROOMY, { lastActivityAt: Date.now(), contentAt });
+    await redraws.sweep();
+    assert.equal(redraws.calls.moves.length, moves);
+  }
   // One that could not be moved is left for an hour.
   const failed = set(ROOMY);
   failed.state.actions.push({ at: Date.now() - 20 * 60_000, kind: 'failed', session: 's_1', from: 'a', to: 'b' });

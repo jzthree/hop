@@ -927,7 +927,7 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         const target = partners.sharedFor(partner).map((x) => x.internalName).find((n) => n === input.to || getSessionDisplayName(n) === input.to);
         if (!target) return { status: 404, body: { error: `No session "${String(input.to || '').slice(0, 80)}" is shared with you` } };
         const from = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
-        if (partners.knows(target, partner, from)) return queuePartnerMessage(partner, target, from, text);
+        if (partners.knows(target, partner)) return queuePartnerMessage(partner, target, from, text);
         if (!partners.hold({ partner, target, from, text })) return { status: 429, body: { error: 'Too many messages are waiting for approval there' } };
         log(`[partner] ${partner}${from ? `/${from}` : ''} → ${getSessionDisplayName(target) || target}: waiting for approval`, CYAN);
         return { status: 200, body: { ok: true, status: 'held' } };

@@ -190,6 +190,19 @@ test("a partner's first message waits for its person; one yes lets all its messa
   assert.equal(a.partners.hold({ partner: 'bea', target: 's_1', from: 'y', text: 'm' }), null, 'a limit on what can wait');
 });
 
+test('a yes given when each was for one sender and session counts for all of that partner', pq, async () => {
+  const { a } = await pairedWorld();
+  a.partners.share('s_1', 'bea', true);
+  a.partners.share('s_2', 'bea', true);
+  const file = path.join(a.home, 'partners.json');
+  const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(a.partners.knows('s_2', 'bea'), false);
+  d.shares.s_1.bea.known = ['sim'];
+  fs.writeFileSync(file, JSON.stringify(d));
+  assert.equal(a.partners.knows('s_2', 'bea'), true);
+  assert.equal(a.partners.knows('s_3', 'bea'), false, 'still only what is shared');
+});
+
 test('a question for its person runs only on yes, and once', pq, async () => {
   const net = world(), a = net.add(A, 'ann');
   let ran = 0;

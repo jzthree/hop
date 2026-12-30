@@ -58,6 +58,46 @@ const joinRoom = async (page, name, room) => {
   await page.locator(".terminal-frame").waitFor({ state: "visible" });
 };
 
+// Pages of agent work fold to one line. Resting at the top must still bring
+// the person's earlier words, in the chat and in the agent column, unclicked.
+const checkEarlier = async (browser, mode) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "earlier-test", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  const words = "Both builds used the same settings. ".repeat(60);
+  const agentWork = (n) => Array.from({ length: 4 }, (_, i) => [
+    { id: `p${n}-${i}`, kind: "user", at: 0, origin: "checkback", text: `[hop check-back] [watch] Page ${n}, look ${i}.` },
+    { id: `r${n}-${i}`, kind: "assistant", at: 0, markdown: n < 5 ? "Nothing changed." : words }]).flat();
+  const tail = [{ id: "now", kind: "user", at: 0, text: "Compare runs" }, ...agentWork(0),
+    { id: "next", kind: "user", at: 0, text: "And now?" }, { id: "answer", kind: "assistant", at: 0, markdown: words }];
+  let loads = 0;
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== "/api/sessions/chat") return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
+    if (url.searchParams.has("before")) {
+      const n = ++loads;
+      return route.fulfill({ json: { ok: true, older: n < 9 ? `c${n}` : null, hasMore: n < 9, items: n < 5 ? agentWork(n) : [ ...agentWork(n),
+        { id: `old${n}`, kind: "user", at: 0, text: `Older question ${n}` }, { id: `olda${n}`, kind: "assistant", at: 0, markdown: words.repeat(3) }] } });
+    }
+    return route.fulfill({ json: url.searchParams.has("rev") ? { ok: true, rev: "1", unchanged: true }
+      : { ok: true, rev: "1", agent: "codex", phase: "done", transcriptFound: true, totalItems: tail.length, items: tail, older: "c0", hasMore: true } });
+  });
+  await page.goto(baseUrl + "/s/earlier-test/");
+  await page.locator('[data-chat-id="answer"]').waitFor();
+  await page.getByRole("radio", { name: mode, exact: true }).click();
+  await page.waitForTimeout(300);
+  assert.equal(loads, 0, "nothing loads before the reader scrolls up");
+  const list = page.locator(mode === "Side by side" ? ".chat-pane-list" : ".chat-feed");
+  await list.hover();
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -600);
+  await page.locator('[data-chat-id="old5"]').waitFor({ state: "attached", timeout: 5000 });
+  await page.waitForTimeout(500);
+  assert.ok(loads < 9, `stops once there is enough to read (${loads} pages)`);
+  await page.close();
+};
+
 // Only the standalone test server and a synthetic conversation. Exercise the
 // actual session shell as it restores Chat and crosses both layout breakpoints.
 const checkChat = async (browser) => {
@@ -182,6 +222,7 @@ const runE2E = async () => {
   const browser = await chromium.launch();
   try {
     await checkChat(browser);
+    await Promise.all(["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)));
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();

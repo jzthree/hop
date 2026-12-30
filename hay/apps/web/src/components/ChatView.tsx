@@ -171,6 +171,46 @@ const ChatCopy = ({ text, table = false }: { text: string | (() => string); tabl
   );
 };
 
+type EarlierState = "ready" | "loading" | "failed";
+
+// Earlier messages come by themselves as the reader nears the top. One page
+// can fold to a single row, and a list already at its top sends no more scroll
+// events, so keep going (within reason) until a screenful waits above.
+const useEarlierOnReach = (list: RefObject<HTMLDivElement | null>, more: (() => unknown) | undefined, state: EarlierState, items: unknown) => {
+  const pages = useRef(0);
+  const pull = () => {
+    const el = list.current;
+    if (!el?.clientHeight || !more || state !== "ready" || !pages.current) return;
+    if (el.scrollTop > el.clientHeight) { pages.current = 0; return; }
+    pages.current--;
+    void more();
+  };
+  const reach = () => { pages.current = 8; pull(); };
+  const latest = useRef(reach);
+  useEffect(() => { latest.current = reach; });
+  useEffect(pull, [state, items]);
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    let y = 0;
+    const wheel = (e: WheelEvent) => { if (e.deltaY < 0 && !e.ctrlKey) latest.current(); };
+    const key = (e: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) latest.current(); };
+    const start = (e: TouchEvent) => { y = e.touches[0].clientY; };
+    const move = (e: TouchEvent) => { if (e.touches.length === 1 && e.touches[0].clientY > y + 8) latest.current(); };
+    el.addEventListener("wheel", wheel, { passive: true });
+    el.addEventListener("keydown", key);
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("keydown", key);
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+    };
+  }, [list]);
+  return reach;
+};
+
 // A fixed scrollTop points to different words after the column rewraps.
 // Locate a block just below the sticky author line, even deep in a reply.
 const readingPosition = (feed: HTMLElement) => {
@@ -801,9 +841,9 @@ const PlaceMark = ({ item, after = false, agent, readOnly, onGo }: {
 
 // Agent chat beside the person's own, sharing its data. It follows new work
 // while the reader stays on a different part of the conversation.
-const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, loadingEarlier, renderRun }: {
+const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, earlier, renderRun }: {
   places: RunPlace[]; list: RefObject<HTMLDivElement | null>; shown: string | null; agent: string; readOnly: boolean;
-  onGo: (item: Spoken) => void; onEarlier?: () => void; loadingEarlier: boolean;
+  onGo: (item: Spoken) => void; onEarlier?: () => void; earlier: EarlierState;
   renderRun: (run: AgentRun, last: boolean) => ReactNode;
 }) => {
   const [following, setFollowing] = useState(true);
@@ -819,6 +859,7 @@ const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, load
     savePaneWidth(next);
   };
   const size = useRef({ first: "", height: 0 });
+  const scrolled = useRef(0);
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -827,7 +868,9 @@ const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, load
     // Older messages arrive above: stay on the line being read.
     else if (first !== size.current.first) el.scrollTop += el.scrollHeight - size.current.height;
     size.current = { first, height: el.scrollHeight };
+    scrolled.current = el.scrollTop;
   }, [places, following, list]);
+  const reachTop = useEarlierOnReach(list, onEarlier, earlier, places);
   return (
     <aside className="chat-pane" aria-label="Agent chat" ref={pane}
            style={width ? { "--pane-w": width + "px" } as CSSProperties : undefined}>
@@ -837,10 +880,12 @@ const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, load
       </header>
       <div className="chat-pane-list" ref={list} tabIndex={0} onScroll={(e) => {
         const el = e.currentTarget;
+        if (el.scrollTop < scrolled.current) reachTop();
+        scrolled.current = el.scrollTop;
         setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 2);
       }}>
-        {onEarlier && <button type="button" className="chat-more-btn" onClick={onEarlier} disabled={loadingEarlier}>
-          {loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
+        {onEarlier && <button type="button" className="chat-more-btn" onClick={onEarlier} disabled={earlier === "loading"}>
+          {earlier === "loading" ? "Loading earlier messages…" : earlier === "failed" ? "Couldn’t load earlier messages. Retry" : "Load earlier messages"}
         </button>}
         {!places.length && <p>No agent chat{onEarlier ? " in the loaded messages" : " yet"}.</p>}
         {places.map(({ run, before, after }, i) => (
@@ -878,8 +923,9 @@ export const ChatView = ({
   const [failed, setFailed] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [limit, setLimit] = useState(160);
-  const [earlier, setEarlier] = useState<"ready" | "loading" | "failed">("ready");
+  const [earlier, setEarlier] = useState<EarlierState>("ready");
   const loadingEarlier = useRef(false);
+  const growing = useRef(0);
   const contextPages = useRef(0);
   const hasHistory = useRef(false);
   const previousScroll = useRef(0);
@@ -993,9 +1039,8 @@ export const ChatView = ({
     const top = feed.getBoundingClientRect().top;
     // Prepending can merge the first activity group. Prefer a message
     // whose key survives the merge, even if it sits just below that group.
-    const row = Array.from(feed.children).find((el) =>
-      el.matches(prepending ? ".chat-msg, .chat-tool-row" : ".chat-msg, .chat-activity, .chat-tool-row, .chat-run") &&
-      el.getBoundingClientRect().bottom > top);
+    const find = (kinds: string) => Array.from(feed.children).find((el) => el.matches(kinds) && el.getBoundingClientRect().bottom > top);
+    const row = (prepending && find(".chat-msg, .chat-tool-row")) || find(".chat-msg, .chat-activity, .chat-tool-row, .chat-run");
     if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
   }, []);
 
@@ -1029,7 +1074,13 @@ export const ChatView = ({
         }
         setFailed(false);
       })
-      .catch(() => { if (request === requestNumber.current) setFailed(true); });
+      .catch(() => { if (request === requestNumber.current) setFailed(true); })
+      .finally(() => {
+        if (request !== requestNumber.current || growing.current !== limit) return;
+        growing.current = 0;
+        loadingEarlier.current = false;
+        setEarlier("ready");
+      });
   }, [session, limit, readFrom, rememberRow, arrive]);
 
   const serverQueued = useMemo(() => {
@@ -1252,17 +1303,27 @@ export const ChatView = ({
     if (hidden || loadingEarlier.current) return;
     if (readFrom || !snap.older) {
       // A partner or an older linked machine can support only a larger tail.
-      setLimit((n) => Math.min(1000, n + 200));
+      loadingEarlier.current = true;
+      setEarlier("loading");
+      growing.current = Math.min(1000, limit + 200);
+      setLimit(growing.current);
       return;
     }
     loadingEarlier.current = true;
     setEarlier("loading");
     try {
       const qs = new URLSearchParams({ name: session, before: snap.older, limit: "160" });
-      const res = await fetch(`/api/sessions/chat?${qs}`, { cache: "no-store" });
+      let res = await fetch(`/api/sessions/chat?${qs}`, { cache: "no-store" });
+      let from = snap.older;
+      if (res.status === 409) {
+        // The conversation's file was replaced, as when it moves accounts.
+        // Page back from its end again; what is already here is skipped.
+        res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, limit: "160" })}`, { cache: "no-store" });
+        from = "";
+      }
       if (!res.ok) throw new Error();
       const page: ChatSnapshot = await res.json();
-      if (!Array.isArray(page.items) || page.older === snap.older) throw new Error();
+      if (!Array.isArray(page.items) || (from && page.older === from)) throw new Error();
       rememberRow(true);
       hasHistory.current = true;
       setSnap((current) => {
@@ -1278,6 +1339,8 @@ export const ChatView = ({
       loadingEarlier.current = false;
     }
   } : undefined;
+
+  const reachTop = useEarlierOnReach(feedRef, loadEarlier, earlier, snap?.items);
 
   // A whole page of background work can shrink to a single row. Look for
   // the last exchange, a few pages back at most.
@@ -1324,8 +1387,7 @@ export const ChatView = ({
     const el = feedRef.current;
     if (!el || hidden) return;
     const up = el.scrollTop < previousScroll.current;
-    if (up && el.scrollHeight > el.clientHeight + 2 && el.scrollTop <= Math.min(360, el.clientHeight * 0.55) &&
-        earlier === "ready" && (!feedWidth.current || feedWidth.current === el.clientWidth)) void loadEarlier?.();
+    if (up && (!feedWidth.current || feedWidth.current === el.clientWidth)) reachTop();
     updatePosition();
     noteQuestion();
   };
@@ -1719,7 +1781,7 @@ export const ChatView = ({
         <button type="button" aria-label="Dismiss recap" onClick={dismiss}>×</button>
       </div>}
       {mode === "side" && <AgentPane places={places} list={paneRef} shown={shownRun} agent={agentBadge || "Agent"} readOnly={!!readFrom}
-        onGo={(item) => goToMessage({ item, query: "" })} onEarlier={loadEarlier} loadingEarlier={earlier === "loading"}
+        onGo={(item) => goToMessage({ item, query: "" })} onEarlier={loadEarlier} earlier={earlier}
         renderRun={(run, last) => renderEntries(groupItems(run.items, true, null), last && runLive, true)} />}
 
       <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll}>

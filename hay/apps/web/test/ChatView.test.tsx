@@ -155,6 +155,48 @@ describe("ChatView", () => {
     await screen.findByText("Check why tests fail");
   });
 
+  it("keeps loading earlier messages at the top until a screenful waits above, with no click", async () => {
+    const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "p0" };
+    let height = 400;
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const before = new URL(url, "http://x").searchParams.get("before");
+      if (!before) return { ok: true, json: async () => ({ unchanged: true }) };
+      asked.push(before);
+      // The first two pages fold to nothing; the third fills the screen.
+      if (asked.length === 3) { height = 2000; feed.scrollTop = 1600; }
+      return { ok: true, json: async () => ({ items: [], older: `p${asked.length}` }) };
+    }));
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    const feed = screen.getByRole("region", { name: "Conversation" });
+    Object.defineProperties(feed, { scrollHeight: { get: () => height }, clientHeight: { value: 300 } });
+    expect(asked).toEqual([]);
+    feed.scrollTop = 0;
+    fireEvent.scroll(feed);
+    fireEvent.wheel(feed, { deltaY: -20 });
+    await waitFor(() => expect(asked).toEqual(["p0", "p1", "p2"]));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(asked.length).toBe(3);
+  });
+
+  it("pages back from the end again when the conversation's file was replaced", async () => {
+    const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "old:1" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const before = new URL(url, "http://x").searchParams.get("before");
+      if (before === "old:1") return { ok: false, status: 409, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => before ? { items: [SAMPLE.items[0]], older: null }
+        : { ...initial, older: "new:1" } };
+    }));
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Load earlier messages" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await screen.findByText("Check why tests fail");
+    expect(screen.queryByRole("button", { name: /earlier messages/ })).toBeNull();
+  });
+
   it("stays paused a few pixels above the bottom as replies arrive and resumes on request", async () => {
     let data = SAMPLE;
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => data })));

@@ -113,14 +113,14 @@ const checkChat = async (browser) => {
     return y > 35 && y < 90;
   });
   await seesSection();
-  for (const name of ["Full timeline", "Conversation"]) {
+  for (const name of ["All", "My chat"]) {
     await page.getByRole("radio", { name, exact: true }).click();
     await seesSection();
   }
-  await page.getByRole("button", { name: "Monitor agent activity" }).click();
-  await page.getByRole("complementary", { name: "Agent activity" }).waitFor();
+  await page.getByRole("radio", { name: "Side by side" }).click();
+  await page.getByRole("complementary", { name: "Agent chat" }).waitFor();
   await seesSection();
-  await page.getByRole("button", { name: "Close activity pane" }).click();
+  await page.getByRole("radio", { name: "My chat" }).click();
   await seesSection();
   for (const width of [900, 390, 1280]) {
     await page.setViewportSize({ width, height: 720 });
@@ -164,14 +164,10 @@ const checkChat = async (browser) => {
   assert.equal(await page.locator(".chat-assistant-body").evaluate(el => getComputedStyle(el).fontSize), "13px");
   assert.equal(await page.locator(".chat-assistant-body pre code").evaluate(el => getComputedStyle(el).fontSize), "13px");
   await page.setViewportSize({ width: 390, height: 720 });
-  await page.getByRole("radio", { name: "Edits" }).click();
-  const edit = page.getByRole("button", { name: "Edit src/report.ts" });
-  await edit.waitFor();
-  await page.waitForFunction(() => {
-    const top = document.querySelector(".chat-tool-head").getBoundingClientRect().top
-      - document.querySelector(".chat-feed").getBoundingClientRect().top;
-    return top >= 0 && top < 40;
-  });
+  await page.getByRole("radio", { name: "Side by side" }).waitFor({ state: "detached" });
+  const edit = page.locator('.chat-activity[data-chat-id="edit"] > .chat-activity-row');
+  await edit.click();
+  await page.getByText("+new name").waitFor();
   assert.equal(await page.locator(".chat-diff-body").evaluate(el =>
     getComputedStyle(el).fontSize === "13px" && el.scrollWidth <= el.clientWidth + 1), true);
   await edit.click();

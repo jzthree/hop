@@ -79,7 +79,7 @@ export const viewLinks = (items: ChatItem[]) => {
 
 const count = (n: number, label: string, many = label + "s") => n ? n + " " + (n === 1 ? label : many) : "";
 const notable = /\b(?:completed|finished|deployed|shipped|published|passed|failed|blocked|regressed|recovered|resolved|cancelled|crashed|timed out|findings?|conclusion|regression|results?(?=:))\b/i;
-const excerpt = (text: string) => {
+export const excerpt = (text: string) => {
   const clean = text.replace(/^\s*(?:#+|[-*])\s+/gm, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/(?:\x60|\*\*|__)/g, "").replace(/\s+/g, " ").trim();
   return clean.length > 240 ? clean.slice(0, 239) + "…" : clean;
@@ -89,15 +89,10 @@ const excerpt = (text: string) => {
 export const activitySummary = (items: ChatItem[]) => {
   let checks = 0, messages = 0, replies = 0, steps = 0, errors = 0;
   let latest = "", result = "", live = "";
-  let start = 0, end = 0;
   // Only decode the messages used for the preview. A run can span many
   // loaded pages and is revisited as the live transcript grows.
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
-    if (item.at > 0) {
-      start = item.at;
-      end = Math.max(end, item.at + (item.kind === "tool" ? item.durationMs || 0 : 0));
-    }
     if (item.kind === "user") {
       if (personalPrompt(item)) continue;
       const scheduled = check(item);
@@ -127,8 +122,49 @@ export const activitySummary = (items: ChatItem[]) => {
   }
   const counts = [count(checks, "check"), count(messages, "message"), count(replies, "reply", "replies"), count(steps, "step")]
     .filter(Boolean).join(" · ");
-  const minutes = Math.floor((end - start) / 60000);
-  const duration = minutes >= 60 ? Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + minutes % 60 + "m" : "")
-    : minutes > 0 ? minutes + "m" : "";
-  return { counts, duration, errors, latest, live, result };
+  return { counts, errors, latest, live, result };
+};
+
+export const spell = (ms: number) => {
+  const seconds = Math.round(ms / 1000);
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return parts.map((n, i) => n ? n + ["h", "m", "s"][i] : "").filter(Boolean).join(" ") || "<1s";
+};
+
+// A run can cover a night of check-backs. Add up the turns, not the waits
+// between them.
+export const runBrief = (items: ChatItem[]) => {
+  let messages = 0, ms = 0, start = 0, end = 0;
+  for (const item of items) {
+    if (item.kind === "user") {
+      messages++;
+      ms += end - start;
+      start = end = item.at;
+    } else if (item.at > 0) {
+      start ||= item.at;
+      end = Math.max(end, item.at + (item.kind === "tool" ? item.durationMs || 0 : 0));
+    }
+  }
+  ms += end - start;
+  return { messages, time: ms > 0 ? spell(ms) : "" };
+};
+
+type Spoken = Extract<ChatItem, { kind: "user" | "assistant" }>;
+export type RunPlace = { run: AgentRun; before?: Spoken; after?: Spoken };
+// Agent chat on its own needs its place in the conversation: what was said
+// just before each run and just after it.
+export const placeRuns = (entries: (ChatItem | AgentRun)[]): RunPlace[] => {
+  const out: RunPlace[] = [];
+  let last: Spoken | undefined, open: RunPlace | undefined;
+  for (const entry of entries) {
+    if (entry.kind === "run") {
+      open = { run: entry, before: last };
+      out.push(open);
+      last = undefined;
+    } else if (entry.kind === "user" || entry.kind === "assistant") {
+      if (open && !open.after) open.after = entry;
+      last = entry;
+    }
+  }
+  return out;
 };

@@ -120,6 +120,22 @@ test('parses Claude Code transcript: user, thinking, tool_use + tool_result diff
     assert.equal(res.items[4].text, 'Check the new plot');
 });
 
+test('leaves out Claude Code\'s own summary of a long conversation, and views a tool only quoted', () => {
+    const row = (type, message, more) => JSON.stringify({ type, timestamp: '2026-12-28T01:00:00Z', message, ...more });
+    const run = (id, content) => [
+        row('assistant', { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'x' } }] }),
+        row('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] })
+    ];
+    const res = chat.parseTranscriptLines([
+        row('user', { role: 'user', content: 'This session is being continued from a previous conversation.' }, { isCompactSummary: true }),
+        row('user', { role: 'user', content: 'Carry on' }, { uuid: 'u' }),
+        ...run('t1', 'const v = { href: "/view/review/timing.html" };\nhttps://hop.example.com/view/s_a/old.html'),
+        ...run('t2', '\u001b[0m\nView: https://hop.example.com/view/s_a/new.html/inline\nSession: s_a')
+    ], { agent: 'claude' });
+    assert.deepEqual(res.items.filter((i) => i.kind === 'user').map((i) => i.text), ['Carry on']);
+    assert.deepEqual(res.items.filter((i) => i.kind === 'tool').map((i) => (i.views || []).map((v) => v.name)), [[], ['new.html']]);
+});
+
 test('parses Codex rollout transcript: skips harness context, links tool calls/outputs, captures reasoning', () => {
     const lines = [
         JSON.stringify({

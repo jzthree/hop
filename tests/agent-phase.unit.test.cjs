@@ -79,3 +79,31 @@ test('the preliminary activity check includes every potentially working session,
     assert.equal(mayBeWorking(lastActivityAt, NOW), possible);
   }
 });
+
+// Chat's "Working": the same word as the session list, which asks the screen.
+test('Chat checks the screen before it says an agent is working', async () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'hop'), 'utf8');
+  const cut = (from, to) => { const i = src.indexOf(from); assert.ok(i >= 0, from); return src.slice(i, src.indexOf(to, i)); };
+  const code = cut('function agentPhaseFields(', '// The screen\'s own word') + cut('const screenWorkingMemo', '// Phase for every entry') +
+    cut('async function chatStatus(', '// WHY a session') + '\nchatStatus';
+  let screen = '', reads = 0, promptAt = 0, active = Date.now() - 1000;
+  const chatStatus = require('node:vm').runInNewContext(code, {
+    Date, Map, Number, agentPhase, screenSaysWorking, stripAnsiForSearch: (t) => t, askOf: () => null, readRoomComposer: () => null,
+    sessionChat: { pendingChatAsk: async () => null },
+    readSessionActivity: () => ({ turnAt: Date.now() - 60_000, promptAt }),
+    readComposerScreen: async () => { reads++; return { data: screen }; }
+  });
+  const phase = async (id) => (await chatStatus({ internalName: id, agent: 'codex', lastActivityAt: active })).phase;
+  screen = '> half a message';
+  assert.equal(await phase('a'), 'done', 'someone typing at an idle agent');
+  screen = 'Working (3s, esc to interrupt)';
+  assert.equal(await phase('b'), 'working');
+  // A new prompt: the screen read before it is out of date.
+  promptAt = Date.now() + 5;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await phase('a'), 'working');
+  // A quiet terminal needs no look at its screen.
+  reads = 0; promptAt = 0; active = Date.now() - 120_000;
+  assert.equal(await phase('c'), 'done');
+  assert.equal(reads, 0);
+});

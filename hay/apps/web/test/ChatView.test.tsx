@@ -67,19 +67,6 @@ describe("ChatView", () => {
     expect(screen.getByText(/and verified tests\./)).toBeInTheDocument();
     fireEvent.click(screen.getByText(/Open view: report\.md/));
     expect(onOpenView).toHaveBeenCalledWith("s_demo", "report.md");
-
-    // Filter to Replies only hides activity cluster
-    fireEvent.click(screen.getByRole("radio", { name: "Replies" }));
-    expect(container.querySelectorAll(".chat-activity-row")).toHaveLength(0);
-    expect(screen.getByText("Check why tests fail")).toBeInTheDocument();
-
-    // Filter to Edits only opens edit diffs directly
-    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
-    expect(screen.getByText("Edit src/app.js")).toBeInTheDocument();
-    expect(screen.getByText("+ const x = 2;")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit src/app.js" }));
-    expect(screen.queryByText("+ const x = 2;")).not.toBeInTheDocument();
-    expect(screen.queryByText("Check why tests fail")).not.toBeInTheDocument();
   });
 
   it("copies the original Markdown and reports clipboard failures", async () => {
@@ -127,64 +114,45 @@ describe("ChatView", () => {
     expect(writeText).toHaveBeenCalledWith(command);
   });
 
-  it("shows line counts, large diffs, write-only inputs, failures and missing previews in Edits", () => {
+  it("shows failures, write-only inputs and missing previews in an opened work trail", () => {
     const tool = { kind: "tool", name: "apply_patch", at: 0, category: "edit", status: "done" } as const;
-    const patch = ["--- a.ts", "+++ a.ts", "@@ -1 +1,20 @@", "-old",
-      ...Array.from({ length: 20 }, (_, i) => "+line " + i)].join("\n");
     const initial: ChatSnapshot = { ...SAMPLE, items: [
-      { ...tool, id: "a", label: "Edit a.ts", diff: { path: "a.ts", patch } },
+      { ...tool, id: "a", label: "Edit a.ts", diff: { path: "a.ts", patch: "@@ -1 +1 @@\n-old\n+new" } },
       { ...tool, id: "b", label: "Edit b.ts", status: "error", output: "Missing file" },
       { ...tool, id: "c", label: "Edit c.ts", diff: { path: "c.ts", patch: "" } },
       { ...tool, id: "d", label: "Write d.ts", name: "write_file", input: { Content: "new file contents" } }
     ] };
     render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
       onClose={() => {}} onOpenTerminal={() => {}} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
-    expect(screen.getByText("+20")).toBeInTheDocument();
-    expect(screen.getByText("−1")).toBeInTheDocument();
-    expect(screen.getByText("Failed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /step failed/ }));
+    expect(screen.getByText("+new")).toBeInTheDocument();
+    for (const name of [/Edit b\.ts/, /Edit c\.ts/, /Write d\.ts/]) fireEvent.click(screen.getByRole("button", { name }));
     expect(screen.getByText("Missing file")).toBeInTheDocument();
     expect(screen.getByText("new file contents")).toBeInTheDocument();
     expect(screen.getByText("No diff was recorded for this edit.")).toBeInTheDocument();
-    expect(screen.queryByText("+line 19")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show 8 more lines" }));
-    expect(screen.getByText("+line 19")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit a.ts" }));
-    expect(screen.queryByText("+line 19")).toBeNull();
   });
 
-  it("looks behind an empty Edits page, stops on the first file, and retains the loaded messages", async () => {
-    const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "p1" };
-    const get = vi.fn(async (url: string) => ({ ok: true, json: async () => url.includes("before=p1") ?
-      { items: [SAMPLE.items[0]], older: "p2" } : { items: [SAMPLE.items[4]], older: "p3" } }));
-    vi.stubGlobal("fetch", get);
-    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
-      onClose={() => {}} onOpenTerminal={() => {}} />);
-    expect(get).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
-    await screen.findByText("+ const x = 2;");
-    expect(get).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("radio", { name: "Conversation" }));
-    expect(screen.getByText("Check why tests fail")).toBeInTheDocument();
+  it("names who a queued message is from, and leaves the reader's own unmarked", () => {
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}}
+      initial={{ ...SAMPLE, phase: "working", queued: [
+        { id: "q1", from: "Release notes", message: "The draft is ready", createdAt: 1 },
+        { id: "q2", from: "you", message: "Then send it", createdAt: 2 }] }} />);
+    const rows = document.querySelectorAll(".chat-queue-row");
+    expect(rows[0]).toHaveTextContent("From Release notesThe draft is ready");
+    expect(rows[1]).not.toHaveTextContent("From");
+    fireEvent.click(screen.getByRole("button", { name: /2 queued/ }));
+    expect(screen.getByText("Release notes: The draft is ready")).toBeInTheDocument();
   });
 
-  it("bounds automatic history reads and offers a retry if an older page failed", async () => {
+  it("offers a retry if an older page failed", async () => {
     const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "p0" };
     let page = 0;
-    const get = vi.fn(async () => {
-      page++;
-      return { ok: page !== 4, json: () => page === 5 ? { items: [SAMPLE.items[4]] } : { items: [], older: "p" + page } };
-    });
-    vi.stubGlobal("fetch", get);
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: ++page > 1, json: async () => ({ items: [SAMPLE.items[0]] }) })));
     render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
       onClose={() => {}} onOpenTerminal={() => {}} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
-    await screen.findByText("No file edits in the loaded messages.");
-    expect(get).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
     fireEvent.click(await screen.findByRole("button", { name: /Retry/ }));
-    await screen.findByText("+ const x = 2;");
-    expect(get).toHaveBeenCalledTimes(5);
+    await screen.findByText("Check why tests fail");
   });
 
   it("stays paused a few pixels above the bottom as replies arrive and resumes on request", async () => {
@@ -214,7 +182,7 @@ describe("ChatView", () => {
                      onClose={() => {}} onOpenTerminal={onOpenTerminal} />);
     const input = screen.getByRole("textbox", { name: "Message demo-session" });
     fireEvent.change(input, { target: { value: "One more question" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
     expect(input).toHaveValue("One more question");
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);
@@ -481,11 +449,11 @@ describe("Reading a conversation", () => {
   const find = () => fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
 
   it("keeps the latest update and all unmarked replies, folds earlier updates with the work and keeps failures and views visible", () => {
-    const { container } = show();
+    show();
     const trail = screen.getByRole("button", { name: "Work details, step failed" });
     expect(trail).not.toHaveTextContent(/updates|steps|1 failed/);
     expect(screen.getByText("run.html")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent chat/ }));
     expect(screen.getByText("Validating the fix.")).toBeVisible();
     expect(screen.getByText("A separate result.")).toBeVisible();
     expect(screen.queryByText("Retrying with the cache.")).toBeNull();
@@ -494,9 +462,6 @@ describe("Reading a conversation", () => {
     expect(trail).toHaveTextContent("1 failed");
     expect(screen.getByText("Retrying with the cache.")).toBeVisible();
     expect(screen.getByText("Run first build")).toBeVisible();
-    fireEvent.click(screen.getByRole("radio", { name: "Replies" }));
-    expect(container.querySelectorAll(".chat-msg.assistant")).toHaveLength(5);
-    expect(screen.queryByText("Run first build")).toBeNull();
   });
 
   it("uses elapsed time for overlapping tools and excludes the wait for the next prompt", () => {
@@ -569,7 +534,7 @@ describe("Reading a conversation", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("cold")).toBeVisible();
-    expect(screen.getByRole("radio", { name: "Replies" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "My chat" })).toHaveAttribute("aria-checked", "true");
     expect(draft).toHaveValue("One more thing");
   });
 
@@ -584,7 +549,7 @@ describe("Reading a conversation", () => {
     expect(screen.getByText("No matches in loaded messages.")).toBeVisible();
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.getByRole("radio", { name: "Conversation" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "My chat" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("searches read-only conversations without calling the other person's prompts yours", () => {
@@ -703,7 +668,7 @@ describe("Session modes and reading history", () => {
       { id: "d", at: 5, kind: "user", origin: "you", text: "[Reply on view example] Second question" }
     ] };
     const { container } = show("demo", data);
-    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent chat/ }));
     expect(screen.getByText("Check-back")).toBeVisible();
     expect(screen.getByText("report-watch")).toHaveClass("chat-prompt-tag");
     expect(screen.getByText("Read the report.")).toBeVisible();
@@ -734,7 +699,7 @@ describe("Session modes and reading history", () => {
     ] });
     expect(container.querySelectorAll(".chat-for-you")).toHaveLength(1);
     expect(screen.getByRole("note", { name: "Question for you" })).toHaveTextContent("Keep the spare?");
-    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent chat/ }));
     const line = screen.getAllByRole("button", { name: /From planner/ })[0];
     expect(line).toHaveAttribute("aria-expanded", "false");
     expect(container).not.toHaveTextContent("END");

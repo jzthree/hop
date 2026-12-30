@@ -2,16 +2,28 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { ChatItem, ChatSnapshot } from "../components/ChatView";
 import { activitySummary } from "./chatTimeline";
 
-export type ChatFilter = "conversation" | "full" | "replies" | "edits";
-export const defaultTimeline = (key: string): ChatFilter => {
-  try { if (localStorage.getItem("hop_chat_timeline:" + key) === "full") return "full"; } catch {}
-  return "conversation";
+/** Everything in order; the person's own chat; or that with agent chat beside it. */
+export type ChatMode = "all" | "mine" | "side";
+const modes: Record<string, ChatMode> = { all: "all", mine: "mine", side: "side", full: "all", conversation: "mine" };
+// A session opens in the mode last chosen for it, or else the last one chosen anywhere.
+export const savedMode = (key: string): ChatMode => {
+  try {
+    return modes[localStorage.getItem("hop_chat_timeline:" + key) ?? ""] ??
+      modes[localStorage.getItem("hop_chat_timeline") ?? ""] ?? "mine";
+  } catch { return "mine"; }
 };
-export const saveTimeline = (key: string, filter: ChatFilter) => {
-  // Replies and Edits are temporary inspections.
-  if (filter === "conversation" || filter === "full") {
-    try { localStorage.setItem("hop_chat_timeline:" + key, filter); } catch {}
-  }
+export const saveMode = (key: string, mode: ChatMode) => {
+  try {
+    localStorage.setItem("hop_chat_timeline:" + key, mode);
+    localStorage.setItem("hop_chat_timeline", mode);
+  } catch {}
+};
+
+export const savedPaneWidth = (): number | null => {
+  try { return Number(localStorage.getItem("hop_chat_pane_w")) || null; } catch { return null; }
+};
+export const savePaneWidth = (w: number | null) => {
+  try { localStorage.setItem("hop_chat_pane_w", String(w ?? "")); } catch {}
 };
 
 type Cursor = { id: string; at: number; running: boolean };
@@ -35,7 +47,7 @@ const since = (key: string, snapshot: ChatSnapshot) => {
 };
 
 // Freeze the recap at the first fresh response per visit. Old pages, hidden
-// tabs, filters and live output below the reader don't advance the cursor.
+// tabs and live output below the reader don't advance the cursor.
 export const useChatVisit = (session: string, hidden: boolean, atEnd: boolean, snap: ChatSnapshot | null,
                              feed: RefObject<HTMLElement | null>) => {
   const key = "hop_chat_seen:" + session;

@@ -38,18 +38,17 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-describe("Conversation and full timeline", () => {
-  it("folds many turns together, surfaces the result, failures and one link, and preserves the draft", () => {
+describe("All, My chat and Side by side", () => {
+  it("folds many turns of agent chat into one brief line, keeps the published view and the draft", () => {
     const open = vi.fn();
     render(<ChatView session="demo" sessionLabel="Review" placement="tab" onClose={() => {}} onOpenTerminal={() => {}}
       onOpenView={open} initial={snapshot([...start, ...activity, { kind: "user", at: 124000, id: "q2", text: "Carry on" }])} />);
-    expect(radio("Conversation")).toHaveAttribute("aria-checked", "true");
-    const run = button(/Agent activity/);
+    expect(screen.getAllByRole("radio").map((b) => b.textContent)).toEqual(["All", "My chat", "Side by side"]);
+    expect(radio("My chat")).toHaveAttribute("aria-checked", "true");
+    const run = button(/Agent chat/);
     expect(run).toHaveAttribute("aria-expanded", "false");
-    expect(run).toHaveTextContent("Agent activity · 2m");
-    expect(run).toHaveTextContent("2 checks · 1 message · 2 replies · 1 step");
-    expect(run).toHaveTextContent("1 step failed");
-    expect(run).toHaveTextContent("The warm build passed.");
+    // 3 s and 0.5 s of answering, then 114.5 s. The waits between are not work.
+    expect(run.textContent).toBe("Agent chat for 1m 58s3 messages");
     expect(screen.queryByText("Still waiting.")).toBeNull();
     expect(screen.getByText("Carry on")).toBeVisible();
     fireEvent.click(screen.getByText(view.name));
@@ -58,15 +57,76 @@ describe("Conversation and full timeline", () => {
     fireEvent.change(draft, { target: { value: "New instructions" } });
     fireEvent.click(run);
     expect(screen.getByText("Still waiting.")).toBeVisible();
-    expect(screen.getByText("Checking the fixtures.")).toBeVisible();
+    // Thinking and tools fold inside it exactly as they do in one's own chat.
+    expect(button(/Worked for/)).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Read report")).toBeNull();
     fireEvent.click(run);
     expect(screen.queryByText("Still waiting.")).toBeNull();
-    fireEvent.click(radio("Full timeline"));
-    expect(screen.queryByText("Agent activity")).toBeNull();
+    fireEvent.click(radio("All"));
+    expect(screen.queryByText(/^Agent chat/)).toBeNull();
     expect(screen.getByText("Inspect the logs")).toBeVisible();
-    expect(screen.getByText("Checking the fixtures.")).toBeVisible();
-    expect(button(/Read report/)).toBeVisible();
+    expect(screen.getByText("Still waiting.")).toBeVisible();
+    expect(button(/Worked for/)).toHaveAttribute("aria-expanded", "false");
     expect(draft).toHaveValue("New instructions");
+  });
+
+  it("puts agent chat beside the conversation, between what came before it and after it", () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const items: ChatItem[] = [...start, ...activity, { kind: "user", at: 124000, id: "q2", text: "Carry on" },
+      { kind: "assistant", at: 125000, id: "a2", markdown: "On **it**." }, { ...activity[0], id: "t2", at: 130000 },
+      { kind: "assistant", at: 131000, id: "last", markdown: "Nothing new." }];
+    const { container } = render(chat(items));
+    fireEvent.click(radio("Side by side"));
+    const pane = within(screen.getByRole("complementary", { name: "Agent chat" }));
+    const runs = container.querySelectorAll<HTMLElement>(".chat-pane section");
+    expect(runs).toHaveLength(2);
+    const marks = (el: HTMLElement) => [...el.querySelectorAll(".chat-place")].map((m) => m.textContent!.replace(/\d+:.*$/, ""));
+    expect(marks(runs[0])[0]).toMatch(/^BeforeCodex I’ll watch the builds\./);
+    expect(marks(runs[0])[1]).toMatch(/^AfterYou Carry on/);
+    expect(marks(runs[1])).toHaveLength(1);
+    expect(marks(runs[1])[0]).toMatch(/^BeforeCodex On it\./);
+    expect(pane.getByText("Still waiting.")).toBeVisible();
+    expect(pane.queryByText("Read report")).toBeNull();
+    // The conversation keeps its one line, which points at the pane.
+    expect(feed().queryByText("Still waiting.")).toBeNull();
+    const line = feed().getAllByRole("button", { name: /Agent chat/ })[0];
+    fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-current", "true");
+    expect(runs[0]).toHaveClass("shown");
+    expect(feed().queryByText("Still waiting.")).toBeNull();
+    fireEvent.click(pane.getByRole("button", { name: /After.*Carry on/ }));
+    expect(container.querySelector(".chat-feed .chat-picked")).toHaveTextContent("Carry on");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("resizes the pane from its edge, remembers the width and resets it on a double click", () => {
+    stored = { hop_chat_timeline: "side" };
+    const first = render(chat([...start, ...activity]));
+    const pane = () => screen.getByRole("complementary", { name: "Agent chat" });
+    Object.defineProperty(pane().parentElement!, "clientWidth", { value: 1200 });
+    vi.spyOn(pane(), "getBoundingClientRect").mockReturnValue(new DOMRect(600, 0, 400, 500));
+    const edge = screen.getByRole("separator", { name: "Resize agent chat" });
+    edge.setPointerCapture = () => {};
+    fireEvent.pointerDown(edge);
+    fireEvent(edge, new MouseEvent("pointermove", { clientX: 450 }));
+    fireEvent(edge, new MouseEvent("pointerup"));
+    expect(pane().style.getPropertyValue("--pane-w")).toBe("550px");
+    first.unmount();
+    render(chat([...start, ...activity]));
+    expect(pane().style.getPropertyValue("--pane-w")).toBe("550px");
+    fireEvent.doubleClick(screen.getByRole("separator", { name: "Resize agent chat" }));
+    expect(pane().style.getPropertyValue("--pane-w")).toBe("");
+  });
+
+  it("shows a search hit in the pane when agent chat is beside the conversation", () => {
+    const { container } = render(chat([...start, ...activity]));
+    fireEvent.click(radio("Side by side"));
+    fireEvent.click(button("Find in chat"));
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "Still waiting" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(container.querySelector(".chat-pane .chat-picked")).toHaveTextContent("Still waiting.");
   });
 
   it("preserves interrupted answers, follow-ups, decisions, corrections and direct partner messages", () => {
@@ -98,8 +158,8 @@ describe("Conversation and full timeline", () => {
       fireEvent.change(input, { target: { value: query } });
       fireEvent.keyDown(input, { key: "Enter" });
       expect(container.querySelector(".chat-picked")).toHaveTextContent(query);
-      expect(radio("Conversation")).toHaveAttribute("aria-checked", "true");
-      fireEvent.click(button(/Agent activity/));
+      expect(radio("My chat")).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(button(/Agent chat/));
     }
   });
 
@@ -110,12 +170,12 @@ describe("Conversation and full timeline", () => {
     }) }));
     vi.stubGlobal("fetch", get);
     render(chat(activity, "demo", { hasMore: true, older: "p0" }));
-    await waitFor(() => expect(button(/Agent activity/)).toHaveTextContent("5 checks"));
+    await waitFor(() => expect(button(/Agent chat/)).toHaveTextContent("6 messages"));
     expect(get).toHaveBeenCalledTimes(3);
     fireEvent.click(button("Load earlier messages"));
     await screen.findByText("I’ll watch the builds.");
     expect(get).toHaveBeenCalledTimes(4);
-    expect(button(/Agent activity/)).toHaveAttribute("aria-expanded", "false");
+    expect(button(/Agent chat/)).toHaveAttribute("aria-expanded", "false");
   });
 
   it("keeps a decision in an update visible when more replies follow", () => {
@@ -126,38 +186,41 @@ describe("Conversation and full timeline", () => {
     expect(screen.getByRole("note", { name: "Question for you" })).toHaveTextContent("Which report should I publish?");
   });
 
-  it("remembers an explicit timeline per session, separately from temporary filters and partner sessions", () => {
+  it("remembers the mode of each session, starts others in the last one chosen and keeps the older choice", () => {
     const data = [...start, ...activity];
     const first = render(chat(data));
-    fireEvent.click(radio("Full timeline"));
-    fireEvent.click(radio("Replies"));
+    fireEvent.click(radio("All"));
     first.unmount();
     const other = render(chat(data, "second"));
-    expect(radio("Conversation")).toHaveAttribute("aria-checked", "true");
+    expect(radio("All")).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(radio("My chat"));
     other.unmount();
+    render(chat(data)).unmount();
     const partner = render(chat(data, "demo", {}, "/partner?chat"));
-    expect(radio("Conversation")).toHaveAttribute("aria-checked", "true");
+    expect(radio("Main chat")).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByRole("textbox")).toBeNull();
     partner.unmount();
+    const again = render(chat(data));
+    expect(radio("All")).toHaveAttribute("aria-checked", "true");
+    again.unmount();
+    stored = { "hop_chat_timeline:session:demo": "full" };
     render(chat(data));
-    expect(radio("Full timeline")).toHaveAttribute("aria-checked", "true");
+    expect(radio("All")).toHaveAttribute("aria-checked", "true");
   });
 
-  it("shares the live data with a separately scrollable monitor and never echoes structured input", () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
+  it("does not call an unfinished step work in progress once the agent is idle", () => {
+    const items: ChatItem[] = [...start, { kind: "tool", id: "cut", at: 3000, name: "Run", label: "Build", status: "running" }];
+    render(chat(items)).unmount();
+    render(chat(items));
+    expect(screen.queryByText("Working…")).toBeNull();
+    expect(button(/Work details|Worked for/)).toBeVisible();
+  });
+
+  it("says when agents are still chatting", () => {
     render(chat([...start, ...activity, { kind: "tool", id: "run", at: 140000,
       name: "Read", status: "running", label: '{"running_jobs": 3}' }], "demo", { phase: "working" }));
-    expect(button(/Agent working/)).toHaveTextContent("Running jobs");
+    expect(button(/Agents are chatting/)).toBeVisible();
     expect(document.body).not.toHaveTextContent("running_jobs");
-    fireEvent.click(button("Monitor agent activity"));
-    const pane = within(screen.getByRole("complementary", { name: "Agent activity" }));
-    expect(pane.getByText("Still waiting.")).toBeVisible();
-    expect(pane.queryByText("Watch both builds")).toBeNull();
-    expect(feed().queryByText("Still waiting.")).toBeNull();
-    fireEvent.click(button("Close activity pane"));
-    expect(screen.queryByRole("complementary")).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -199,11 +262,11 @@ describe("Since you last looked", () => {
     rerender(show(false));
     await screen.findByText("Since you last looked");
     data = snapshot([...data.items, { kind: "user", id: "more", at: 130000, text: "Check again", origin: "loop" }], { rev: "3" });
-    await waitFor(() => expect(button(/Agent activity/)).toHaveTextContent("3 checks"));
+    await waitFor(() => expect(button(/Agent chat/)).toHaveTextContent("4 messages"));
     expect(button(/Since you last looked/)).toHaveTextContent("2 checks");
     fireEvent.click(button(/Since you last looked/));
     expect(screen.queryByText("Since you last looked")).toBeNull();
-    expect(button(/Agent activity/)).toHaveAttribute("aria-expanded", "true");
+    expect(button(/Agent chat/)).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Inspect the logs").closest(".chat-picked")).toBeTruthy();
   });
 

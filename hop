@@ -6764,10 +6764,11 @@ function agentPhaseFields(s, screenWorking = null, activity = null) {
 // (Codex repaints while idle: rotating tips, the user typing) — and memoised
 // for a few seconds so every client's poll shares one read per session.
 const screenWorkingMemo = new Map(); // internalName -> { t, p: Promise<boolean|null> }
-function screenWorkingOf(internalName) {
+function screenWorkingOf(internalName, since = 0) {
     const now = Date.now();
     const hit = screenWorkingMemo.get(internalName);
-    if (hit && now - hit.t < 4000) return hit.p;
+    // (a screen read before the newest prompt says nothing about its turn)
+    if (hit && now - hit.t < 4000 && hit.t >= since) return hit.p;
     const p = (async () => {
         try {
             const raw = (await readComposerScreen(internalName))?.data;
@@ -6802,7 +6803,10 @@ async function chatStatus(entry) {
     const id = entry.internalName;
     const activity = readSessionActivity(id);
     const pendingAsk = await sessionChat.pendingChatAsk(askOf(id), activity, () => readRoomComposer(id, entry.agent));
-    const { agentPhase } = agentPhaseFields(entry, null, activity);
+    // Checked against the screen, as in the session list: an idle agent's
+    // repaints, or someone typing, look like work from the times alone.
+    const guess = agentPhaseFields(entry, null, activity).agentPhase;
+    const { agentPhase } = guess === 'working' ? agentPhaseFields(entry, await screenWorkingOf(id, activity.promptAt), activity) : { agentPhase: guess };
     return { phase: agentPhase, pendingAsk };
 }
 // WHY a session wants attention — the thing Jian could not find when the UI

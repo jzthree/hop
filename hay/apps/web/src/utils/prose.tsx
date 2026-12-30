@@ -1,4 +1,5 @@
-import { Fragment, useState, type ComponentType, type ReactNode } from "react";
+import { Fragment, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { isDrawing } from "./chatData";
 import { parseInline, parseMarkdown, type MdBlock, type MdInline } from "./markdown";
 
 // An agent's markdown — a reply, a pulse, a briefing — drawn as React
@@ -50,8 +51,11 @@ export const CodeBlock = ({ text, lang, display = text }: { text: string; lang: 
     const done = () => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); };
     navigator.clipboard?.writeText(text).then(done, () => {});
   };
+  // Text drawings line up by column: shrink to fit, then scroll, never wrap.
+  const drawn = isDrawing(display);
+  const columns = drawn ? Math.max(...display.split("\n").map((l) => l.length)) : 0;
   return (
-    <div className="prose-code">
+    <div className={"prose-code" + (drawn ? " drawn" : "")} style={drawn ? { "--columns": columns } as CSSProperties : undefined}>
       <pre data-lang={lang || undefined}><code>{display}</code></pre>
       <button type="button" className="prose-copy" onClick={copy} aria-label="Copy code">{copied ? "Copied" : "Copy"}</button>
     </div>

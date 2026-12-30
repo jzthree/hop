@@ -948,7 +948,7 @@ const partnerViewSources = {
         const entry = (await listAllSessionEntriesRuntimeFirst()).entries.find((e) => e.internalName === id) || null;
         const cfg = getEffectiveSessionConfig(id);
         const probe = entry || (cfg ? { internalName: id, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
-        const d = sessionChat.readSessionChat(probe ? resolveSessionTranscriptPathForSearch(id, probe) : null, { agent: entry?.agent || undefined, limit });
+        const d = sessionChat.readSessionChat(probe ? resolveSessionTranscriptPathForSearch(id, probe, { whole: true }) : null, { agent: entry?.agent || undefined, limit });
         const { phase, pendingAsk } = await chatStatus(entry);
         return { ...d, agent: d.agent || entry?.agent || null, model: d.model || entry?.agentModel || null, phase, asking: !!pendingAsk };
     },
@@ -13042,14 +13042,14 @@ function cachedCodexRolloutById(id) {
     return found;
 }
 
-function resolveSessionTranscriptPathForSearch(internalName, sessionEntry) {
+function resolveSessionTranscriptPathForSearch(internalName, sessionEntry, { whole = false } = {}) {
     const agy = agyRecordIsCurrent(internalName);
     if (agy) {
-        // The plain log: tool output in it is cut short, which is all a
-        // search of the conversation needs.
+        // The plain log cuts the middle out of long text, answers included.
+        // That is enough for a search across sessions, never for reading.
         const file = trajectoryExtract.antigravityTranscript(agy.sessionId, { recorded: agy.transcriptPath, dataDir: AGY_DATA_DIR });
         const plain = file && file.replace(/transcript_full\.jsonl$/, 'transcript.jsonl');
-        if (plain && fs.existsSync(plain)) return plain;
+        if (!whole && plain && fs.existsSync(plain)) return plain;
         if (file) return file;
     }
     const claudePath = resolveClaudeTranscriptPath(readClaudeSessionRecord(internalName));
@@ -20962,7 +20962,7 @@ happens until someone clicks it.
                 const entry = snap.entries.find((e) => e.internalName === resolved) || null;
                 const cfg = getEffectiveSessionConfig(resolved);
                 const probe = entry || (cfg ? { internalName: resolved, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
-                const tPath = probe ? resolveSessionTranscriptPathForSearch(resolved, probe) : null;
+                const tPath = probe ? resolveSessionTranscriptPathForSearch(resolved, probe, { whole: true }) : null;
                 if (before) {
                     const page = sessionChat.readSessionChat(tPath, { agent: entry?.agent || undefined, before, limit });
                     const expired = page.expired || !page.transcriptFound;

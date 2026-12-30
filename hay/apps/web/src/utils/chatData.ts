@@ -124,6 +124,11 @@ const unquote = (source: string) => {
   return text;
 };
 
+const standsAlone = (source: string, start: number, end: number) =>
+  /^[ \t]*(?:\r?\n|$)/.test(source.slice(end, end + 200)) && !source.slice(source.lastIndexOf("\n", start - 1) + 1, start).trim();
+const inCodeSpan = (source: string, at: number) =>
+  source.slice(source.lastIndexOf("\n", at - 1) + 1, at).split("\x60").length % 2 === 0;
+
 // Leave prose, source-code subscripts, Markdown links and task boxes alone.
 const splitData = (source: string, depth = 0, markdown = false): ChatPart[] => {
   source = unquote(source);
@@ -143,6 +148,10 @@ const splitData = (source: string, depth = 0, markdown = false): ChatPart[] => {
         (i && /[\w$.)\]]/.test(source[i - 1]) && /^\["[^"]*"\]$/.test(raw)))) continue;
     // Empty braces inside a sentence or a script are punctuation, not data.
     if (text !== raw && /^\{\s*\}$/.test(raw)) continue;
+    // A range or a vector in a sentence, and anything in code marks, means
+    // what it says: [0, 1] is not two separate values.
+    if (list && text !== raw && /^\[[\s\d.,eE+-]*\]$/.test(raw) && !standsAlone(source, i, end)) continue;
+    if (markdown && !raw.includes("\n") && inCodeSpan(source, i)) continue;
     let value = parse(raw);
     // Some tools return JSON inside an already escaped log line.
     if (value === undefined && raw.includes('\\"')) {
@@ -231,6 +240,13 @@ export const chatParts = (input: unknown, markdown = false): ChatPart[] => {
     const body = source.slice(start, closing?.index).trimEnd();
     fence.lastIndex = closing ? close.lastIndex : source.length;
     const declared = /^(?:json[cl5]?|ndjson|application\/json)$/i.test(lang);
+    // A drawing is laid out by column. Show every character of it.
+    if (isDrawing(body)) {
+      if (m.index > cursor) parts.push(...linesOfData(source.slice(cursor, m.index), markdown));
+      parts.push({ kind: "code", lang, text: body, original: body });
+      cursor = fence.lastIndex;
+      continue;
+    }
     const content = linesOfData(body, false);
     const structured = content.every((part) => typeof part !== "string");
     if (!declared && content.length === 1 && content[0] === body) continue;
@@ -245,6 +261,8 @@ export const chatParts = (input: unknown, markdown = false): ChatPart[] => {
   if (cursor < source.length) parts.push(...linesOfData(source.slice(cursor), markdown));
   return parts;
 };
+
+export const isDrawing = (text: string) => /[\u2500-\u259f]|^\s*\+[-=]{3,}/m.test(text);
 
 export const chatText = (text: string) => plainParts(chatParts(text));
 

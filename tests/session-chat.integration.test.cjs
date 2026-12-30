@@ -171,6 +171,19 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         await delay(1500);
         await assert.rejects(fs.access(path.join(workDir, 'ran')));
 
+        // Antigravity's plain log cuts the middle out of a long answer. Chat
+        // reads the whole one.
+        const agyId = 'agy-conversation-1';
+        const logs = path.join(env.HOP_GEMINI_HOME, 'antigravity-cli', 'brain', agyId, '.system_generated', 'logs');
+        await fs.mkdir(logs, { recursive: true });
+        const step = (content) => JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-28T06:00:00Z', content }) + '\n';
+        await fs.writeFile(path.join(logs, 'transcript.jsonl'), step('Start <truncated 90 bytes> end'));
+        await fs.writeFile(path.join(logs, 'transcript_full.jsonl'), step('Start, the drawing, end'));
+        await fs.writeFile(path.join(claudeDir, `${internalName}.agy`), JSON.stringify({
+            sessionId: agyId, updatedAt: new Date(Date.now() + 60_000).toISOString() }));
+        const whole = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders);
+        assert.equal(whole.data.items.at(-1).markdown, 'Start, the drawing, end');
+
         // Agent actor is refused (private human UI)
         const denied = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, { 'X-Hop-Actor': 'agent' });
         assert.equal(denied.status, 403);

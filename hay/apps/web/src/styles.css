@@ -8891,6 +8891,10 @@ a.session-badge:hover { text-decoration: underline; }
 }
 .chat-view .prose-code pre { flex: 1; min-width: 0; border: 0; background: none; padding: 9px 14px;
   font: var(--chat-size)/1.4 var(--font-terminal); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-view .prose-code.drawn { container-type: inline-size; position: relative; }
+.chat-view .prose-code.drawn pre { white-space: pre; overflow-wrap: normal; overflow-x: auto; line-height: 1.25;
+  font-size: clamp(8px, calc((100cqi - 30px) / var(--columns) / 0.61), var(--chat-size)); }
+.chat-view .prose-code.drawn .prose-copy { position: absolute; top: 0; right: 0; }
 .chat-view .prose-code .prose-copy { position: static; flex: none; margin: 5px 6px; opacity: 1; border-color: transparent; background: none; font-weight: 500; font-size: 12px; }
 .chat-view .prose-code .prose-copy:hover { color: var(--ink); background: var(--chat-hover); }
 .chat-assistant-body > :first-child { margin-top: 0; }

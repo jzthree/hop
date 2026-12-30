@@ -13,6 +13,7 @@ import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
 import { ChatFind, chatTime, revealMessage, type ChatHit, type ChatJump } from "./ChatFind";
+import { ChatWorking } from "./ChatWorking";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
@@ -1800,7 +1801,7 @@ export const ChatView = ({
         <div className="chat-head-left">
           <div className="chat-session">
             {!inSession && <span className="chat-head-title" title={sessionLabel}>{sessionLabel}</span>}
-            {isWorking && <span className="chat-live"><span className="chat-working-dot" />Working</span>}
+            {readFrom && isWorking && <span className="chat-live"><span className="chat-working-dot" />Working</span>}
           </div>
           {(agentBadge || snap?.model || machine) && (
             <div className="chat-details">
@@ -1895,7 +1896,7 @@ export const ChatView = ({
 
         {rows}
 
-        {isWorking && !inPast && !tailIsLiveActivity && (
+        {readFrom && isWorking && !inPast && !tailIsLiveActivity && (
           <div className="chat-working-row" aria-live="polite">
             <span className="chat-working-dot" />
             <span>{agentBadge || "Agent"} is working…</span>
@@ -2030,6 +2031,7 @@ export const ChatView = ({
             </div>
           </div>
         )}
+        {isWorking && <ChatWorking session={session} items={snap!.items} agent={agentBadge || "the agent"} onNote={setSendNote} onStopped={() => void load(true)} />}
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
         {!readFrom && snap && (failed || trouble) && (() => {
           const who = agentBadge || "The agent";

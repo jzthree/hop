@@ -22960,6 +22960,54 @@ happens until someone clicks it.
             });
             return;
         }
+        // Stop in Chat: Esc, once, and only while the screen shows a turn. (Esc
+        // at an idle Claude's empty box opens its rewind list.)
+        if (parsedUrl.pathname === '/api/sessions/interrupt' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 8192) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+                try {
+                    const { name } = JSON.parse(body || '{}');
+                    if (resolveActor(req) === 'agent') return reply(403, { error: 'Only your person stops an agent here' });
+                    const remote = machines.parseRemote(name);
+                    if (remote) {
+                        const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/interrupt', { name: remote.name }, resolveActor(req));
+                        return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: 'No answer from that machine' });
+                    }
+                    const target = resolveSessionInternalName(name, name);
+                    if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
+                    const { entry } = await sessionEntryAndPhase(target);
+                    if (!entry || entry.live !== true || !BOX_AGENTS.has(entry.agent)) return reply(409, { error: 'No agent is running there' });
+                    const lock = `interrupt-${crypto.randomBytes(4).toString('hex')}`;
+                    if (!takeDeliveryLock(target, lock)) return reply(409, { error: 'Something is being typed there right now. Try again in a moment.' });
+                    let e2 = null;
+                    try {
+                        const r = await readRoomComposer(target, entry.agent);
+                        if (!r?.working) return reply(409, { error: r?.state?.found && !r.state.isEmpty
+                            ? "There is a draft in the terminal's input box, so hop can't tell whether a turn is running. Open Terminal and press Esc."
+                            : 'No turn is running on its screen.' });
+                        e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'stop', typeOnly: true });
+                        try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* press anyway */ }
+                        await sendTerminalInput(e2, '\x1b');
+                        let quiet = 0;
+                        for (let i = 0; i < 12 && quiet < 2; i++) {
+                            await sleepMs(250);
+                            quiet = (await readRoomComposer(target, entry.agent))?.working === false ? quiet + 1 : 0;
+                        }
+                        // What the next poll says, too: not a reading from before the stop.
+                        if (quiet >= 2) screenWorkingMemo.set(target, { t: Date.now(), p: Promise.resolve(false) });
+                        reply(200, { ok: true, stopped: quiet >= 2 });
+                    } finally {
+                        releaseDeliveryLock(target, lock);
+                        if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
+                    }
+                } catch (e) {
+                    reply(400, { error: e?.message || 'Invalid request' });
+                }
+            });
+            return;
+        }
         // A choice made in Chat for the question on an agent's screen. Its
         // person's alone: an agent never answers another's question here.
         if (parsedUrl.pathname === '/api/sessions/answer' && req.method === 'POST') {

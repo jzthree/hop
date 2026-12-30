@@ -8553,6 +8553,7 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-find-preview { color: var(--chat-muted); font: 13px/1.4 var(--font-sans); }
 .chat-find-menu mark { background: #fbe4a0; color: #37352f; border-radius: 2px; }
 .chat-find-menu .chat-more-btn { flex: none; margin: 6px auto 10px; }
+.chat-find-list > .chat-find-older { border-top: 1px solid var(--line); }
 .chat-find-empty { padding: 18px; color: var(--chat-muted); font: 14px/1.4 var(--font-sans); text-align: center; }
 .chat-view ::highlight(chat-match) { background: #fbe4a0; color: #37352f; }
 .chat-picked { box-shadow: -4px 0 var(--accent); }

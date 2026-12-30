@@ -158,6 +158,17 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.equal((await requestJson(state.port, secret, 'GET', pageUrl + '&before=stale', null, userHeaders)).status, 409);
         assert.equal((await requestJson(state.port, secret, 'GET', historyUrl, null, { 'X-Hop-Actor': 'agent' })).status, 403);
 
+        // Words anywhere in the conversation, and the page they are on.
+        const search = async (params) => (await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}&${params}`, null, userHeaders)).data;
+        const { hits } = await search('find=' + encodeURIComponent('ready to HELP'));
+        if (hits) { // (null where no ripgrep is installed)
+            assert.deepEqual(hits.map((h) => [h.kind, h.before, h.match]), [['assistant', 'Hi! ', 'Ready to help']]);
+            const found = await search('before=' + encodeURIComponent(hits[0].cursor));
+            assert.equal(found.items.at(-1).id, hits[0].id);
+        }
+        const first = await search('after=' + encodeURIComponent(latest.data.older.split(':')[0] + ':0'));
+        assert.deepEqual([first.items.length, first.later], [2, null]);
+
         // Claude's conversation is filed here and only the shell runs: it ended.
         // Chat says so, and what is written is held, never run by the shell.
         let gone = null;

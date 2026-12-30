@@ -12,7 +12,7 @@ import { SessionModeSwitch } from "./SessionMode";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { ChatFind, chatTime, revealMessage, type ChatJump } from "./ChatFind";
+import { ChatFind, chatTime, revealMessage, type ChatHit, type ChatJump } from "./ChatFind";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
@@ -61,6 +61,8 @@ export type ChatSnapshot = {
   hasMore: boolean;
   older?: string | null;
   pendingAsk: PendingAsk | null;
+  /** Reading further back, apart from the live end. `later`: where the page after this starts. */
+  past?: { later: string };
   /** Why no agent will answer right now. */
   trouble?: { kind: "stopped" | "parked" | "exited" | "moving" | "limit" | "signedOut"; to?: string; why?: string } | null;
   queued?: QueuedMessage[];
@@ -926,6 +928,8 @@ export const ChatView = ({
   const [limit, setLimit] = useState(160);
   const [earlier, setEarlier] = useState<EarlierState>("ready");
   const loadingEarlier = useRef(false);
+  const loadingLater = useRef(false);
+  const leavingPast = useRef(false);
   const growing = useRef(0);
   const contextPages = useRef(0);
   const hasHistory = useRef(false);
@@ -1058,9 +1062,13 @@ export const ChatView = ({
         if (!d.unchanged) {
           rememberRow();
           const keep = hasHistory.current || position.current !== null;
+          const leaving = leavingPast.current;
+          leavingPast.current = false;
           setSnap((prev) => {
             // Poll only the live tail. Keep older pages and the line under
             // the reader even when that tail advances mid-scroll.
+            if (prev?.past && !leaving) return { ...d, items: prev.items, older: prev.older, hasMore: prev.hasMore, past: prev.past };
+            if (leaving) return d;
             if (!keep || !prev?.items.length || !d.items?.length || prev.session !== d.session) return d;
             const start = prev.items.findIndex((it) => it.id === d.items[0].id);
             if (start <= 0) return d;
@@ -1151,16 +1159,24 @@ export const ChatView = ({
   // never recorded (interrupted, or its session restarted) is not work in progress.
   const lastEntry = grouped[grouped.length - 1];
   const tailIsLiveActivity =
-    !ask && isWorking && (lastEntry?.kind === "activity" || lastEntry?.kind === "run");
+    !ask && !snap?.past && isWorking && (lastEntry?.kind === "activity" || lastEntry?.kind === "run");
 
   const tailId = items[items.length - 1]?.id ?? "";
   const lastAnswer = lastEntry?.kind === "run" ? grouped[grouped.length - 2] : lastEntry;
   const readyItem = !isWorking && !ask && lastAnswer?.kind === "message" &&
     lastAnswer.item.kind === "assistant" && !lastAnswer.item.progress ? lastAnswer.item.id : null;
+  const inPast = !!snap?.past;
   const jumpBottom = useCallback(() => {
+    if (inPast) {
+      leavingPast.current = true;
+      hasHistory.current = false;
+      revRef.current = null;
+      void load(true).then(() => setPausedAt(null));
+      return;
+    }
     setPausedAt(null);
     if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
-  }, []);
+  }, [inPast, load]);
 
   useLayoutEffect(() => {
     const feed = feedRef.current;
@@ -1341,6 +1357,62 @@ export const ChatView = ({
     }
   } : undefined;
 
+  // Open the conversation at a message far behind what is loaded, and read on
+  // from there. The messages in between are never fetched.
+  const [awaited, setAwaited] = useState<ChatJump | null>(null);
+  const settled = (list: ChatItem[]) => list.map((it) => it.kind === "tool" && it.status === "running" ? { ...it, status: "done" as const } : it);
+  const page = async (params: Record<string, string>) => {
+    const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, ...params })}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const d = await res.json() as { items: ChatItem[]; older?: string | null; later?: string | null };
+    if (!Array.isArray(d.items)) throw new Error();
+    return { ...d, items: settled(d.items) };
+  };
+  const goToHit = async (hit: { id: string; cursor: string }, query: string) => {
+    setFinding(false);
+    const here = items.find((it) => it.id === hit.id);
+    if (here && (here.kind === "user" || here.kind === "assistant")) { goToMessage({ item: here, query }); return; }
+    try {
+      const at = hit.cursor.split(":").slice(0, 2).join(":");
+      const [back, on] = await Promise.all([page({ before: hit.cursor, limit: "160" }), page({ after: at })]);
+      const item = back.items.find((it) => it.id === hit.id);
+      if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new Error();
+      const ids = new Set(back.items.map((it) => it.id));
+      leavingPast.current = false;
+      setPausedAt(item.id);
+      setSnap((current) => current && { ...current, items: [...back.items, ...on.items.filter((it) => !ids.has(it.id))],
+        older: back.older ?? null, hasMore: !!back.older, past: on.later ? { later: on.later } : undefined });
+      hasHistory.current = true;
+      setEarlier("ready");
+      setAwaited({ item, query });
+    } catch { setSendNote("That part of the conversation couldn't be opened"); }
+  };
+  useEffect(() => {
+    if (!awaited || !entryFor(grouped, awaited.item.id)) return;
+    setAwaited(null);
+    goToMessage(awaited);
+  }, [awaited, grouped]);
+  const loadLater = async () => {
+    const later = snap?.past?.later;
+    if (!later || loadingLater.current) return;
+    loadingLater.current = true;
+    try {
+      const on = await page({ after: later });
+      rememberRow();
+      setSnap((current) => {
+        if (current?.past?.later !== later) return current;
+        const ids = new Set(current.items.map((it) => it.id));
+        return { ...current, items: [...current.items, ...on.items.filter((it) => !ids.has(it.id))], past: on.later ? { later: on.later } : undefined };
+      });
+    } catch { /* The next scroll tries again. */ }
+    loadingLater.current = false;
+  };
+  const searchAll = useCallback(async (query: string, signal: AbortSignal) => {
+    const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, find: query, limit: "1" })}`, { cache: "no-store", signal });
+    const d = res.ok ? await res.json() as { hits?: ChatHit[] | null; more?: boolean } : null;
+    return d && Array.isArray(d.hits) ? { hits: d.hits, more: !!d.more } : null;
+  }, [session]);
+
   const reachTop = useEarlierOnReach(feedRef, loadEarlier, earlier, snap?.items);
 
   // A whole page of background work can shrink to a single row. Look for
@@ -1381,14 +1453,15 @@ export const ChatView = ({
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
     previousScroll.current = el.scrollTop;
     position.current = atBottom ? null : readingPosition(el);
-    setPausedAt((prev) => atBottom ? null : prev ?? tailId);
-  }, [tailId]);
+    setPausedAt((prev) => atBottom && !inPast ? null : prev ?? tailId);
+  }, [tailId, inPast]);
 
   const onFeedScroll = () => {
     const el = feedRef.current;
     if (!el || hidden) return;
     const up = el.scrollTop < previousScroll.current;
     if (up && (!feedWidth.current || feedWidth.current === el.clientWidth)) reachTop();
+    if (inPast && el.scrollHeight - el.scrollTop - el.clientHeight < el.clientHeight) void loadLater();
     updatePosition();
     noteQuestion();
   };
@@ -1758,7 +1831,8 @@ export const ChatView = ({
             <ChatIcon name="find" /><span>Find</span>
           </button>
           {finding && <ChatFind key={finding} chapter={finding === "chapters" ? chapter : undefined} items={items} agent={agentBadge || "Agent"} readOnly={!!readFrom}
-                               onGo={goToMessage} onClose={closeFind} onEarlier={loadEarlier} loadingEarlier={earlier === "loading"} />}
+                               onGo={goToMessage} onClose={closeFind} onEarlier={loadEarlier} loadingEarlier={earlier === "loading"}
+                               searchAll={!readFrom && snap?.hasMore ? searchAll : undefined} onHit={(hit, query) => void goToHit(hit, query)} />}
         </div>
         <div className="chat-head-right">
           {sheet && !readFrom && <SessionModeSwitch mode="chat" onChange={(mode) => {
@@ -1821,7 +1895,7 @@ export const ChatView = ({
 
         {rows}
 
-        {isWorking && !tailIsLiveActivity && (
+        {isWorking && !inPast && !tailIsLiveActivity && (
           <div className="chat-working-row" aria-live="polite">
             <span className="chat-working-dot" />
             <span>{agentBadge || "Agent"} is working…</span>
@@ -1844,7 +1918,7 @@ export const ChatView = ({
       {!readFrom && <footer className="chat-composer-wrap">
         {pausedAt !== null && (
           <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">
-            <ChatIcon name="latest" />{pausedAt !== tailId && tailId ? "New activity" : "Latest"}
+            <ChatIcon name="latest" />{!inPast && pausedAt !== tailId && tailId ? "New activity" : "Latest"}
           </button>
         )}
         {queuedList.length > 0 && (

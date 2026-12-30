@@ -210,6 +210,29 @@ describe("ChatView", () => {
     expect(sent).toEqual([{ name: "s_demo", sig: "s1", op: "choose", n: 1 }, { name: "s_demo", sig: "s1", op: "next" }, { name: "s_demo", sig: "s2", op: "choose", n: 1 }]);
   });
 
+  it("finds words far behind what is loaded, opens that part, and Latest returns to the live end", async () => {
+    const msg = (id: string, text: string) => ({ id, kind: "assistant" as const, at: 1, markdown: text });
+    const live = { ...SAMPLE, items: [msg("now", "The live end")], hasMore: true, older: "f:900:0" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const q = new URL(url, "http://x").searchParams;
+      const json = q.has("find") ? { hits: [{ id: "old", kind: "assistant", at: 1, before: "The ", match: "blue heron", after: " plan", cursor: "f:100:0" }], more: false }
+        : q.has("before") ? { items: [msg("older", "Before it"), msg("old", "The blue heron plan")], older: "f:50:0" }
+        : q.has("after") ? { items: [msg("next", "After it")], later: "f:200" }
+        : q.has("rev") ? { unchanged: true } : live;
+      return { ok: true, json: async () => json };
+    }));
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={live} onClose={() => {}} onOpenTerminal={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Blue heron" } });
+    fireEvent.click(await screen.findByRole("option", { name: /blue heron/ }));
+    await screen.findByText("After it");
+    expect(screen.getByText("The blue heron plan")).toBeInTheDocument();
+    expect(screen.queryByText("The live end")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+    await screen.findByText("The live end");
+    expect(screen.queryByText("After it")).toBeNull();
+  });
+
   it("pages back from the end again when the conversation's file was replaced", async () => {
     const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "old:1" };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {

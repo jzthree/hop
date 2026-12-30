@@ -7,6 +7,9 @@ import type { ChatItem } from "./ChatView";
 
 type Message = Extract<ChatItem, { kind: "user" | "assistant" }>;
 export type ChatJump = { item: Message; query: string };
+/** A message found further back than what is loaded. `cursor` opens its page. */
+export type ChatHit = { id: string; kind: "user" | "assistant"; at: number; before: string; match: string; after: string;
+  origin?: string; by?: string; progress?: boolean; cursor: string };
 
 const time = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
 const dateTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -61,11 +64,14 @@ type Props = {
   onEarlier?: () => void;
   loadingEarlier?: boolean;
   chapter?: string;
+  /** Looks through the whole conversation, where hop can. */
+  searchAll?: (query: string, signal: AbortSignal) => Promise<{ hits: ChatHit[]; more: boolean } | null>;
+  onHit?: (hit: ChatHit, query: string) => void;
 };
 
 // Mounted only while finding. With an empty query this is a jump list of
 // recent prompts. A search also includes messages tucked into activity.
-export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loadingEarlier, chapter }: Props) => {
+export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loadingEarlier, chapter, searchAll, onHit }: Props) => {
   const chapters = chapter !== undefined;
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -79,7 +85,23 @@ export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loa
   const canNarrow = !chapters && !readOnly && prompts.some((p) => p.personal) && prompts.some((p) => !p.personal);
   const source = chapters ? prompts.filter((m) => m.personal).reverse() : needle || !prompts.length ? messages : prompts;
   const results = source.filter((m) => (!mine || !canNarrow || m.personal) && m.lower.includes(needle));
-  const current = Math.max(0, results.findIndex(({ item }) => item.id === selected));
+  const [past, setPast] = useState<{ needle: string; hits: ChatHit[]; more: boolean; failed?: boolean } | null>(null);
+  const deep = !chapters && !!searchAll && needle.length >= 2;
+  useEffect(() => {
+    if (!deep) return;
+    const stop = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchAll!(needle, stop.signal).then((found) => setPast({ needle, hits: found?.hits ?? [], more: !!found?.more, failed: !found }),
+        () => { if (!stop.signal.aborted) setPast({ needle, hits: [], more: false, failed: true }); });
+    }, 250);
+    return () => { window.clearTimeout(timer); stop.abort(); };
+  }, [deep, needle, searchAll]);
+  const found = deep && past?.needle === needle ? past : null;
+  const loaded = useMemo(() => new Set(messages.map((m) => m.item.id)), [messages]);
+  const older = mine ? [] : found?.hits.filter((h) => !loaded.has(h.id)) ?? [];
+  const count = results.length + older.length;
+  const ids = [...results.map((r) => r.item.id), ...older.map((h) => h.id)];
+  const current = Math.max(0, ids.indexOf(selected));
   const go = (item: Message) => onGo({ item, query: needle });
 
   useLayoutEffect(() => { input.current?.focus({ preventScroll: true }); }, []);
@@ -91,23 +113,23 @@ export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loa
     <div className="chat-find-menu" role="dialog" aria-label={chapters ? "Chapters" : "Find in chat"}>
       <div className="chat-find-field">
         <input ref={input} role="combobox" aria-expanded="true" aria-controls={id} autoComplete="off" spellCheck={false}
-               aria-activedescendant={results.length ? id + "-" + current : undefined}
+               aria-activedescendant={count ? id + "-" + current : undefined}
                value={query} maxLength={180} aria-label={chapters ? "Search your prompts" : "Search messages"}
                placeholder={chapters ? "Search your prompts…" : "Search messages…"}
                onChange={(e) => { setSelected(""); setQuery(e.target.value); }}
                onKeyDown={(e) => {
-                 if (e.nativeEvent.isComposing || !results.length) return;
-                 if (e.key === "Enter") { e.preventDefault(); go(results[current].item); }
+                 if (e.nativeEvent.isComposing || !count) return;
+                 if (e.key === "Enter") { e.preventDefault(); if (current < results.length) go(results[current].item); else onHit?.(older[current - results.length], needle); }
                  if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                    e.preventDefault();
-                   const next = (current + (e.key === "ArrowUp" ? -1 : 1) + results.length) % results.length;
-                   setSelected(results[next].item.id);
+                   const next = (current + (e.key === "ArrowUp" ? -1 : 1) + count) % count;
+                   setSelected(ids[next]);
                  }
                }} />
         <button type="button" aria-label="Close search" onClick={onClose}>×</button>
       </div>
       <div className="chat-find-info">
-        <span role="status">{chapters ? `${results.length} chapter${results.length === 1 ? "" : "s"} from your prompts` : needle ? `${results.length} matching message${results.length === 1 ? "" : "s"}`
+        <span role="status">{chapters ? `${results.length} chapter${results.length === 1 ? "" : "s"} from your prompts` : needle ? `${count}${found?.more ? "+" : ""} matching message${count === 1 ? "" : "s"}${deep && !found ? ", looking further back…" : ""}`
           : prompts.length ? "Recent prompts" : "Recent messages"}</span>
         {canNarrow && (
           <button type="button" aria-pressed={mine} title="My prompts and their replies"
@@ -135,9 +157,22 @@ export const ChatFind = ({ items, agent, readOnly, onGo, onClose, onEarlier, loa
             </button>
           );
         })}
+        {older.map((h, j) => {
+          const i = results.length + j;
+          return (
+            <button key={h.id} type="button" id={id + "-" + i} role="option" tabIndex={-1} aria-selected={i === current} className={j ? undefined : "chat-find-older"}
+                    onMouseDown={(e) => e.preventDefault()} onClick={() => onHit?.(h, needle)}>
+              <span className="chat-find-author">
+                <span>{h.kind === "user" ? h.by || (h.origin && h.origin !== "you" ? "Automatic" : "You") : h.progress ? "Update" : agent}</span>
+                <time>{chatTime(h.at)}</time>
+              </span>
+              <span className="chat-find-text">{h.before}<mark>{h.match}</mark>{h.after}</span>
+            </button>
+          );
+        })}
       </div>
-      {!results.length && <div className="chat-find-empty">{needle ? "No matches in loaded messages." : "No messages yet."}</div>}
-      {onEarlier && <button type="button" className="chat-more-btn" disabled={loadingEarlier} onClick={onEarlier}>
+      {!count && !(deep && !found) && <div className="chat-find-empty">{needle ? (found && !found.failed ? "No matches in this conversation." : "No matches in loaded messages.") : "No messages yet."}</div>}
+      {onEarlier && (!needle || !found || found.failed) && !(deep && !found) && <button type="button" className="chat-more-btn" disabled={loadingEarlier} onClick={onEarlier}>
         {loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
       </button>}
     </div>

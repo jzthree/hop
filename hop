@@ -11662,6 +11662,19 @@ async function askForRedraw(internalName) {
         return r?.data?.ok === true;
     } catch (e) { return false; }
 }
+/** Where the lines matching `pattern` start in a file: ripgrep, in its own process, stopped if the asker leaves. */
+function matchingLineOffsets(rg, file, pattern, req) {
+    return new Promise((resolve, reject) => {
+        const child = execFile(rg.bin, ['--no-config', '-a', '-i', '-N', '-I', '-o', '-b', '-r', '', '--threads', '2', '-e', pattern, '--', file],
+            { env: rg.env, timeout: 15000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+                req.off('close', stop);
+                if (err && err.code !== 1) return reject(new Error('The search did not finish'));
+                resolve((stdout || '').split('\n').filter(Boolean).map((l) => parseInt(l, 10)).filter(Number.isFinite));
+            });
+        const stop = () => { try { child.kill(); } catch (e) { /* done */ } };
+        req.once('close', stop);
+    });
+}
 async function readRoomComposer(internalName, agent = sessionAgentKind(internalName)) {
     try {
         const d = await readComposerScreen(internalName);
@@ -20942,6 +20955,7 @@ happens until someone clicks it.
                     const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
                     if (sinceRev) qs.set('rev', sinceRev);
                     if (before) qs.set('before', before);
+                    for (const k of ['after', 'find']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
                     const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
                     const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
                     res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -20970,6 +20984,20 @@ happens until someone clicks it.
                     res.writeHead(expired ? 409 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify(expired ? { error: 'This conversation changed. Refresh to load its history.' } :
                         { ok: true, items: page.items, older: page.older, hasMore: page.hasMore }));
+                    return;
+                }
+                if (typeof parsedUrl.query.after === 'string') {
+                    const page = sessionChat.readChatAfter(tPath, parsedUrl.query.after, { agent: entry?.agent || undefined });
+                    res.writeHead(page.expired ? 409 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify(page.expired ? { error: 'This conversation changed. Refresh to load its history.' } : { ok: true, ...page }));
+                    return;
+                }
+                if (typeof parsedUrl.query.find === 'string') {
+                    const needle = parsedUrl.query.find.trim();
+                    const rg = needle.length >= 2 && needle.length <= 200 && tPath ? await resolveRgRunner() : null;
+                    const found = rg ? await sessionChat.findInChat(tPath, needle, { agent: entry?.agent || undefined, lines: (pattern) => matchingLineOffsets(rg, tPath, pattern, req) }) : null;
+                    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+                    res.end(JSON.stringify(found ? { ok: true, ...found } : { ok: true, hits: null }));
                     return;
                 }
                 const { phase, pendingAsk, trouble } = await chatStatus(entry || (cfg ? { internalName: resolved, live: false } : null));

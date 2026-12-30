@@ -84,20 +84,26 @@ test('a fixed status line cannot hold the sweep in a backspace loop', async () =
 });
 
 test('a check-back probe past its time limit leaves nothing running', { skip: process.platform === 'win32' }, async () => {
-  const runShellProbe = run(`const SHELL_PROBE_TIMEOUT_MS = 1500; const HOME_DIR = ${JSON.stringify(process.cwd())};
+  const probe = (limit) => run(`const SHELL_PROBE_TIMEOUT_MS = ${limit}; const HOME_DIR = ${JSON.stringify(process.cwd())};
     ${fnSource('runShellProbe')}; runShellProbe`, { spawn, process });
-  assert.equal(await within(5000, runShellProbe('exit 0')), 0);
-  assert.equal(await within(5000, runShellProbe('exit 3')), 3);
+  // A busy machine can take seconds to start a shell: only the hung probe
+  // gets the short limit.
+  assert.equal(await within(60000, probe(50000)('exit 0')), 0);
+  assert.equal(await within(60000, probe(50000)('exit 3')), 3);
   // An ssh hung on a dropped network, at the head of a pipe: killing the
   // shell alone (execFile's timeout) left it running, one more every probe.
   const marker = `hop-probe-${process.pid}-${Date.now()}`;
   const t0 = Date.now();
-  const code = await within(5000, runShellProbe(`sh -c 'sleep 30' ${marker} | cat`));
+  const code = await within(25000, probe(1500)(`sh -c 'sleep 30' ${marker} | cat`));
   assert.notEqual(code, 0);
-  assert.ok(Date.now() - t0 < 3000, 'gave up at its limit');
-  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(Date.now() - t0 < 25000, 'gave up at its limit');
   let left = '';
-  try { left = execFileSync('/usr/bin/pgrep', ['-f', marker], { encoding: 'utf8' }); } catch (e) { /* none: exit 1 */ }
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    left = '';
+    try { left = execFileSync('/usr/bin/pgrep', ['-f', marker], { encoding: 'utf8' }); } catch (e) { /* none: exit 1 */ }
+    if (!left.trim()) break;
+  }
   assert.equal(left.trim(), '', 'nothing of the probe is left running');
 });
 

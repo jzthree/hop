@@ -85,7 +85,9 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
       const head = pair[0].firstElementChild!.getBoundingClientRect(), box = pair[1].getBoundingClientRect(), own = svg.getBoundingClientRect();
       const y = head.top + head.height / 2;
       if (y > ft && y < ft + f.clientHeight && box.bottom > lt && box.top < lt + height) {
-        const from = Math.round(y - own.top), to = Math.round(Math.min(Math.max(box.top, lt) + 16, lt + height - 8) - own.top);
+        const from = Math.round(y - own.top);
+        // Straight across wherever the stretch is beside the line already.
+        const to = Math.round(Math.max(Math.max(box.top, lt) + 16, Math.min(y, Math.min(box.bottom, lt + height) - 8)) - own.top);
         const x = Math.round(head.right - own.left);
         d = `M${x} ${from}C${x / 2} ${from} ${x / 2} ${to} 0 ${to}`;
       }

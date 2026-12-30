@@ -8569,7 +8569,7 @@ a.session-badge:hover { text-decoration: underline; }
   flex: 1 1 auto;
   isolation: isolate;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   overflow-anchor: none;
   --chat-inset: 16px;
@@ -8702,10 +8702,19 @@ a.session-badge:hover { text-decoration: underline; }
   position: relative;
   padding-block: 8px 9px;
 }
+/* Every box in the column has the same edges: this far outside the text. */
+.chat-feed, .chat-composer-wrap { --chat-bleed: 14px; }
+.chat-feed > .chat-run > .chat-run-head {
+  width: calc(100% + 2 * var(--chat-bleed)); margin-inline: calc(-1 * var(--chat-bleed));
+  padding-inline: var(--chat-bleed); border-radius: 8px;
+}
+.chat-feed > .chat-msg:not(.aside) > .chat-assistant-body > .chat-for-you {
+  margin-inline: calc(-1 * var(--chat-bleed)); padding-inline: var(--chat-bleed);
+}
 .chat-msg.user::before {
   content: "";
   position: absolute;
-  inset: 0 -14px;
+  inset: 0 calc(-1 * var(--chat-bleed));
   border-radius: 8px;
   background: var(--bg);
   pointer-events: none;
@@ -9145,8 +9154,8 @@ a.session-badge:hover { text-decoration: underline; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-inline: -14px;
-  padding: 13px 14px;
+  margin-inline: calc(-1 * var(--chat-bleed));
+  padding: 13px var(--chat-bleed);
   border-radius: 8px;
   background: color-mix(in srgb, var(--warn) 11%, var(--panel));
 }
@@ -9199,7 +9208,7 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-composer-wrap {
   position: relative;
   flex: none;
-  padding: 6px var(--chat-gutter) calc(env(safe-area-inset-bottom, 0px) + 12px);
+  padding: 6px calc(var(--chat-gutter) - var(--chat-bleed)) calc(env(safe-area-inset-bottom, 0px) + 12px);
 }
 .chat-queue-tray {
   margin: 0 auto 8px;
@@ -9436,8 +9445,7 @@ a.session-badge:hover { text-decoration: underline; }
 }
 @container chat (max-width: 620px) {
   .chat-feed { --chat-inset: 14px; padding-bottom: 18px; }
-  .chat-msg.user::before { inset-inline: -8px; }
-  .chat-ask-banner { margin-inline: -8px; }
+  .chat-feed, .chat-composer-wrap { --chat-bleed: 8px; }
   .chat-table .prose-table :is(th,td) { padding: 6px 8px; }
   .chat-queue-row { flex-wrap: wrap; gap: 5px; }
   .chat-queue-from { max-width: 100%; }

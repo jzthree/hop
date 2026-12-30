@@ -163,7 +163,7 @@ test('a hop that moved tells its partners; paused and removed partners are refus
   assert.equal(a.got.length, 0);
 });
 
-test("a sender's first message waits for its person; yes lets that sender in, for that session", pq, async () => {
+test("a partner's first message waits for its person; one yes lets all its messages in", pq, async () => {
   const { a } = await pairedWorld();
   a.partners.share('s_1', 'bea', true, 'runs the sims');
   assert.deepEqual(a.partners.sharedFor('bea'), [{ internalName: 's_1', about: 'runs the sims', view: false }]);
@@ -171,17 +171,21 @@ test("a sender's first message waits for its person; yes lets that sender in, fo
   const m = a.partners.hold({ partner: 'bea', target: 's_1', from: 'sim', text: 'one' });
   a.partners.hold({ partner: 'bea', target: 's_1', from: 'sim', text: 'two' });
   a.partners.hold({ partner: 'bea', target: 's_1', from: 'other', text: 'three' });
-  assert.deepEqual(a.partners.decide(m.id, true).map((x) => x.text), ['one', 'two']);
-  assert.equal(a.partners.knows('s_1', 'bea', 'sim'), true);
+  a.partners.share('s_3', 'bea', true);
+  a.partners.hold({ partner: 'bea', target: 's_3', from: 'sim', text: 'four' });
+  // No drops that sender's, and is not remembered as yes.
+  assert.deepEqual(a.partners.decide(a.partners.held().find((x) => x.from === 'other').id, false), []);
   assert.equal(a.partners.knows('s_1', 'bea', 'other'), false);
-  assert.equal(a.partners.knows('s_2', 'bea', 'sim'), false);
-  const other = a.partners.held()[0];
-  assert.deepEqual(a.partners.decide(other.id, false), []);
-  assert.equal(a.partners.knows('s_1', 'bea', 'other'), false, 'no is not remembered as yes');
-  // Unshared: whoever was let in is asked about again.
-  a.partners.share('s_1', 'bea', false);
-  a.partners.share('s_1', 'bea', true);
-  assert.equal(a.partners.knows('s_1', 'bea', 'sim'), false);
+  const out = a.partners.decide(m.id, true);
+  assert.deepEqual(out.map((x) => x.text), ['one', 'two', 'four']);
+  assert.deepEqual(a.partners.held(), []);
+  for (const [s, from] of [['s_1', 'sim'], ['s_1', 'other'], ['s_3', 'new']]) assert.equal(a.partners.knows(s, 'bea', from), true);
+  assert.equal(a.partners.knows('s_2', 'bea', 'sim'), false, 'only sessions shared with it');
+  assert.equal(a.partners.knows('s_1', 'cal', 'sim'), false, 'only that partner');
+  // One that could not be delivered waits on under its own id, once.
+  a.partners.keep(out[0]); a.partners.keep(out[0]);
+  assert.deepEqual(a.partners.held().map((x) => x.id), [m.id]);
+  assert.deepEqual(a.partners.decide(m.id, true).map((x) => x.text), ['one']);
   for (let i = 0; i < 20; i++) assert.ok(a.partners.hold({ partner: 'bea', target: 's_1', from: `x${i}`, text: 'm' }));
   assert.equal(a.partners.hold({ partner: 'bea', target: 's_1', from: 'y', text: 'm' }), null, 'a limit on what can wait');
 });

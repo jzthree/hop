@@ -30,12 +30,24 @@ describe("PartnerApprovals", () => {
     const answered = server([{ id: "pm_1", kind: "message", partner: "bea", session: "poster", from: "sim", text: "<b>hi</b> there", at: 1 }]);
     render(<PartnerApprovals />);
     await flush();
-    expect(screen.getByRole("heading").textContent).toBe("First message from bea's sim");
+    expect(screen.getByRole("heading").textContent).toBe("Message from bea's sim");
     expect(screen.getByText("<b>hi</b> there")).toBeTruthy();
     fireEvent.click(screen.getByText("Deliver"));
     await flush();
     expect(answered).toEqual([{ id: "pm_1", yes: true }]);
     expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  it("sends its person to a browser when this sign-in cannot answer", async () => {
+    const post = vi.fn();
+    vi.stubGlobal("hopNative", { platform: "mac", post });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, canAnswer: false, url: "https://hop.example", approvals: [{ id: "pm_1", kind: "message", partner: "bea", session: "poster", from: "sim", text: "hi", at: 1 }] }) })));
+    render(<PartnerApprovals />);
+    await flush();
+    expect(screen.queryByText("Deliver")).toBeNull();
+    expect(screen.getByText("hop.example")).toBeTruthy();
+    fireEvent.click(screen.getByText("Approve in browser"));
+    expect(post).toHaveBeenCalledWith({ type: "open-in-browser" });
   });
 
   it("names every session one yes would share", async () => {

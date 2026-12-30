@@ -321,7 +321,7 @@ test('remote-access gate: the tunnel stays off without a password and opens with
 });
 
 // Another person's hop (lib/partner-link.js), played here by the module itself:
-// the command line can only ask, someone signed in answers, and a sender's
+// the command line can only ask, someone signed in answers, and a partner's
 // first message waits for them.
 const partnerCrypto = require('../lib/partner-crypto');
 test('partners: sealed messages only; pairing, sharing and first messages need someone signed in', { skip: !partnerCrypto.supported() }, async (t) => {
@@ -375,10 +375,17 @@ test('partners: sealed messages only; pairing, sharing and first messages need s
   assert.equal((await post('/api/partners/share', { session: id, partner: 'bea', about: 'the poster' }, person)).status, 200);
   assert.deepEqual((await link.call('ann', '/sessions', {})).body.sessions.map((s) => [s.name, s.about]), [['zz-poster', 'the poster']]);
 
-  // The first message waits; later ones from the same sender do not.
+  // The first message waits; after one yes, no sender of theirs does.
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'hello' })).body.status, 'held');
   const m = (await waiting()).find((a) => a.kind === 'message');
   assert.deepEqual([m.partner, m.session, m.from, m.text], ['bea', 'zz-poster', 'sim', 'hello']);
+  // The Mac app's sign-in is a token any program here can mint: it is told where to answer, and cannot.
+  const minted = await post('/api/auth/sessions/token', { label: 'zz-app' }, { Authorization: `Bearer ${d.state.sessionSecret}`, 'x-hop-via': 'cli' });
+  const app = { Cookie: `${COOKIE}=${minted.data.token}` };
+  const seen = (await request(port, { path: '/api/partners/approvals', headers: app })).data;
+  assert.deepEqual([seen.canAnswer, seen.url, seen.approvals.some((a) => a.id === m.id)], [false, d.state.url, true]);
+  assert.equal((await post('/api/partners/answer', { id: m.id, yes: true }, app)).status, 403);
+  assert.equal((await request(port, { path: '/api/partners/approvals', headers: person })).data.canAnswer, true);
   // Not running: a yes delivers nothing and loses nothing.
   assert.equal((await post('/api/partners/answer', { id: m.id, yes: true }, person)).status, 409);
   assert.equal((await waiting()).some((a) => a.id === m.id), true);
@@ -392,7 +399,7 @@ test('partners: sealed messages only; pairing, sharing and first messages need s
   }
   assert.equal(ok.status, 200, JSON.stringify(ok.data));
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'again' })).body.status, 'queued');
-  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'other', text: 'hi' })).body.status, 'held');
+  assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'other', text: 'hi' })).body.status, 'queued');
 
   // All at once: only running agents (a plain shell is none), and taking all back asks nobody.
   assert.deepEqual((await post('/api/partners/share', { all: true, partner: 'bea' }, cli)).data, { ok: true, count: 0 });

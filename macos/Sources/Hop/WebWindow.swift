@@ -298,6 +298,10 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
             (NSApp.delegate as? AppDelegate)?.connect()
         case "usage-refresh":
             UsageMenuBar.shared.refresh()
+        // An approval the app's own sign-in cannot give: hop's address, and
+        // only that, in the browser.
+        case "open-in-browser":
+            if let d = LocalDaemon.read() { NSWorkspace.shared.open(d.publicURL ?? d.base) }
         // From the usage popover (UsageMenuBar).
         case "usage-close":
             UsageMenuBar.shared.closePopover()

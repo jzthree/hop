@@ -918,8 +918,8 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         }
     }),
     view: (partner, input) => partnerView.answer(partnerViewSources, partner, input),
-    // Its message: into a session shared with it, and a new sender's first one
-    // only once this hop's person has seen it.
+    // Its message: into a session shared with it, and its first one only once
+    // this hop's person has seen it.
     deliver: async (partner, input) => {
         const text = messages.plainText(String(input.text || '')).trim();
         if (!text) return { status: 400, body: { error: 'Nothing to send' } };
@@ -929,7 +929,7 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         const from = String(input.from || '').replace(/[^\w .()-]/g, '').slice(0, 60) || null;
         if (partners.knows(target, partner, from)) return queuePartnerMessage(partner, target, from, text);
         if (!partners.hold({ partner, target, from, text })) return { status: 429, body: { error: 'Too many messages are waiting for approval there' } };
-        log(`[partner] ${partner}${from ? `/${from}` : ''} → ${getSessionDisplayName(target) || target}: its first message, waiting for approval`, CYAN);
+        log(`[partner] ${partner}${from ? `/${from}` : ''} → ${getSessionDisplayName(target) || target}: waiting for approval`, CYAN);
         return { status: 200, body: { ok: true, status: 'held' } };
     }
 });
@@ -991,6 +991,8 @@ function dropIfPartnerClosed(cb) {
     return true;
 }
 /** A partner's message into a session shared with it: queued like any other. */
+/** Signed in by a person, not with a token any program on this machine can mint (the Mac app's own sign-in is one). */
+const signedInPerson = (auth) => auth.via === 'cookie' && auth.session?.via !== 'device-token';
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
     if (!entry || entry.live !== true) return { status: 409, body: { error: 'That session is not running' } };
@@ -22408,9 +22410,11 @@ happens until someone clicks it.
             return;
         }
         if (parsedUrl.pathname === '/api/partners/approvals' && req.method === 'GET') {
+            // Who may answer is who /answer takes one from (below).
+            const canAnswer = resolveActor(req) !== 'agent' && signedInPerson(auth);
             const held = partners.held().map((m) => ({ id: m.id, kind: 'message', partner: m.partner, session: getSessionDisplayName(m.target) || m.target, from: m.from, text: m.text, at: m.at }));
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true, approvals: [...partnerLink.waiting(), ...held] }));
+            res.end(JSON.stringify({ ok: true, canAnswer, ...(canAnswer ? {} : { url: partnerSelf().url }), approvals: [...partnerLink.waiting(), ...held] }));
             return;
         }
         if (/^\/api\/partners\/(invite|accept|remove|pause|share|view|answer|file)$/.test(parsedUrl.pathname) && req.method === 'POST') {
@@ -22423,7 +22427,7 @@ happens until someone clicks it.
                 // the app; the command line is any program on this machine, so
                 // what it asks for waits for them.
                 if (resolveActor(req) === 'agent') return reply(403, { error: 'Partners are set up by the person, not an agent' });
-                const signedIn = auth.via === 'cookie' && auth.session?.via !== 'device-token'; // (any program here can mint one of those)
+                const signedIn = signedInPerson(auth);
                 const decide = async (kind, about, run) => {
                     if (signedIn) return reply(200, { ok: true, ...(await run()) });
                     const id = partnerLink.ask(kind, about, run);
@@ -22435,17 +22439,21 @@ happens until someone clicks it.
                     const op = parsedUrl.pathname.split('/').pop();
                     const name = String(input.name || '');
                     if (op === 'answer') {
-                        if (!signedIn) return reply(403, { error: 'Only someone signed in to hop in a browser or the app can approve this' });
+                        if (!signedIn) return reply(403, { error: 'Approve this in a browser where you signed in to hop yourself' });
                         const id = String(input.id || ''), yes = input.yes === true;
                         if (id.startsWith('pm_')) {
-                            // Nobody there to hear it: it goes on waiting.
-                            const m = partners.held().find((x) => x.id === id);
-                            if (yes && m && (await sessionEntryAndPhase(m.target)).entry?.live !== true) return reply(409, { error: `${getSessionDisplayName(m.target) || m.target} is not running. Start it, then deliver this` });
                             const out = partners.decide(id, yes);
                             if (!out) return reply(404, { error: 'That message is no longer waiting' });
                             const failed = [];
-                            for (const m of out) { const r = await queuePartnerMessage(m.partner, m.target, m.from, m.text); if (r.status !== 200) failed.push(r.body.error); }
-                            return failed.length ? reply(409, { error: `Not delivered: ${failed[0]}` }) : reply(200, { ok: true });
+                            for (const m of out) {
+                                const r = await queuePartnerMessage(m.partner, m.target, m.from, m.text);
+                                if (r.status !== 200) failed.push([m, r]);
+                            }
+                            // Nobody there to hear it: it goes on waiting.
+                            for (const [m] of [...failed].reverse()) partners.keep(m);
+                            if (!failed.length) return reply(200, { ok: true });
+                            const [m, r] = failed[0], to = getSessionDisplayName(m.target) || m.target;
+                            return reply(409, { error: r.status === 409 ? `${to} is not running. Start it, then deliver this` : `Not delivered to ${to}: ${r.body.error}` });
                         }
                         const r = await partnerLink.answer(id, yes);
                         if (!r) return reply(404, { error: 'That request is no longer waiting' });

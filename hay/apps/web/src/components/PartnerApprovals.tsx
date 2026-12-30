@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import "./partnerApprovals.css";
 
 // What only hop's person can say yes to about partners (another person's
-// hop): pairing, sharing a session, and the first message from each session
-// over there. An agent can ask for these from the command line; the answer is
+// hop): pairing, sharing a session, and their first message (one yes for all
+// their messages). An agent can ask for these from the command line; the answer is
 // given here, by someone signed in.
 
 export type PartnerApproval = {
@@ -28,7 +28,7 @@ const TITLE: Record<PartnerApproval["kind"], (a: PartnerApproval) => string> = {
   share: (a) => `Share ${a.sessions ? `${a.sessions.length} sessions` : a.session} with ${a.partner}?`,
   view: (a) => `Let ${a.partner} view ${a.sessions?.length === 1 ? a.sessions[0] : `${a.sessions?.length} sessions`}?`,
   resume: (a) => `Take messages from ${a.partner} again?`,
-  message: (a) => `First message from ${a.from ? `${a.partner}'s ${a.from}` : a.partner}`
+  message: (a) => `Message from ${a.from ? `${a.partner}'s ${a.from}` : a.partner}`
 };
 const YES: Record<PartnerApproval["kind"], string> = { invite: "Invite", pair: "Pair", share: "Share", view: "Let them view", resume: "Resume", message: "Deliver" };
 
@@ -51,22 +51,33 @@ const Detail = ({ a }: { a: PartnerApproval }) => {
   if (a.kind === "resume") return <p>They and their agents can message the sessions you share again.</p>;
   return (
     <>
-      <p>For <b>{a.session}</b>. Delivering it also lets this sender's later messages in.</p>
+      <p>For <b>{a.session}</b>. hop asks once: after this, messages from {a.partner} and their agents go straight to the sessions you share.</p>
       <pre className="partner-ask-text" tabIndex={0}>{a.text}</pre>
     </>
   );
 };
 
+// The app shows hop's public address in its own window, so it is asked to use the browser.
+const openApprovals = (url: string | null) => {
+  const app = (window as { hopNative?: { post?: (m: unknown) => void } }).hopNative;
+  if (app?.post) app.post({ type: "open-in-browser" });
+  else window.open(url || location.origin, "_blank", "noopener");
+};
+
 export const PartnerApprovals = () => {
   const [list, setList] = useState<PartnerApproval[]>([]);
   const [busy, setBusy] = useState(false);
+  // The Mac app's own sign-in cannot answer: a browser its person signed in to can.
+  const [elsewhere, setElsewhere] = useState<{ url: string | null } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const r = await fetch("/api/partners/approvals", { cache: "no-store" });
       const d = r.ok ? await r.json() : null;
-      if (Array.isArray(d?.approvals)) setList(d.approvals);
+      if (!Array.isArray(d?.approvals)) return;
+      setList(d.approvals);
+      setElsewhere(d.canAnswer === false ? { url: d.url || null } : null);
     } catch { /* the next look */ }
   }, []);
   useEffect(() => {
@@ -102,10 +113,15 @@ export const PartnerApprovals = () => {
         <>
           <h2>{TITLE[a.kind](a)}</h2>
           <Detail a={a} />
+          {elsewhere && <p>Only you can answer this, so it needs a browser where you signed in to hop{elsewhere.url ? <>: <b>{elsewhere.url.replace(/^https:\/\//, "")}</b></> : null}.</p>}
           <div className="partner-ask-actions">
             {list.length > 1 && <span>{list.length - 1} more waiting</span>}
+            {elsewhere ? (
+              <button type="button" className="partner-ask-btn yes" onClick={() => openApprovals(elsewhere.url)}>Approve in browser</button>
+            ) : (<>
             <button type="button" className="partner-ask-btn" disabled={busy} onClick={() => { void answer(a, false); }}>Decline</button>
             <button type="button" className="partner-ask-btn yes" disabled={busy} onClick={() => { void answer(a, true); }}>{YES[a.kind]}</button>
+            </>)}
           </div>
         </>
       )}

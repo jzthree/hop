@@ -163,14 +163,15 @@ On Mac, select terminal text and press ⌘C or choose **Edit → Copy**. This wo
 
 ### Read and reply in Chat
 
-Switch between **Terminal** and **Chat** in the session header. The session stays connected. Chat keeps your reading position and filter while you switch modes or move the conversation into a side column.
+Switch between **Terminal** and **Chat** in the session header. The session stays connected. Both modes use the same text size. Change it in Settings or use ⌘+ and ⌘− on Mac. Chat keeps your reading position and filter while you switch modes or move the conversation into a side column.
 
 - **Chapters** lists your prompts in order, with reply previews and a marker for your current place. Choose a prompt to jump to that exchange. Agent messages and check-backs stay in the conversation with their own labels.
 - Scroll toward the top to load older messages in place. **Load earlier messages** also works from the keyboard and inside Chapters or Find. **Latest** or **New activity** takes you back to the live conversation.
-- **All** folds earlier progress updates into expandable activity. Failed steps and published Views stay visible. **Replies** shows messages and updates without tools. **Edits** opens file changes for review.
+- **All** folds earlier progress updates into expandable activity. Failed steps and published Views stay visible. **Replies** shows messages and updates without tools.
+- **Edits** shows the changes the agent recorded, with filenames, line counts and expandable diffs. If the recent messages have no edits, Chat checks up to three earlier pages. Use **Load earlier messages** to go farther back. Changes made through shell commands may have no recorded diff. Look in **All** for the command.
 - Open **Find** (⌘F or Ctrl+F with Chat focused) to jump to a recent prompt or search the loaded messages. Use **Only mine** to focus on your prompts and their replies when other sessions have also sent messages. Choose a match with ↑, ↓ and Enter. Matches inside folded updates open in **Replies**.
 - Long replies open at the beginning. If a reply has three or more headings, use the sections menu beside the agent name to jump within it.
-- Chat presents structured results as labeled properties or tables. **Copy table** copies the displayed cells for a spreadsheet. The reply's copy button preserves its original Markdown.
+- Chat presents structured results as labeled properties or tables. **Copy table** copies the displayed cells for a spreadsheet. Multiline commands appear as code. **Copy** on the code block preserves line breaks, indentation and escapes. The reply's copy button preserves its original Markdown.
 - Each session has its own draft in this window. It survives switching sessions, reloading the page and restoring the Mac window after a normal quit. In an empty composer, ↑ and ↓ recall your previous text prompts. A request for approval opens in Terminal for review.
 
 While an agent is busy, **Direct** sends to the terminal immediately and **Queue** waits for the turn to finish. On a computer, Enter uses the selected mode, Shift+Enter adds a line, and Tab queues a draft when the delivery controls are visible. On a touch keyboard, Enter adds a line. Tap **Send** or **Queue** to submit.

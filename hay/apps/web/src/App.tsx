@@ -6839,7 +6839,7 @@ const App = () => {
       {chatKey && (() => {
         const info = chatSide ? sessions.find((x) => (x.internalName || x.name) === chatKey) : currentInfo;
         return (
-          <ChatView key={"chat-" + chatKey} session={chatKey} sessionLabel={chatSide ? info?.displayName || chatKey : sessionLabel}
+          <ChatView key={"chat-" + chatKey} session={chatKey} sessionLabel={chatSide ? info?.displayName || chatKey : sessionLabel} fontSize={fontSize}
                     placement={chatSide ? "side" : sessionTabs ? "tab" : "sheet"} hidden={!visibleChatKey}
                     queued={info?.queued} queuedCount={info?.queuedCount} onQueueOp={queueOp}
                     onToggleSide={() => chatSide ? feedToPage(chatSide) : feedToSide("chat", chatKey)}
@@ -6947,7 +6947,7 @@ const App = () => {
         );
       })()}
       {place === "partner" && partnerOpen && (
-        <PartnerChat
+        <PartnerChat fontSize={fontSize}
           key={partnerOpen}
           id={partnerOpen}
           partner={partners.find((x) => x.name === readPartnerKey(partnerOpen)?.partner)}

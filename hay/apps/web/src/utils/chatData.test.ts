@@ -5,6 +5,27 @@ const fence = (s: string, language = "json") => "\x60\x60\x60" + language + "\n"
 const results = [{ name: "Alpha", build_id: 81 }, { name: "Beta", passed: true }];
 
 describe("Readable chat data", () => {
+  it("decodes quoted shell scripts without changing regexes, slices or source indentation", () => {
+    const script = [
+      "python3 - <<'PY'", "import json, glob", "for label, path in [", '    ("Report", "/work/report.json"),',
+      "]:", '    print(f"=== {label} ===")', '    print("".join(lines[10:20]))', "PY",
+      'grep -rn "left\\|right" /work 2>/dev/null | head -n 25'
+    ].join("\n");
+    const raw = JSON.stringify(script);
+    const block = { kind: "code", lang: "sh", original: script, text: script };
+    for (const wrapped of [raw, raw.slice(0, -1) + "”", "“" + raw.slice(1, -1) + "”", JSON.stringify(raw)]) {
+      expect(chatParts(wrapped, true)).toEqual([block]);
+      expect(chatParts("Inspect " + wrapped + "\nThen stop.")).toEqual(["Inspect ", block, "\nThen stop."]);
+      expect(chatParts({ CommandLine: wrapped, cwd: "/work" })).toEqual([block, { kind: "fields", rows: [["Cwd", "/work"]] }]);
+    }
+    expect(chatParts({ cmd: script })).toEqual([block]);
+    expect(chatText(JSON.stringify({ CommandLine: raw }))).toBe("Command Line  " + script);
+    expect(chatText(JSON.stringify("A\nB"))).toBe("A\nB");
+    expect(chatText("printf '\\n'")).toBe("printf '\\n'");
+    expect(chatText('"ordinary words"')).toBe('"ordinary words"');
+    expect(chatText('Tell me about "a\\nb"')).toBe('Tell me about "a\\nb"');
+  });
+
   it("renders structured inputs, including one object inside a list, as properties", () => {
     const value = { file_path: "src/app.ts", count: 0, ok: false, report: null, retryAfter: "2s" };
     const shown = [{ kind: "fields", rows: [["File path", "src/app.ts"], ["Count", "0"], ["Ok", "No"], ["Report", "—"], ["Retry After", "2s"]] }];

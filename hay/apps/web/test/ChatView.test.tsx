@@ -98,6 +98,94 @@ describe("ChatView", () => {
     }
   });
 
+  it("shows decoded commands as literal code and copies the command with its original line breaks", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const command = "python3 - <<'PY'\nprint(\"[Docs](https://example.org)\")\nPY\ngrep 'x\\|y' file";
+    const initial: ChatSnapshot = { ...SAMPLE, items: [
+      { id: "c", kind: "tool", name: "run_command", category: "exec", label: "Check files", at: 0,
+        status: "done", input: { CommandLine: JSON.stringify(command), cwd: "src" } },
+      { id: "r", kind: "assistant", at: 0, markdown: "Example " + JSON.stringify(command).slice(0, -1) + "”" }
+    ] };
+    const chat = (size: number) => <ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      fontSize={size} onClose={() => {}} onOpenTerminal={() => {}} />;
+    const { container, rerender } = render(chat(13));
+    expect(container.querySelector<HTMLElement>(".chat-view")?.style.getPropertyValue("--chat-size")).toBe("13px");
+    const draft = screen.getByRole("textbox", { name: "Message demo" });
+    fireEvent.change(draft, { target: { value: "Later" } });
+    rerender(chat(18));
+    expect(draft).toHaveValue("Later");
+    expect(container.querySelector<HTMLElement>(".chat-view")?.style.getPropertyValue("--chat-size")).toBe("18px");
+    fireEvent.click(screen.getByRole("button", { name: /Check files/ }));
+    const codes = container.querySelectorAll("pre code");
+    expect(codes.length).toBe(2);
+    for (const code of codes) expect(code.textContent).toBe(command);
+    expect(screen.queryByRole("link")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy code" })[0]);
+    await screen.findByText("Copied");
+    expect(writeText).toHaveBeenCalledWith(command);
+  });
+
+  it("shows line counts, large diffs, write-only inputs, failures and missing previews in Edits", () => {
+    const tool = { kind: "tool", name: "apply_patch", at: 0, category: "edit", status: "done" } as const;
+    const patch = ["--- a.ts", "+++ a.ts", "@@ -1 +1,20 @@", "-old",
+      ...Array.from({ length: 20 }, (_, i) => "+line " + i)].join("\n");
+    const initial: ChatSnapshot = { ...SAMPLE, items: [
+      { ...tool, id: "a", label: "Edit a.ts", diff: { path: "a.ts", patch } },
+      { ...tool, id: "b", label: "Edit b.ts", status: "error", output: "Missing file" },
+      { ...tool, id: "c", label: "Edit c.ts", diff: { path: "c.ts", patch: "" } },
+      { ...tool, id: "d", label: "Write d.ts", name: "write_file", input: { Content: "new file contents" } }
+    ] };
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
+    expect(screen.getByText("+20")).toBeInTheDocument();
+    expect(screen.getByText("−1")).toBeInTheDocument();
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(screen.getByText("Missing file")).toBeInTheDocument();
+    expect(screen.getByText("new file contents")).toBeInTheDocument();
+    expect(screen.getByText("No diff was recorded for this edit.")).toBeInTheDocument();
+    expect(screen.queryByText("+line 19")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 8 more lines" }));
+    expect(screen.getByText("+line 19")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit a.ts" }));
+    expect(screen.queryByText("+line 19")).toBeNull();
+  });
+
+  it("looks behind an empty Edits page, stops on the first file, and retains the loaded messages", async () => {
+    const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "p1" };
+    const get = vi.fn(async (url: string) => ({ ok: true, json: async () => url.includes("before=p1") ?
+      { items: [SAMPLE.items[0]], older: "p2" } : { items: [SAMPLE.items[4]], older: "p3" } }));
+    vi.stubGlobal("fetch", get);
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    expect(get).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
+    await screen.findByText("+ const x = 2;");
+    expect(get).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    expect(screen.getByText("Check why tests fail")).toBeInTheDocument();
+  });
+
+  it("bounds automatic history reads and offers a retry if an older page failed", async () => {
+    const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "p0" };
+    let page = 0;
+    const get = vi.fn(async () => {
+      page++;
+      return { ok: page !== 4, json: () => page === 5 ? { items: [SAMPLE.items[4]] } : { items: [], older: "p" + page } };
+    });
+    vi.stubGlobal("fetch", get);
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
+    await screen.findByText("No file edits in the loaded messages.");
+    expect(get).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Retry/ }));
+    await screen.findByText("+ const x = 2;");
+    expect(get).toHaveBeenCalledTimes(5);
+  });
+
   it("stays paused a few pixels above the bottom as replies arrive and resumes on request", async () => {
     let data = SAMPLE;
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => data })));

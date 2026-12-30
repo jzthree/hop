@@ -305,7 +305,7 @@ export const SettingsPage = (p: Props) => {
             <Seg label="Theme" value={p.themeMode} onChange={p.onTheme}
                  options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
           </Row>
-          <Row title="Terminal text" note={p.isMac && !p.touch ? "⌘+ and ⌘− change it anywhere, ⌘0 resets." : undefined}>
+          <Row title="Terminal and Chat text" note={p.isMac && !p.touch ? "⌘+ and ⌘− change it anywhere, ⌘0 resets." : undefined}>
             <span className="set-stepper">
               <button type="button" aria-label="Smaller text" disabled={p.fontSize <= 8} onClick={() => p.onFontSize(Math.max(8, p.fontSize - 1))}>−</button>
               <span className="set-stepper-v" aria-live="polite">{p.fontSize}px</span>

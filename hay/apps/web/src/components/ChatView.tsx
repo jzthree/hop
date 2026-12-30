@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
 import { chatDiffLine, chatParts, chatText } from "../utils/chatData";
@@ -70,6 +70,7 @@ type MergedWorkItem =
 type Props = {
   session: string;
   sessionLabel: string;
+  fontSize?: number;
   placement: "tab" | "side" | "sheet";
   hidden?: boolean;
   onClose: () => void;
@@ -349,26 +350,37 @@ const summarizeActivity = (items: WorkItem[], isLive: boolean) => {
   return { label: parts.join(" · ") || "Working", preview, stepCount: tools.length + (thoughts.length > 0 && tools.length > 0 ? thoughts.length : 0) };
 };
 
-const DiffBlock = ({ path, patch }: { path: string; patch: string }) => {
-  const lines = patch.split("\n");
+const diffLines = (patch: string) => {
+  const lines = patch.replace(/\r?\n$/, "").split(/\r?\n/);
+  // The header already names the file. Preserve headers for multi-file patches.
+  if (lines[0]?.startsWith("--- ") && lines[1] === "+++ " + lines[0].slice(4)) lines.splice(0, 2);
+  return lines;
+};
+const diffClass = (line: string) => {
+  if (line.startsWith("+") && !line.startsWith("+++ ")) return "add";
+  if (line.startsWith("-") && !line.startsWith("--- ")) return "del";
+  if (line.startsWith("@@") || line.startsWith("***")) return "hunk";
+};
+
+const DiffBlock = memo(({ path, lines, review }: { path: string; lines: string[]; review: boolean }) => {
+  const [full, setFull] = useState(false);
+  const preview = 14;
+  const fold = review && lines.length > preview + 3;
   return (
     <div className="chat-diff">
       {path && <div className="chat-diff-head">{chatText(path)}</div>}
-      <pre className="chat-diff-body">
-        {lines.map((line, i) => {
-          const cls = line.startsWith("+") && !line.startsWith("+++")
-            ? "add"
-            : line.startsWith("-") && !line.startsWith("---")
-              ? "del"
-              : line.startsWith("@@") || line.startsWith("***")
-                ? "hunk"
-                : undefined;
+      <div className="chat-diff-body">
+        {(fold && !full ? lines.slice(0, preview) : lines).map((line, i) => {
+          const cls = diffClass(line);
           return <div key={i} className={cls ? `chat-diff-line ${cls}` : "chat-diff-line"}>{chatDiffLine(line) || " "}</div>;
         })}
-      </pre>
+      </div>
+      {fold && <button type="button" className="chat-fold-btn" aria-expanded={full} onClick={() => setFull(!full)}>
+        {full ? "Show less" : `Show ${lines.length - preview} more lines`}
+      </button>}
     </div>
   );
-};
+});
 
 const ThinkingStep = ({
   item,
@@ -422,36 +434,62 @@ const ToolRow = ({
   tool,
   live,
   solo = false,
+  review = false,
   onOpenView
 }: {
   tool: Extract<ChatItem, { kind: "tool" }>;
   live: boolean;
   solo?: boolean;
+  review?: boolean;
   onOpenView?: (s: string, n: string) => void;
 }) => {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = solo || (userOpen ?? (live || !!tool.diff));
+  const open = solo || (userOpen ?? (live || review || !!tool.diff?.patch));
+  const patch = tool.diff?.patch;
+  const lines = useMemo(() => patch ? diffLines(patch) : [], [patch]);
+  const counts = useMemo(() => {
+    if (!review || !lines.length || patch?.endsWith("… (truncated)")) return null;
+    let add = 0, del = 0;
+    for (const line of lines) {
+      const cls = diffClass(line);
+      if (cls === "add") add++;
+      if (cls === "del") del++;
+    }
+    return { add, del };
+  }, [lines, patch, review]);
   const dur = fmtDuration(tool.durationMs);
   const hasInput = tool.input != null && tool.input !== "" &&
     (typeof tool.input !== "object" || Object.keys(tool.input).length > 0);
 
   return (
-    <div className={`chat-step-row chat-tool-row st-${tool.status}`}>
+    <div className={`chat-step-row chat-tool-row st-${tool.status}`} data-chat-id={tool.id}>
       {!solo && (
-        <button type="button" className="chat-tool-head" aria-expanded={open} onClick={() => setUserOpen(!open)}>
+        <button type="button" className="chat-tool-head" aria-expanded={open} aria-label={review ? tool.label : undefined}
+                onClick={() => setUserOpen(!open)}>
           <span className={`chat-tool-dot st-${tool.status}`} aria-hidden="true" />
           <span className="chat-tool-label" title={tool.label}>{tool.label}</span>
-          {dur && <span className="chat-tool-dur">{dur}</span>}
+          {review && (tool.status !== "done" ?
+            <span className="chat-edit-status">{tool.status === "error" ? "Failed" : "In progress"}</span> :
+            counts && <span className="chat-edit-stats">
+              {counts.add > 0 && <span className="add">+{counts.add}</span>}
+              {counts.del > 0 && <span className="del">−{counts.del}</span>}
+            </span>)}
+          {review ? tool.at > 0 && <time className="chat-time">{chatTime(tool.at)}</time> :
+            dur && <span className="chat-tool-dur">{dur}</span>}
           <span className="chat-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
         </button>
       )}
       {open && (
         <div className="chat-tool-detail">
-          {tool.diff ? (
-            <DiffBlock path={tool.label.includes(tool.diff.path) ? "" : tool.diff.path} patch={tool.diff.patch} />
+          {tool.diff && lines.length ? (
+            <DiffBlock path={tool.label.includes(tool.diff.path) ? "" : tool.diff.path} lines={lines} review={review} />
           ) : hasInput ? (
             <div className="chat-tool-io prose"><ChatContent source={tool.input} /></div>
-          ) : null}
+          ) : tool.category === "edit" && !tool.output && (
+            <div className="chat-data-note">{tool.diff?.path && !tool.label.includes(tool.diff.path) && chatText(tool.diff.path) + " · "}
+              {tool.status === "running" ? "Waiting for changes…" : "No diff was recorded for this edit."}
+            </div>
+          )}
           {tool.output && (
             <div className={"chat-tool-io prose out" + (tool.status === "error" ? " err" : "")}>
               <ChatContent source={tool.output} />
@@ -646,6 +684,7 @@ const UserMessage = ({ item, readOnly, expanded, onToggle }: {
 export const ChatView = ({
   session,
   sessionLabel,
+  fontSize = 14,
   placement,
   hidden = false,
   onClose,
@@ -666,6 +705,7 @@ export const ChatView = ({
   const [limit, setLimit] = useState(160);
   const [earlier, setEarlier] = useState<"ready" | "loading" | "failed">("ready");
   const loadingEarlier = useRef(false);
+  const editPages = useRef(0);
   const hasHistory = useRef(false);
   const previousScroll = useRef(0);
   const requestNumber = useRef(0);
@@ -690,7 +730,8 @@ export const ChatView = ({
   // null follows the live tail. Otherwise remember the last item the reader has seen.
   const [pausedAt, setPausedAt] = useState<string | null>(null);
   const anchor = useRef<{ row: Element; top: number } | null>(null);
-  const openedReply = useRef<string | null>(null);
+  const openedItem = useRef<string | null>(null);
+  const lastSize = useRef(fontSize);
 
   const revRef = useRef<string | null>(initial?.rev ?? null);
   const viewRef = useRef<HTMLDivElement | null>(null);
@@ -862,8 +903,8 @@ export const ChatView = ({
     (isWorking || lastEntry.items.some((i) => i.kind === "tool" && i.status === "running"));
 
   const tailId = items[items.length - 1]?.id ?? "";
-  const readyReply = !isWorking && lastEntry?.kind === "message" &&
-    lastEntry.item.kind === "assistant" && !lastEntry.item.progress ? tailId : null;
+  const readyItem = filter === "edits" || (!isWorking && lastEntry?.kind === "message" &&
+    lastEntry.item.kind === "assistant" && !lastEntry.item.progress) ? tailId : null;
   const jumpBottom = useCallback(() => {
     setPausedAt(null);
     if (feedRef.current) feedRef.current.scrollTop = feedRef.current.scrollHeight;
@@ -874,15 +915,18 @@ export const ChatView = ({
     const saved = anchor.current;
     anchor.current = null;
     if (!feed) return;
-    const firstLook = readyReply && openedReply.current !== readyReply;
-    if (readyReply) openedReply.current = readyReply;
+    const firstLook = readyItem && openedItem.current !== readyItem;
+    if (readyItem) openedItem.current = readyItem;
     if (pausedAt === null) {
       feed.scrollTop = feed.scrollHeight;
-      // Open a long answer at its beginning once. Latest, live output and
+      // Open a long answer or diff at its beginning once. Latest, live output and
       // subsequent polls must never send the reader back to the first line.
       if (firstLook && feed.clientHeight && feed.scrollTop > 0) {
-        const row = feed.lastElementChild;
-        if (row?.matches(".chat-msg.assistant")) {
+        let row = feed.lastElementChild;
+        if (filter === "edits") {
+          while (row && !row.matches(".chat-tool-row")) row = row.previousElementSibling;
+        }
+        if (row?.matches(".chat-msg.assistant, .chat-tool-row")) {
           const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top;
           if (offset < 0) {
             // Include a brief question when it leaves most of the screen for the answer.
@@ -898,10 +942,11 @@ export const ChatView = ({
       feed.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
     }
     previousScroll.current = feed.scrollTop;
-  }, [snap, items, pausedAt, tailId, readyReply]);
+  }, [snap, items, pausedAt, tailId, readyItem, filter]);
 
   const selectFilter = (next: ChatFilter) => {
     if (next === filter) return;
+    if (next === "edits") editPages.current = 0;
     setDestination(null);
     const feed = feedRef.current;
     if (feed && pausedAt !== null && next !== "edits" && filter !== "edits") {
@@ -910,7 +955,7 @@ export const ChatView = ({
         el.matches(".chat-msg:not(.progress)") && el.getBoundingClientRect().bottom > top);
       if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
     } else {
-      openedReply.current = null;
+      openedItem.current = null;
       setPausedAt(null);
     }
     setFilter(next);
@@ -949,6 +994,18 @@ export const ChatView = ({
     const id = window.setTimeout(() => setDestination(null), 5000);
     return () => { window.clearTimeout(id); clear?.(); };
   }, [destination]); // Jump once, never again on subsequent polls.
+
+  useLayoutEffect(() => {
+    if (lastSize.current === fontSize) return;
+    lastSize.current = fontSize;
+    const feed = feedRef.current;
+    const saved = position.current;
+    if (!feed) return;
+    if (saved && feed.contains(saved.block)) {
+      feed.scrollTop += saved.block.getBoundingClientRect().top - feed.getBoundingClientRect().top - saved.offset;
+    } else feed.scrollTop = feed.scrollHeight;
+    previousScroll.current = feed.scrollTop;
+  }, [fontSize]);
 
   // Follow the tail as the input or queue grows. While paused, remember
   // where the reader is, including jumps made with the section picker.
@@ -1007,6 +1064,16 @@ export const ChatView = ({
       loadingEarlier.current = false;
     }
   } : undefined;
+
+  // Empty filters have no scroll range. Look back a few pages for the
+  // latest file change, leaving longer searches under the reader's control.
+  const seekEdit = filter === "edits" && !items.length && !!snap?.older && !readFrom &&
+    !!loadEarlier && earlier === "ready" && editPages.current < 3;
+  useEffect(() => {
+    if (!seekEdit || hidden || loadingEarlier.current) return;
+    editPages.current++;
+    void loadEarlier?.();
+  }, [seekEdit, hidden, loadEarlier]);
 
   const updatePosition = useCallback(() => {
     const el = feedRef.current;
@@ -1166,7 +1233,7 @@ export const ChatView = ({
     if (entry.kind === "activity") {
       if (filter === "edits") {
         return entry.items.map((it) => it.kind === "tool" && (
-          <ToolRow key={it.id} tool={it} live={it.status === "running"} onOpenView={onOpenView} />
+          <ToolRow key={it.id} tool={it} live={it.status === "running"} review onOpenView={onOpenView} />
         ));
       }
       const liveHere = tailIsLiveActivity && idx === grouped.length - 1;
@@ -1198,6 +1265,7 @@ export const ChatView = ({
   return (
     <div
       ref={viewRef}
+      style={{ "--chat-size": `${fontSize}px` } as CSSProperties}
       inert={hidden}
       aria-hidden={hidden || undefined}
       className={"place-page chat-view" + (inSession ? " in-session" : "") + (side ? " side" : "") + (sheet ? " sheet" : "") + (readFrom ? " read-only" : "")}
@@ -1298,9 +1366,10 @@ export const ChatView = ({
           </div>
         )}
 
-        {snap && snap.transcriptFound && items.length === 0 && filter !== "all" && (
+        {snap && snap.transcriptFound && items.length === 0 && filter !== "all" && !seekEdit && earlier !== "loading" && (
           <div className="chat-empty">
-            <p>No {filter === "edits" ? "file edits" : "replies"} in the messages shown.</p>
+            <p>No {filter === "edits" ? "file edits" : "replies"} {loadEarlier ? "in the loaded messages" : "recorded"}.</p>
+            {filter === "edits" && <p className="chat-empty-sub">Edits shows changes recorded by file tools. Shell commands appear in All.</p>}
             <button type="button" className="chat-term-btn" onClick={() => selectFilter("all")}>Show all</button>
           </div>
         )}
@@ -1367,6 +1436,7 @@ export const ChatView = ({
                     {editingQueueId === q.id ? (
                       <div className="chat-queue-edit">
                         <AutoGrowTextarea
+                          textSize={fontSize}
                           autoFocus
                           aria-label={q.structured ? "Replace queued message" : "Edit queued message"}
                           placeholder={q.structured ? "Write a replacement for this message…" : undefined}
@@ -1432,6 +1502,7 @@ export const ChatView = ({
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
         <div className={"chat-composer" + (canChooseDelivery ? "" : " direct-only")}>
           <AutoGrowTextarea
+            textSize={fontSize}
             ref={inputRef}
             className="chat-input"
             maxHeight={200}

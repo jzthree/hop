@@ -16,10 +16,12 @@ type Props = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   maxHeight?: number;
   /** Fraction of viewport height to cap at on shorter screens/phones (default 0.32). */
   maxViewportRatio?: number;
+  /** Remeasure when the inherited text size changes without a resize. */
+  textSize?: number;
 };
 
 export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, Props>(function AutoGrowTextarea(
-  { maxHeight = 200, maxViewportRatio = 0.32, value, style, ...rest },
+  { maxHeight = 200, maxViewportRatio = 0.32, textSize, value, style, ...rest },
   forwardedRef
 ) {
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -57,7 +59,7 @@ export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, Props>(function 
 
   useLayoutEffect(() => {
     syncHeight();
-  }, [value, syncHeight]);
+  }, [value, textSize, syncHeight]);
 
   // Reflow when width changes (e.g. resizing the side column or rotating phone).
   useEffect(() => {

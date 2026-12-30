@@ -308,3 +308,101 @@ test('chat attributes tagged check-backs to automation and keeps the original te
     assert.equal(message.origin, 'checkback');
     assert.equal(message.text, text);
 });
+
+test('Codex file change maps show each edited path, including moves, additions and deletions', () => {
+    const patch = '@@ -2 +2 @@\n-slow\n+fast\n';
+    const event = { type: 'event_msg', payload: {
+        type: 'item_completed', started_at_ms: 10, completed_at_ms: 90,
+        item: { type: 'FileChange', id: 'edit1', status: 'completed', changes: {
+            '/repo/lib/app.js': { type: 'update', unified_diff: patch, move_path: null },
+            'src/a.js': { type: 'update', unified_diff: patch, move_path: 'src/b.js' },
+            'notes/a.md': { type: 'add', content: 'One\nTwo\n' },
+            'notes/b.md': { type: 'delete', content: 'Old\n' }
+        } }
+    } };
+    const { items } = chat.parseTranscriptLines([event, event], { agent: 'codex' });
+    assert.equal(items.length, 4);
+    assert.equal(new Set(items.map(it => it.id)).size, 4);
+    assert.ok(items.every(it => it.category === 'edit' && it.status === 'done' && it.durationMs === 80));
+    assert.equal(items[0].label, 'Edit lib/app.js');
+    assert.deepEqual(items[0].diff, { path: '/repo/lib/app.js', patch });
+    assert.match(items[1].label, /src\/a.js.*src\/b.js/);
+    assert.match(items[1].diff.path, /src\/a.js.*src\/b.js/);
+    assert.equal(items[2].label, 'Add notes/a.md');
+    assert.match(items[2].diff.patch, /\+ One\n\+ Two$/);
+    assert.equal(items[3].label, 'Delete notes/b.md');
+    assert.match(items[3].diff.patch, /- Old$/);
+});
+
+test('Codex file change lists, tool results and failures keep their identity and context', () => {
+    const complete = (item) => ({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'fileChange', ...item } } });
+    const { items } = chat.parseTranscriptLines([
+        complete({ id: 'first', changes: [{ path: 'test.js', diff: '-x\n+y' }, { path: 'lib/a', diff: '+z' }] }),
+        { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: 'second', input: '*** Begin Patch\n*** Update File: nope.js\n+new\n*** End Patch' } },
+        complete({ id: 'second', status: 'failed', stderr: 'Patch failed', changes: { 'nope.js': { type: 'update', unified_diff: '' } } }),
+        complete({ id: 'third', changes: {}, status: 'declined' })
+    ], { agent: 'codex' });
+    assert.equal(items.length, 4);
+    assert.deepEqual(items[0].diff, { path: 'test.js', patch: '-x\n+y' });
+    assert.deepEqual(items[1].diff, { path: 'lib/a', patch: '+z' });
+    assert.equal(items[2].status, 'error');
+    assert.equal(items[2].output, 'Patch failed');
+    assert.equal(items[3].status, 'error');
+    assert.doesNotMatch(items[3].label, /^Edit files$/);
+});
+
+test('Codex patch completion replaces the matching proposal and survives generic success output', () => {
+    const changes = { 'src/app.js': { type: 'update', unified_diff: '@@ -1 +1 @@\n-before\n+after' } };
+    for (const completion of [
+        { type: 'patch_apply_end', call_id: 'call', changes, success: false, stderr: 'Not applied' },
+        { type: 'item_completed', item: { id: 'item', type: 'FileChange', changes, status: 'failed', stderr: 'Not applied' } }
+    ]) {
+        const result = chat.parseTranscriptLines([
+            { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', id: 'item',
+                call_id: 'call', input: '*** Begin Patch\n*** Update File: src/app.js\n+proposed\n*** End Patch' } },
+            { type: 'event_msg', payload: completion },
+            { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'call', output: 'Done' } }
+        ], { agent: 'codex' });
+        assert.equal(result.items.length, 1);
+        const [edit] = result.items;
+        assert.equal(edit.id, 'call');
+        assert.equal(edit.diff.patch, changes['src/app.js'].unified_diff);
+        assert.equal(edit.status, 'error');
+        assert.equal(edit.output, 'Not applied');
+    }
+});
+
+test('Antigravity labels escaped commands before truncation and recognizes edit variants', () => {
+    const command = "python3 - <<'PY'\nprint(\"a\")\nPY\ngrep 'x\\|y' a.txt";
+    const { items } = chat.parseTranscriptLines([
+        { type: 'PLANNER_RESPONSE', tool_calls: [
+            { name: 'run_command', args: { CommandLine: JSON.stringify(command) } },
+            { name: 'edit_file', args: { Path: 'src/a', Edits: [{ Target: '"old"', Replacement: '"new"' }] } },
+            { name: 'replace_file_content', args: { TargetFile: 'src/b', TargetContent: 'old', ReplacementContent: 'new' } },
+            { name: 'multi_replace_file_content', arguments: JSON.stringify({ TargetFile: 'src/c', ReplacementChunks: [
+                { TargetContent: 'aa', ReplacementContent: 'ab' }, { TargetContent: 'ba', ReplacementContent: 'bb' }
+            ] }) },
+            { name: 'write_to_file', args: { TargetFile: 'src/d', CodeContent: 'first line\nnext line' } },
+            { name: 'write_file', args: { Path: 'src/e', Content: 'a\nb' } }
+        ] },
+        ...Array.from({ length: 6 }, () => ({ type: 'GENERIC', content: 'Done' }))
+    ], { agent: 'antigravity' });
+    assert.equal(items[0].label, "Run python3 - <<'PY'");
+    assert.equal(items[0].input.CommandLine, command);
+    assert.ok(items.slice(1).every(it => it.category === 'edit' && it.status === 'done'));
+    assert.deepEqual(items.slice(1).map(it => it.label), ['Edit src/a', 'Edit src/b', 'Edit src/c', 'Write src/d', 'Write src/e']);
+    assert.match(items[1].diff.patch, /- "old"\n\+ "new"/);
+    assert.match(items[2].diff.patch, /- old\n\+ new/);
+    assert.match(items[3].diff.patch, /- aa\n\+ ab\n@@\n- ba\n\+ bb/);
+    assert.equal(chat.buildToolLabel('bash', { command: "printf '\\n'" }), "Run printf '\\n'");
+});
+
+test('Claude multiple edits include all replacements and prefer the returned structured patch', () => {
+    const edits = [{ old_string: 'before', new_string: 'after' }, { old_string: 'another', new_string: '' }];
+    const call = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'MultiEdit', input: { file_path: 'lib/math', edits } }] } };
+    const result = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'Done' }] },
+        toolUseResult: { filePath: 'lib/math', structuredPatch: [{ oldStart: 8, newStart: 8, oldLines: 3, newLines: 2,
+            lines: [' unchanged', '-before', '+after', '-another'] }] } };
+    assert.match(chat.parseTranscriptLines([call], { agent: 'claude' }).items[0].diff.patch, /- before\n\+ after\n@@\n- another/);
+    assert.match(chat.parseTranscriptLines([call, result], { agent: 'claude' }).items[0].diff.patch, /@@ -8,3 \+8,2 @@\n unchanged/);
+});

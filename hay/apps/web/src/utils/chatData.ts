@@ -107,15 +107,29 @@ const parse = (raw: string): unknown => {
 
 const asText = (value: ChatData) => dataText(value).replace(/\s*\n\s*/g, " · ");
 
+// Decode the enclosing string, never individual backslashes. A script can
+// contain its own escaped quotes, regular expressions and literal \n tokens.
+const unquote = (source: string) => {
+  if (source.length > 512 * 1024 || !/^\s*["“]/.test(source)) return source;
+  let text = source;
+  for (let i = 0; i < 2; i++) {
+    const raw = text.trim();
+    if (!/^["“]/.test(raw) || !/["”]$/.test(raw) || !(/\\[nr"]/.test(raw) || /^["“]\s*[\[{]/.test(raw))) break;
+    try {
+      const value: unknown = JSON.parse(raw.replace(/^“|”$/g, '"'));
+      if (typeof value !== "string") break;
+      text = value;
+    } catch { break; }
+  }
+  return text;
+};
+
 // Leave prose, source-code subscripts, Markdown links and task boxes alone.
 const splitData = (source: string, depth = 0, markdown = false): ChatPart[] => {
+  source = unquote(source);
   if (!/[\[{]/.test(source)) return [source];
   if (depth > MAX_DEPTH) return [{ kind: "note", text: "More nested data" }];
   const text = source.trim();
-  if (text.startsWith('"') && text.endsWith('"')) {
-    const decoded = parse(text);
-    if (typeof decoded === "string" && /^\s*[\[{]/.test(decoded)) return splitData(decoded, depth + 1);
-  }
   const parts: ChatPart[] = [];
   const start = /\{(?=\s*(?:\\?"|}))|\[(?=\s*(?:\\?"|[{\[\]]|true\b|false\b|null\b|-?\d))/g;
   let last = 0, chunk = "", count = 0;
@@ -157,16 +171,49 @@ const splitData = (source: string, depth = 0, markdown = false): ChatPart[] => {
   return parts;
 };
 
+const commandBlock = (original: string): ChatData => ({
+  kind: "code", lang: "sh", original, text: plainParts(splitData(original))
+});
+
 const linesOfData = (source: string, markdown: boolean): ChatPart[] => {
   // A sequence of records from an export or command can use a single header.
   if (source.length <= 512 * 1024 && /^\s*\{[^\n]+\}\s*\n\s*\{/.test(source)) {
     const rows = source.trim().split(/\r?\n/).filter((line) => line.trim()).map(parse);
     if (rows.length > 1 && rows.every(isRecord)) return [present(rows, 1)];
   }
+  // A command sometimes arrives as a quoted value pasted into a sentence.
+  // Separate it before the Markdown and data parsers see any code inside.
+  if (source.length <= 512 * 1024 && source.includes("\\n") && !/^\s*[\[{]/.test(source)) {
+    const parts: ChatPart[] = [];
+    let cursor = 0;
+    const quoted = /(^|[\s(])(["“](?:[^"”\\\r\n]|\\.)*["”])(?=$|[\s).,!?])/g;
+    for (const m of source.matchAll(quoted)) {
+      const script = unquote(m[2]);
+      if (!script.includes("\n") || !/^\s*(?:#!|[\w./-]+\s+[^\n]*<<|(?:python[\d.]*|[bz]?sh|node|perl|ruby|grep|rg|git|cat|echo|printf|cd|export|set)\s)/.test(script)) continue;
+      const start = m.index! + m[1].length;
+      if (start > cursor) parts.push(...splitData(source.slice(cursor, start), 0, markdown));
+      parts.push(commandBlock(script));
+      cursor = start + m[2].length;
+    }
+    if (cursor) {
+      if (cursor < source.length) parts.push(...splitData(source.slice(cursor), 0, markdown));
+      return parts;
+    }
+  }
   return splitData(source, 0, markdown);
 };
 
 export const chatParts = (input: unknown, markdown = false): ChatPart[] => {
+  if (isRecord(input)) {
+    const key = ["CommandLine", "cmd", "command"].find((key) => typeof input[key] === "string");
+    if (key) {
+      const script = unquote(input[key] as string);
+      if (script.includes("\n")) {
+        const rest = Object.fromEntries(Object.entries(input).filter(([name]) => name !== key));
+        return [commandBlock(script), ...(Object.keys(rest).length ? [present(rest, 1)] : [])];
+      }
+    }
+  }
   if (typeof input !== "string") return [present(input, 1)];
   const source = input.replace(/<\/?send_user_message_question_reply>\s*/g, "");
   if (!/\x60{3}|~{3}/.test(source)) return linesOfData(source, markdown);

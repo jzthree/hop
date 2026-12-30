@@ -30,6 +30,7 @@ type Props = {
   onOpenSettings: () => void;
   initial?: AgentMessage[];
   terminalTheme?: ITheme;
+  fontSize?: number;
   dark?: boolean;
   now?: number;
 };
@@ -45,7 +46,7 @@ const statusOf = (m: AgentMessage, partner: string, mine: boolean): string => {
   return m.status === "delivered" ? `Reached ${partner}'s hop` : m.reason || "";
 };
 
-export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenSession, onOpenSettings, initial, terminalTheme, dark, now: fixedNow }: Props) => {
+export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenSession, onOpenSettings, initial, terminalTheme, fontSize, dark, now: fixedNow }: Props) => {
   const [partnerName, name] = [id.slice(0, id.indexOf("/")), id.slice(id.indexOf("/") + 1)];
   const [messages, setMessages] = useState<AgentMessage[] | null>(initial ?? null);
   const [failed, setFailed] = useState(false);
@@ -138,7 +139,7 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
         </div>
       )}
       {tab === "terminal" && <PartnerScreen key={id} id={id} theme={terminalTheme} />}
-      {tab === "chat" && <ChatView session={id} sessionLabel={name} placement="tab" readFrom={lookUrl(id, "chat")} pollMs={3000}
+      {tab === "chat" && <ChatView session={id} sessionLabel={name} placement="tab" fontSize={fontSize} readFrom={lookUrl(id, "chat")} pollMs={3000}
         onClose={onClose} onOpenTerminal={() => setTab("terminal")} onOpenView={(_s, n) => { setPage(n); setTab("views"); }} />}
       {tab === "views" && <div className="partner-look"><PartnerViews id={id} dark={!!dark} open={page} onOpen={setPage} /></div>}
       {tab === "calendar" && <div className="partner-look"><PartnerCalendar id={id} /></div>}

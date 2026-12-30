@@ -180,6 +180,36 @@ describe("ChatView", () => {
     expect(asked.length).toBe(3);
   });
 
+  it("answers the question on the agent's screen, one step at a time, without the terminal", async () => {
+    const dialog = { sig: "s1", question: "Which extras?", detail: "", multi: true, more: true,
+      options: [{ n: 1, label: "Legend", note: "Names the series", checked: false }, { n: 2, label: "Grid", checked: false }] };
+    const last = { sig: "s2", question: "", detail: "Extras:  Legend", multi: false, more: true,
+      options: [{ n: 1, label: "Submit answers" }, { n: 2, label: "Cancel" }] };
+    const sent: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url !== "/api/sessions/answer") return { ok: true, json: async () => ({ unchanged: true }) };
+      const body = JSON.parse(String(init?.body));
+      sent.push(body);
+      return { ok: true, json: async () => ({ ok: true, dialog: body.op === "next" ? last : body.sig === "s2" ? null
+        : { ...dialog, options: [{ ...dialog.options[0], checked: true }, dialog.options[1]] } }) };
+    }));
+    render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" onClose={() => {}} onOpenTerminal={() => {}}
+      initial={{ ...SAMPLE, pendingAsk: { type: "question", reason: "Which extras?", at: 1, dialog } }} />);
+    const settle = () => new Promise((r) => setTimeout(r, 380));
+    // A press the moment it appears was meant for something else.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Legend/ }));
+    expect(sent).toEqual([]);
+    await settle();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Legend/ }));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: /Legend/ })).toBeChecked());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const submit = await screen.findByRole("button", { name: /Submit answers/ });
+    await settle();
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Submit answers/ })).toBeNull());
+    expect(sent).toEqual([{ name: "s_demo", sig: "s1", op: "choose", n: 1 }, { name: "s_demo", sig: "s1", op: "next" }, { name: "s_demo", sig: "s2", op: "choose", n: 1 }]);
+  });
+
   it("pages back from the end again when the conversation's file was replaced", async () => {
     const initial = { ...SAMPLE, items: SAMPLE.items.slice(-1), hasMore: true, older: "old:1" };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -330,7 +360,7 @@ describe("ChatView", () => {
     fireEvent.click(moreBtn);
     expect(screen.getByRole("button", { name: "Show less" })).toBeInTheDocument();
 
-    expect(screen.getByText("Question in Terminal")).toBeInTheDocument();
+    expect(screen.getByText("Question for you")).toBeInTheDocument();
     expect(screen.getByText("Allow running rm -rf?")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Answer in Terminal"));
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);

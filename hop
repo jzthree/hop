@@ -27,6 +27,7 @@ const recentlyClosed = require('./lib/recently-closed');
 const messageLog = require('./lib/message-log');
 const answers = require('./lib/answers');
 const sessionChat = require('./lib/session-chat');
+const dialogLib = require('./lib/dialog.js');
 const sendNowKeys = require('./lib/send-now');
 const rolloutFile = require('./lib/codex-rollout');
 const nebulaRelay = require('./lib/nebula-relay');
@@ -20980,7 +20981,7 @@ happens until someone clicks it.
                     sinceRev,
                     limit
                 });
-                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}`;
+                const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}${pendingAsk?.dialog ? pendingAsk.dialog.sig + pendingAsk.dialog.options.map((o) => (o.checked ? 1 : 0)).join('') : ''}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}`;
                 if (sinceRev && sinceRev === stateSig) {
                     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify({ ok: true, rev: stateSig, unchanged: true }));
@@ -22921,6 +22922,48 @@ happens until someone clicks it.
                         // Part of it came out: Chat has the whole of it.
                         if (!after?.full.found || solid(after.full.text) !== solid(r.full.text)) return reply(200, { ok: true, status: 'moved', text: r.full.text });
                         reply(200, { ok: true, status: 'left', reason: 'would not clear' });
+                    } finally {
+                        releaseDeliveryLock(target, lock);
+                        if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
+                    }
+                } catch (e) {
+                    reply(400, { error: e?.message || 'Invalid request' });
+                }
+            });
+            return;
+        }
+        // A choice made in Chat for the question on an agent's screen. Its
+        // person's alone: an agent never answers another's question here.
+        if (parsedUrl.pathname === '/api/sessions/answer' && req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => { body += chunk; if (body.length > 16384) req.destroy(); });
+            req.on('end', async () => {
+                const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+                try {
+                    const { name, sig, op, n, text } = JSON.parse(body || '{}');
+                    if (resolveActor(req) === 'agent') return reply(403, { error: 'Only your person answers this' });
+                    if (String(text || '').length > 2000) return reply(400, { error: 'Too long to type there (2000 characters at most)' });
+                    const remote = machines.parseRemote(name);
+                    if (remote) {
+                        const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/answer', { name: remote.name, sig, op, n, text }, resolveActor(req));
+                        return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: 'No answer from that machine' });
+                    }
+                    const target = resolveSessionInternalName(name, name);
+                    if (!target || !(hopSessionExists(target) || getEffectiveSessionConfig(target))) return reply(404, { error: 'Session not found' });
+                    const { entry } = await sessionEntryAndPhase(target);
+                    if (!entry || entry.live !== true) return reply(409, { error: 'The session is not running' });
+                    const lock = `answer-${crypto.randomBytes(4).toString('hex')}`;
+                    if (!takeDeliveryLock(target, lock)) return reply(409, { error: 'Something is being typed there right now. Try again in a moment.' });
+                    let e2 = null;
+                    try {
+                        e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'answer', typeOnly: true });
+                        try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
+                        const done = await dialogLib.answerDialog({ sig, op, n, text }, {
+                            read: async () => (await readRoomComposer(target, entry.agent))?.screen,
+                            press: (keys) => sendTerminalInput(e2, keys),
+                            wait: sleepMs
+                        });
+                        reply(done.ok ? 200 : 409, done);
                     } finally {
                         releaseDeliveryLock(target, lock);
                         if (e2) { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }

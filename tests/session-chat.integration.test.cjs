@@ -184,6 +184,36 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         const whole = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, userHeaders);
         assert.equal(whole.data.items.at(-1).markdown, 'Start, the drawing, end');
 
+        // A question on the agent's screen: Chat shows it, its person answers
+        // it there step by step, and an agent may not.
+        const asking = (await requestJson(state.port, secret, 'POST', '/api/sessions', {
+            name: 'chat-asks', type: 'terminal', cwd: workDir
+        })).data.internalName;
+        await delay(1000);
+        await requestJson(state.port, secret, 'POST', '/api/sessions/send', { internalName: asking, from: 'you', mode: 'now',
+            text: `${process.execPath} ${path.join(__dirname, 'fixtures-dialog-app.cjs')}` }, userHeaders);
+        await delay(1500);
+        const ask = JSON.stringify({ count: 1, at: new Date(Date.now() + 500).toISOString(), type: 'question', message: 'Which color?' });
+        await delay(700);
+        await fs.writeFile(path.join(claudeDir, `${asking}.ask`), ask);
+        let dialog = null;
+        for (let i = 0; i < 40 && !dialog; i++) {
+            dialog = (await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${asking}`, null, userHeaders)).data.pendingAsk?.dialog;
+            if (!dialog) await delay(300);
+        }
+        assert.equal(dialog?.question, 'Which color should the chart use?');
+        const answer = (body, headers = userHeaders) => requestJson(state.port, secret, 'POST', '/api/sessions/answer', { name: asking, sig: dialog.sig, ...body }, headers);
+        assert.equal((await answer({ op: 'choose', n: 1 }, { 'X-Hop-Actor': 'agent' })).status, 403);
+        assert.equal((await answer({ op: 'choose', n: 1, sig: 'another' })).status, 409);
+        for (const step of [{ op: 'choose', n: 3, text: 'dark teal' }, { op: 'choose', n: 2 }, { op: 'next' }]) {
+            const r = await answer(step);
+            assert.equal(r.status, 200, JSON.stringify(r.data));
+            dialog = r.data.dialog;
+        }
+        assert.match(dialog.detail, /Color: +dark teal\nExtras: +Grid$/);
+        const last = await answer({ op: 'choose', n: 1 });
+        assert.deepEqual([last.data.ok, last.data.dialog], [true, null]);
+
         // Agent actor is refused (private human UI)
         const denied = await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}`, null, { 'X-Hop-Actor': 'agent' });
         assert.equal(denied.status, 403);

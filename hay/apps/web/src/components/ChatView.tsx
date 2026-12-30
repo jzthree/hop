@@ -13,6 +13,7 @@ import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
 import { ChatFind, chatTime, revealMessage, type ChatJump } from "./ChatFind";
+import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
 
@@ -59,7 +60,7 @@ export type ChatSnapshot = {
   totalItems: number;
   hasMore: boolean;
   older?: string | null;
-  pendingAsk: { reason: string; at: number; type?: string } | null;
+  pendingAsk: PendingAsk | null;
   /** Why no agent will answer right now. */
   trouble?: { kind: "stopped" | "parked" | "exited" | "moving" | "limit" | "signedOut"; to?: string; why?: string } | null;
   queued?: QueuedMessage[];
@@ -1110,7 +1111,7 @@ export const ChatView = ({
   const ask = pending && (readFrom || pending.type || (pending.reason && !/^waiting for (?:your )?input[.!]?$/i.test(pending.reason))) ? pending : null;
   const approval = ask?.type === "plan" || ask?.type?.startsWith("permission");
   const trouble = readFrom ? null : snap?.trouble ?? null;
-  const askTitle = ask?.type === "plan" ? "Plan ready for review" : approval ? "Approval requested" : "Question in Terminal";
+  const askTitle = ask?.type === "plan" ? "Plan ready for review" : approval ? "Approval requested" : "Question for you";
   const isWorking = snap?.phase === "working" && !ask;
   const hasQueued = queuedList.length > 0;
   const canChooseDelivery = !!snap?.agent && (isWorking || hasQueued);
@@ -1828,16 +1829,8 @@ export const ChatView = ({
         )}
 
         {ask && (
-          <div className="chat-ask-banner" role="status">
-            <div>
-              <strong>{readFrom ? "Waiting for the session owner" : askTitle}</strong>
-              {ask.at > 0 && <time>{chatTime(ask.at)}</time>}
-              {ask.reason && <p>{chatText(ask.reason)}</p>}
-            </div>
-            {!readFrom && <button type="button" className="chat-ask-btn" onClick={onOpenTerminal}>
-              {approval ? "Review in Terminal" : "Answer in Terminal"}
-            </button>}
-          </div>
+          <ChatAnswer session={session} ask={ask} title={readFrom ? "Waiting for the session owner" : askTitle} approval={!!approval}
+                      readOnly={!!readFrom} onOpenTerminal={onOpenTerminal} onAnswered={() => void load(true)} />
         )}
       </div>
 

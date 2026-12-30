@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasMore, opensBriefly, replyParts } from "./chatReply";
+import { opensBriefly, replyParts } from "./chatReply";
 import { chatText } from "./chatData";
 
 describe("replies", () => {
@@ -17,8 +17,6 @@ describe("replies", () => {
   it("knows a short opening paragraph from a list, a heading or a long one", () => {
     expect(opensBriefly("**It works.** All pass.\n\nMore")).toBe(true);
     for (const text of ["# Title\n\nText", "- a\n- b", "1. a", "| a | b |", "x".repeat(281)]) expect(opensBriefly(text)).toBe(false);
-    expect(hasMore("One\n\nTwo")).toBe(true);
-    expect(hasMore("One\nstill one\n\n")).toBe(false);
   });
   it("keeps empty braces in a script", () => {
     expect(chatText("let n = {}; run({ });")).toBe("let n = {}; run({ });");

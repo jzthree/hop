@@ -8792,8 +8792,6 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-msg.user.aside + .chat-activity { margin-left: 22px; }
 .chat-msg.user.aside + .chat-activity.folded + .chat-msg.assistant { margin-top: 0; }
 .chat-msg.assistant.aside .chat-assistant-body { color: color-mix(in srgb, var(--ink) 78%, var(--ink-muted)); }
-.chat-msg.short .chat-assistant-body > :not(:first-child) { display: none; }
-.chat-msg.short .chat-assistant-body > :first-child { margin-bottom: 0; }
 .chat-msg > .chat-fold-btn { align-self: flex-start; margin-top: 2px; }
 .chat-earlier-steps { align-self: flex-start; margin: 0; padding: 5px 0; }
 /* The opening line of an answer, and a question it leaves for the reader. */

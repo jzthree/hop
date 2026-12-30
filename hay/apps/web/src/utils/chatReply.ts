@@ -27,5 +27,3 @@ export const opensBriefly = (markdown: string): boolean => {
   return first.length <= 280 && !/^(?:[#>|]|[-*+] |\d+[.)] |\x60{3}|~{3}| )/.test(first);
 };
 
-/** More than one paragraph: worth folding. */
-export const hasMore = (markdown: string): boolean => /\n\s*\n/.test(markdown.trim());

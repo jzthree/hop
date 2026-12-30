@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
 import { chatDiffLine, chatParts, chatText } from "../utils/chatData";
-import { hasMore, opensBriefly, replyParts } from "../utils/chatReply";
+import { opensBriefly, replyParts } from "../utils/chatReply";
 import { addressed, conversation, excerpt, personalPrompt, placeRuns, promptParts, runBrief, spell, viewLinks, type AgentRun, type RunPlace } from "../utils/chatTimeline";
 import { savedMode, savedPaneWidth, saveMode, savePaneWidth, useChatVisit, type ChatMode } from "../utils/chatVisit";
 import { useChatDraft } from "../utils/chatDraft";
@@ -583,7 +583,7 @@ const ToolRow = ({
   );
 };
 
-const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, folded = false, onToggle, onOpenView, onSectionJump, changes, starred, onStar }: {
+const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, starred, onStar }: {
   starred?: boolean;
   onStar?: (item: Reply) => void;
   item: Reply;
@@ -594,15 +594,11 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
   aside?: boolean;
   /** Nothing from the person since: a question here is still open. */
   awaiting?: boolean;
-  folded?: boolean;
-  onToggle?: () => void;
   onOpenView: Props["onOpenView"];
   onSectionJump?: () => void;
 }) => {
   const row = useRef<HTMLElement>(null);
   const parts = useMemo(() => replyParts(item.markdown), [item.markdown]);
-  const more = aside && !!onToggle && hasMore(item.markdown) && !(awaiting && parts.ask);
-  const short = more && folded;
   const [sections, setSections] = useState<HTMLElement[]>([]);
   useLayoutEffect(() => {
     // Use actual Markdown headings, including their rendered link and code
@@ -612,14 +608,14 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
   }, [item.markdown, item.progress]);
 
   return (
-    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "") + (short ? " short" : "")} data-chat-id={item.id}>
-      <div className={"chat-msg-meta" + (sections.length && !short ? " with-sections" : "")}>
+    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "")} data-chat-id={item.id}>
+      <div className={"chat-msg-meta" + (sections.length ? " with-sections" : "")}>
         <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
         {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
         <ChatCopy text={item.markdown} />
         {onStar && !item.progress && <button type="button" className={"chat-copy chat-star" + (starred ? " on" : "")} aria-pressed={!!starred}
           title={starred ? "Starred: in Chapters. Press to remove" : "Star, to find it again in Chapters"} aria-label="Star" onClick={() => onStar(item)}><ChatIcon name="star" /></button>}
-        {sections.length > 0 && !short && (
+        {sections.length > 0 && (
           <label className="chat-sections">
             {sections.length} sections <ChatIcon name="right" />
             <select aria-label="Jump to section" value="" onChange={(e) => {
@@ -641,9 +637,6 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
           {parts.after.trim() && <ChatContent source={parts.after} markdown />}
         </> : <ChatContent source={item.markdown} markdown />}
       </div>
-      {more && <button type="button" className="chat-fold-btn" aria-expanded={!short} onClick={onToggle}>
-        {short ? "Show the rest" : "Show less"}
-      </button>}
       {!!changes?.length && <ChatChanges tools={changes} draw={(path, lines) => <DiffBlock path={path} lines={lines} />} />}
       {!!item.views?.length && (
         <div className="chat-views-strip">
@@ -776,7 +769,7 @@ const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
   const isLong = text.length > LONG_USER_CHARS || text.split("\n").length > LONG_USER_LINES;
   const own = personalPrompt(item);
   const preview = useMemo(() => own ? "" : oneLinePreview(chatText(text), 320), [own, text]);
-  // Another agent's words are context, not the thread: one line until opened.
+  // Another agent's words are context, not the thread: quieter, and they fold to one line.
   if (!own) return (
     <article className={`chat-msg user aside origin-${item.origin && item.origin !== "you" ? item.origin : "agent"}`} data-chat-id={item.id}>
       <button type="button" className="chat-aside-row" aria-expanded={expanded} onClick={onToggle}>
@@ -1797,7 +1790,7 @@ export const ChatView = ({
           return <AgentChatRow key={"run:" + entry.id} run={entry} live={liveHere} open={open}
                     shown={beside ? entry.items.some((it) => it.id === shownRun) : undefined}
                     onToggle={() => toggleRun(entry)} onOpenView={onOpenView}>
-            {open && render(groupItems(entry.items, true, null), liveHere, true)}
+            {open && render(groupItems(entry.items, false, null), liveHere, true)}
           </AgentChatRow>;
         }
         if (entry.kind === "activity") {
@@ -1813,22 +1806,20 @@ export const ChatView = ({
           const theirs = !personalPrompt(it);
           edits = [];
           if (!it.report) aside = theirs;
-          // All means all: another agent's words are open until folded there.
-          const shut = theirs && mode === "all" && "shut:" + it.id;
+          // Another agent's words are open until folded: only thinking and
+          // tool steps start folded.
+          const shut = theirs && "shut:" + it.id;
           return <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
             expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
             onToggle={() => togglePrompt(shut || it.id)} />;
         }
-        // Answers to other agents are quieter. Opened inside the person's own
-        // chat, or beside it, they stay short too, the last one aside.
+        // Answers to other agents are quieter.
         const quiet = aside && (nested || mode === "all");
         // The answer that ends the work carries what the work changed.
         const after = list[idx + 1];
         const ends = !it.progress && !live && (!after || after.kind === "run" || (after.kind === "message" && after.item.kind === "user"));
-        const brief = quiet && nested && idx < list.length - 1;
         return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet}
           awaiting={!readFrom && !nested && idx > lastOwn}
-          folded={brief && !expandedPrompts.has(it.id)} onToggle={brief ? () => togglePrompt(it.id) : undefined}
           changes={ends && edits.length ? edits : undefined}
           starred={starIds.has(it.id)} onStar={readFrom ? undefined : toggleStar}
           onOpenView={onOpenView} onSectionJump={updatePosition} />;
@@ -1929,7 +1920,7 @@ export const ChatView = ({
       </div>}
       {mode === "side" && <AgentPane places={places} list={paneRef} shown={shownRun} agent={agentBadge || "Agent"} readOnly={!!readFrom}
         onGo={(item) => goToMessage({ item, query: "" })} onEarlier={loadEarlier} earlier={earlier}
-        renderRun={(run, last) => renderEntries(groupItems(run.items, true, null), last && runLive, true)} />}
+        renderRun={(run, last) => renderEntries(groupItems(run.items, false, null), last && runLive, true)} />}
 
       <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll}>
         {loadEarlier && (

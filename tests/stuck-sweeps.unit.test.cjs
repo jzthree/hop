@@ -25,7 +25,11 @@ function fnSource(name) {
   throw new Error(`unbalanced ${name}`);
 }
 const run = (code, sandbox) => vm.runInNewContext(code, { setTimeout, clearTimeout, Promise, Date, ...sandbox });
-const within = (ms, p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`still waiting after ${ms}ms`)), ms))]);
+const within = (ms, p) => {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`still waiting after ${ms}ms`)), ms); })])
+    .finally(() => clearTimeout(timer));
+};
 
 // A terminal whose parser throws partway, the way xterm's did: on its own
 // timer, so the callback is never called and nothing reaches the caller.

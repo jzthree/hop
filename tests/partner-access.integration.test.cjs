@@ -30,13 +30,13 @@ test('unshared: what waits is dropped; removed: nothing of it stays open; a part
         const share = (known = ['x']) => fs.writeFileSync(file, JSON.stringify({ partners: { bea: { name: 'bea', url: 'https://bea.example', keys: bea.bundle, createdAt: now, pairedAt: now, toldUrl: 'https://x.example' } }, shares: { [id]: { bea: { about: '', at: now, view: true, known } } } }));
         const mine = () => { try { return JSON.parse(fs.readFileSync(path.join(home, 'checkbacks.json'), 'utf8')).items.filter((c) => c.fromPartner); } catch (e) { return []; } };
 
-        share();
+        share([]);
         for (let i = 0; i < 100 && !(await ask('/sessions', {})).body.sessions?.[0]?.running; i++) await delay(100);
-        // A direct writer is distinct from a previously approved shared session.
+        // Nothing of this partner's approved yet: a direct message waits too.
         const direct = { to: 'orbit', from: null, text: 'direct note' };
         assert.equal((await ask('/send', direct)).body.status, 'held');
         assert.equal(mine().length, 0);
-        share(['x', '']); // fixture with both senders already approved
+        share(); // one approved sender lets all of this partner's in
         const got = [(await ask('/send', direct)).status];
         const directMessage = (await api('GET', '/api/messages')).body.messages.find((m) => m.text === direct.text);
         assert.deepEqual([directMessage.from, directMessage.fromName, directMessage.viaMachine], [null, 'bea (direct)', true]);

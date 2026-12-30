@@ -1005,6 +1005,7 @@ const App = () => {
   const tabQueueRef = useRef<{ agent: string | null; working: boolean }>({ agent: null, working: false });
   // The input box's click and replace (utils/inputBox), reached from the
   // terminal's long-lived handlers.
+  const hasBoxSelectionRef = useRef<() => boolean>(() => false);
   const replaceBoxSelectionRef = useRef<(text: string | null, paste?: boolean) => boolean>(() => false);
   // Input held while a replace in the box is under way (null: none is).
   const boxEditQueueRef = useRef<string[] | null>(null);
@@ -1030,6 +1031,7 @@ const App = () => {
   // encoding (?1006). When both are on, touch scrolling drives the app with
   // per-line SGR wheel events (smooth, momentum-capable) instead of Page keys.
   const remoteMouseReportingRef = useRef(false);
+  const remoteMouseModesRef = useRef<Set<number>>(new Set());
   const remoteMouseSgrRef = useRef(false);
   // Whether the remote app has enhanced keyboard reporting on (kitty keyboard
   // protocol / xterm modifyOtherKeys). xterm.js can't encode modified keys
@@ -1191,7 +1193,11 @@ const App = () => {
     // (angler-codex / angler-codex-mechanistic) never read as Codex.
     const lc = room.toLowerCase();
     const s = sessionsRef.current.find((x) => [x.internalName, x.name, x.displayName].some((n) => (n || "").toLowerCase() === lc));
-    return s?.agent || null;
+    if (s?.agent) return s.agent;
+    const proc = (s?.foregroundProcess || "").trim().toLowerCase();
+    if (proc === "agy") return "antigravity";
+    if (proc === "codex") return "codex";
+    return null;
   };
   const drawerOpenRef = useRef(drawerOpen);
   drawerOpenRef.current = drawerOpen;
@@ -1761,15 +1767,15 @@ const App = () => {
   // arrive as typed text.
   // The APP's mouse mode, not xterm's: while a drag's selection stands,
   // hop has switched tracking off locally (utils/dragSelect).
+  const isAgy = () => currentSessionAgentRef.current?.() === "antigravity";
   const boxEditable = () =>
     !!termRef.current && remoteMouseReportingRef.current
-    && (foregroundIsClaude() || currentSessionAgentRef.current?.() === "codex");
-  // Antigravity's box: the same edits, made with arrow keys (agy never reads
-  // the mouse, so a drag already selects natively). Its cursor shows the
-  // insertion point, or (agy 1.5) one cell left of it: walks go by the
-  // text's start, the same in both (utils/inputBox).
+    && (foregroundIsClaude() || currentSessionAgentRef.current?.() === "codex" || isAgy());
+  // Antigravity's box in inline mode (no mouse reporting): the same edits,
+  // made with arrow keys. In alt-screen mode agy reads the mouse, so clicks
+  // and box-selection edits go through boxEditable() above (like Claude).
   const agyBox = () =>
-    !!termRef.current && !remoteMouseReportingRef.current && currentSessionAgentRef.current?.() === "antigravity";
+    !!termRef.current && !remoteMouseReportingRef.current && isAgy();
   const sendKeysRaw = (data: string) => {
     if (!data || wsRef.current?.readyState !== WebSocket.OPEN) return;
     sendMessage({ type: "input", data });
@@ -1793,7 +1799,7 @@ const App = () => {
   // The selection, when it lies inside the agent's input box.
   const boxSelection = () => {
     const t = termRef.current;
-    if (!t || !t.hasSelection() || !((boxEditable() && foregroundIsClaude()) || agyBox())) return null;
+    if (!t || !t.hasSelection() || !((boxEditable() && (foregroundIsClaude() || isAgy())) || agyBox())) return null;
     const pos = t.getSelectionPosition();
     if (!pos) return null;
     const buf = t.buffer.active;
@@ -1838,6 +1844,10 @@ const App = () => {
       }
       for (const d of held) handleUserInput(d);
     };
+    if (!agy && buf.baseY + buf.cursorY === target.row && buf.cursorX === target.col) {
+      finish(true);
+      return true;
+    }
     const walk = agy ? agyWalk(t, box, line, want) : "";
     if (agy) sendKeysRaw(walk);
     else sendMouseClick(target.col, row);
@@ -1854,6 +1864,7 @@ const App = () => {
     })();
     return true;
   };
+  hasBoxSelectionRef.current = () => !!boxSelection();
   replaceBoxSelectionRef.current = replaceBoxSelection;
   // A press inside Codex's input box: Codex selects there itself.
   codexBoxPressRef.current = (press: MouseEvent) => {
@@ -2328,6 +2339,7 @@ const App = () => {
     // reports rendered as junk text).
     remoteKbdEnhancedRef.current = false;
     remoteAltScreenRef.current = false;
+    remoteMouseModesRef.current.clear();
     remoteMouseReportingRef.current = false;
     remoteMouseSgrRef.current = false;
     activeSizeRef.current = null;
@@ -2532,6 +2544,8 @@ const App = () => {
           // session on this connection made clients synthesize SGR mouse
           // reports at apps that never asked, which land as junk input
           // ("35;197;31M") at a shell prompt.
+          remoteMouseModesRef.current.clear();
+          if (message.mouseReporting === true) remoteMouseModesRef.current.add(1002);
           remoteMouseReportingRef.current = message.mouseReporting === true;
           remoteMouseSgrRef.current = message.mouseSgr === true;
           typeAheadRef.current?.reset();
@@ -2562,6 +2576,7 @@ const App = () => {
             // own mode state gates scroll ownership and selection behavior
             // (the refs above cover synthesized reports, not xterm itself).
             const modeSeq = (message.mouseReporting ? "\x1b[?1002h" + (message.mouseSgr ? "\x1b[?1006h" : "") : "")
+              + (message.bracketedPaste ? "\x1b[?2004h" : "")
               + (message.cursorHidden ? "\x1b[?25l" : "");
             t.write(`\x1bc${message.data}${modeSeq}`, () => {
               if (pendingRestore) {
@@ -2830,22 +2845,35 @@ const App = () => {
     (terminal as any).__viewBlocksCleanup = enableViewBlocks(terminal as never, (b) => setViewsOpen({ session: b.session, item: b.name }));
     terminal.open(containerRef.current);
     (terminal as any).__linksCleanup = installTerminalLinks(terminal, openView);
-    (terminal as any).__copyCleanup = installTerminalCopy(terminal, () =>
-      currentSessionAgentRef.current?.() === "codex" ? codexDraftSelection(terminal) : "");
-    // Plain drag selects in Claude/Codex sessions even though they track the
-    // mouse; the wheel still reaches them. See utils/dragSelect.ts.
+    (terminal as any).__copyCleanup = installTerminalCopy(
+      terminal,
+      () => currentSessionAgentRef.current?.() === "codex" ? codexDraftSelection(terminal) : "",
+      {
+        canCut: () => hasBoxSelectionRef.current(),
+        cut: () => replaceBoxSelectionRef.current(null),
+        paste: (text, fallback) => {
+          if (terminal.hasSelection() && replaceBoxSelectionRef.current(text, true)) return true;
+          if (fallback) { terminal.paste(text); return true; }
+          return false;
+        }
+      }
+    );
+    // Plain drag selects in Claude/Codex/Antigravity sessions even when they
+    // track the mouse; the wheel still reaches them. See utils/dragSelect.ts.
     // Hooked on the SCROLL wrapper, not xterm's host: a press in the gutter
     // lands on the wrapper (which still starts a selection when tracking is
     // off), and a capture listener only sees presses on its own subtree.
     (terminal as any).__dragSelectCleanup = installDragSelect(terminal as never,
       (containerRef.current.closest(".terminal-scroll") as HTMLElement | null) || containerRef.current, () =>
-      foregroundIsClaudeRef.current?.() === true || currentSessionAgentRef.current?.() === "codex",
-      // A click that selected nothing goes to the app: Claude and Codex move their cursor there.
+      foregroundIsClaudeRef.current?.() === true
+      || currentSessionAgentRef.current?.() === "codex"
+      || currentSessionAgentRef.current?.() === "antigravity",
+      // A click that selected nothing goes to the app: Claude, Codex and alt-screen Antigravity move their cursor there.
       (press) => boxClickRef.current(press),
       // Codex selects (and replaces) in its own input box: presses there are its.
       (press) => codexBoxPressRef.current(press));
-    // Antigravity never reads the mouse: xterm selects natively, and a plain
-    // click inside its input box moves its cursor there (by arrow keys).
+    // Antigravity in inline mode never reads the mouse: xterm selects natively,
+    // and a plain click inside its input box moves its cursor there (by arrow keys).
     {
       const host = (containerRef.current.closest(".terminal-scroll") as HTMLElement | null) || containerRef.current;
       let down: MouseEvent | null = null;
@@ -2860,14 +2888,6 @@ const App = () => {
       host.addEventListener("mouseup", onUp, true);
       (terminal as any).__agyClickCleanup = () => { host.removeEventListener("mousedown", onDown, true); host.removeEventListener("mouseup", onUp, true); };
     }
-    // Pasting over a selection made inside the agent's input box replaces it too.
-    terminal.textarea?.addEventListener("paste", (ev: ClipboardEvent) => {
-      const text = ev.clipboardData?.getData("text/plain");
-      if (text && terminal.hasSelection() && replaceBoxSelectionRef.current(text, true)) {
-        ev.preventDefault();
-        ev.stopImmediatePropagation();
-      }
-    }, true);
 
     // GPU-accelerated rendering (same renderer VS Code uses). Must load after
     // open(). If WebGL isn't available (old GPU, blocklisted driver) the
@@ -2961,7 +2981,11 @@ const App = () => {
       for (const p of params) {
         const n = Array.isArray(p) ? p[0] : p;
         if (ALT_SCREEN_PARAMS.has(n)) remoteAltScreenRef.current = enabled;
-        if (MOUSE_TRACK_PARAMS.has(n)) remoteMouseReportingRef.current = enabled;
+        if (MOUSE_TRACK_PARAMS.has(n)) {
+          if (enabled) remoteMouseModesRef.current.add(n);
+          else remoteMouseModesRef.current.delete(n);
+          remoteMouseReportingRef.current = remoteMouseModesRef.current.size > 0;
+        }
         if (n === 1006) remoteMouseSgrRef.current = enabled;
         // DEC 2026: a synchronized-output frame — only TUIs draw this way.
         if (n === 2026 && enabled) remoteSyncOutputSeenAtRef.current = Date.now();
@@ -2982,6 +3006,9 @@ const App = () => {
     terminal.parser.registerEscHandler({ final: 'c' }, () => {
       remoteScrollRegionRef.current = false;
       remoteSyncOutputSeenAtRef.current = 0;
+      remoteMouseModesRef.current.clear();
+      remoteMouseReportingRef.current = false;
+      remoteMouseSgrRef.current = false;
       return false;
     });
 
@@ -6746,6 +6773,9 @@ const App = () => {
           {isMobile && (
             <MobileKeyboard
               onInput={handleKeyboardInput}
+              onPaste={(text) => {
+                if (!replaceBoxSelectionRef.current(text, true)) termRef.current?.paste(text);
+              }}
               visible={keyboardVisible && !switcherOpen}
               onToggle={handleKeyboardToggle}
               onHeightChange={setKeyboardHeight}

@@ -654,10 +654,22 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
     const uninstallViewBlocks = enableViewBlocks(term as never, (b) => onOpenViewRef.current?.(b.session, b.name));
     term.open(box);
     const uninstallLinks = installTerminalLinks(term, (session, name) => onOpenViewRef.current?.(session, name));
-    const uninstallCopy = installTerminalCopy(term, () => codexAppRef.current ? codexDraftSelection(term) : "");
-    // Plain drag selects in Claude/Codex tiles even though they track the
-    // mouse; the wheel still reaches them. See utils/dragSelect.ts.
-    const uninstallDragSelect = installDragSelect(term as never, box, () => looksLikeClaude() || codexAppRef.current);
+    const uninstallCopy = installTerminalCopy(
+      term,
+      () => codexAppRef.current ? codexDraftSelection(term) : "",
+      {
+        canPaste: () => liveRef.current,
+        paste: (text, fallback) => {
+          if (!fallback || !liveRef.current) return false;
+          term.paste(text);
+          return true;
+        }
+      }
+    );
+    // Plain drag selects in Claude/Codex/Antigravity tiles even when they track
+    // the mouse; the wheel still reaches them. See utils/dragSelect.ts.
+    const uninstallDragSelect = installDragSelect(term as never, box, () =>
+      looksLikeClaude() || codexAppRef.current || tabQueueRef.current.agent === "antigravity");
     termRef.current = term;
     fitRef.current = fit;
     const inner = box.querySelector(".xterm") as HTMLElement | null;
@@ -786,7 +798,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
       // must survive a restore (see looksLikeClaude). A plain shell would
       // render raw CSI-u as junk text, so the gate stays.
       if (ev.key === "Enter" && ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey
-          && (kbdEnhancedRef.current || looksLikeClaude())) {
+          && (kbdEnhancedRef.current || looksLikeClaude() || tabQueueRef.current.agent === "antigravity")) {
         if (ev.type === "keydown") sendInputRef.current?.("\x1b[13;2u");
         return false;
       }
@@ -1184,6 +1196,7 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
             // guessed "no tracking" and scrolling/selection went wrong
             // per-session.
             const modes = (m.mouseReporting ? "\x1b[?1002h" + (m.mouseSgr ? "\x1b[?1006h" : "") : "")
+              + (m.bracketedPaste ? "\x1b[?2004h" : "")
               + (m.cursorHidden ? "\x1b[?25l" : "");
             term.write("\x1bc" + m.data + modes, () => {
               term.scrollToBottom();

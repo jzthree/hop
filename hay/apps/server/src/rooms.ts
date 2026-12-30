@@ -720,7 +720,8 @@ export class Room extends EventEmitter {
       cursorHidden: this.cursorHidden,
       keyboardEnhanced: this.keyboardEnhanced,
       mouseReporting: this.mouseReporting,
-      mouseSgr: this.mouseSgr
+      mouseSgr: this.mouseSgr,
+      bracketedPaste: this.decModes.get("2004") === true
     });
     const sendRawSnapshot = () => {
       socket.send(JSON.stringify({
@@ -800,6 +801,7 @@ export class Room extends EventEmitter {
         // Re-assert them in-band so every client — including ones that never
         // read the separate flags — ends up in the app's actual modes.
         const modeSeq = (this.mouseReporting ? "\x1b[?1002h" + (this.mouseSgr ? "\x1b[?1006h" : "") : "")
+          + (this.decModes.get("2004") === true ? "\x1b[?2004h" : "")
           + (this.cursorHidden ? "\x1b[?25l" : "");
         // Catch-up: output that arrived while the snapshot was being
         // serialized. Appended INSIDE the snapshot payload so snapshot and
@@ -933,9 +935,11 @@ export class Room extends EventEmitter {
         } else if (param === "47" || param === "1047" || param === "1049") {
           nextAlternate = mode === "h";
         } else if (param === "1000" || param === "1002" || param === "1003") {
-          // Mouse tracking (any flavor) — lets a reattaching client know it can
-          // scroll the app with wheel events instead of coarse Page keys.
-          nextMouseReporting = mode === "h";
+          // Mouse tracking (any flavor) — stays on while any flavor remains
+          // enabled (apps like agy toggle 1002 and 1003 together).
+          nextMouseReporting = this.decModes.get("1000") === true
+            || this.decModes.get("1002") === true
+            || this.decModes.get("1003") === true;
         } else if (param === "1006") {
           nextMouseSgr = mode === "h";
         }
@@ -1790,6 +1794,7 @@ export class Room extends EventEmitter {
     grid.serialize((serialized) => {
       if (serialized === null) { callback(null); return; }
       const modeSeq = (this.mouseReporting ? "\x1b[?1002h" + (this.mouseSgr ? "\x1b[?1006h" : "") : "")
+        + (this.decModes.get("2004") === true ? "\x1b[?2004h" : "")
         + (this.cursorHidden ? "\x1b[?25l" : "");
       callback({ data: "\x1bc" + serialized + modeSeq, cols: this.activeCols, rows: this.activeRows, offset });
     }, scrollback);

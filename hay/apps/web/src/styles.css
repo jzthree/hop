@@ -9587,3 +9587,13 @@ button.hop-tag:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .partner-page-image img { max-width: 100%; }
 .partner-set-name { flex: 1; min-width: 0; }
 .partner-set-view { display: flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12.5px; color: var(--ink-muted); }
+
+/* `?views=only` (the iOS app's Views page): the dialog is the whole screen. */
+.views-only .views-backdrop { display: none; }
+.views-only .views-panel,
+.views-only .views-panel.reading {
+  inset: 0; top: 0; left: 0; transform: none;
+  width: 100vw; height: 100dvh; max-height: none;
+  border: 0; border-radius: 0; box-shadow: none;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+}

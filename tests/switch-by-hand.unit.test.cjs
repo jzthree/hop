@@ -52,6 +52,7 @@ function setup({ screens = [], stop = null, agent = 'claude', restarted = true, 
     checkbacks: { normalizeCheckback: (c) => ({ ...c, status: 'pending' }) }, loadCheckbacks: () => ({ items: [] }), saveCheckbacks: () => {},
     attemptQueuedNow: async (c) => { did.push(`sent ${c.createdBy}: ${c.message}`); c.status = 'sent'; },
     recordAccountAction: (a) => did.push(`recorded ${a.kind}`),
+    noteAccountByHand: (name, dir) => did.push(`log chosen ${name} ${dir}`),
     readPromptAt: () => promptAt, continuePending: () => pending,
     queueContinue: (_n, m) => did.push(`continue ${m}`)
   };
@@ -114,6 +115,7 @@ const cutBy = async (o, first, after, escs = 1) => {
   s = setup({ screens: [box], ...o, turn: () => (s.did.filter((d) => d === 'esc').length >= escs ? after : first) });
   const r = await s.switchAccountByHand('a', '/b', { interrupt: true });
   await settled(s);
+  assert.equal(s.did.some((d) => d.startsWith('log chosen')), s.did.includes('moved'), 'their choice is kept, when it was made good');
   return { did: s.did.filter((d) => !d.startsWith('log')), r };
 };
 

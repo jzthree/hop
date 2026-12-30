@@ -2033,8 +2033,9 @@ export const SessionSwitcher = ({
           value={createHome}
           onChange={(e) => setCreateHome(e.target.value)}
         >
+          {homesFor(createType).some((h) => h.keepLast) && <option value="">Account with room</option>}
           {homesFor(createType).map((h) => (
-            <option key={h.dir} value={h.isDefault ? "" : h.dir}>{describeAccount(h)}</option>
+            <option key={h.dir} value={h.isDefault && !h.keepLast ? "" : h.dir}>{describeAccount(h)}{h.keepLast ? " · used last" : ""}</option>
           ))}
         </select>
       )}

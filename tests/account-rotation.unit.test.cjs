@@ -102,6 +102,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = ''; ${liveRe[0]}
     const ACCOUNT_SWEEP_STUCK_MS = 600000;
     let accountSweepBusy = false, accountSweepStartedAt = 0, accountSweepGen = 0, accountWaiting = [];
+    ${fnSource('isKeptLast')} ${fnSource('chosenByHand')} ${constSource('folderKeptLast')}
     ${fnSource('carryOutReset')}
     const AGENT_BIN = { codex: 'codex' };
     ${fnSource('codexAuthAt')}
@@ -660,7 +661,7 @@ test('idle on an account spending paid credits: moved to one to be used up first
   assert.equal(env.calls.actions[0].paid, true);
 });
 
-test('idle on an account to be used last, where hop put it: off it once another has room, with nothing typed', async () => {
+test('idle on an account to be used last, however it got there: off it once another has room, with nothing typed', async () => {
   const set = (b) => { const env = sweepEnv({ entries: [live('s_1')], stops: {}, accounts: [account('a', ROOMY, { keepLast: true }), account('b', b)], cached: { a: { usage: ROOMY, at: Date.now() } } }); env.state.keepLast = [{ agent: 'claude', dir: 'a' }]; return env; };
   const put = { at: Date.now() - 3600_000, kind: 'move', session: 's_1', from: 'b', to: 'a' };
   const env = set(ROOMY);
@@ -670,13 +671,43 @@ test('idle on an account to be used last, where hop put it: off it once another 
   assert.deepEqual(env.calls.continues, []);
   assert.match(env.calls.actions[0].why, /is used last/);
   assert.equal(env.calls.actions[0].paid, false);
+  // Never moved by hop (it started there, or that login came to its folder): off it too.
+  const born = set(ROOMY);
+  await born.sweep();
+  assert.deepEqual(born.calls.moves, [['s_1', 'b']]);
   // No room elsewhere yet, or its person put it there: it stays.
   const full = set(FULL); full.state.actions.push(put);
   await full.sweep();
   assert.deepEqual(full.calls.moves, []);
   const own = set(ROOMY);
+  own.state.byHand = { s_1: { dir: 'a', at: Date.now() - 60_000 } };
   await own.sweep();
   assert.deepEqual(own.calls.moves, []);
+  // Another login in that folder since: that was not their choice.
+  own.state.logins = { 'claude:a': { email: null, since: Date.now() } };
+  await own.sweep();
+  assert.deepEqual(own.calls.moves, [['s_1', 'b']]);
+  // One that could not be moved is left for an hour.
+  const failed = set(ROOMY);
+  failed.state.actions.push({ at: Date.now() - 20 * 60_000, kind: 'failed', session: 's_1', from: 'a', to: 'b' });
+  await failed.sweep();
+  assert.deepEqual(failed.calls.moves, []);
+});
+
+test('a new session does not start on a default login that is used last, unless nothing else has room', async () => {
+  let accounts; const state = { autoSwitch: true, keepLast: [{ agent: 'codex', dir: '/h/.codex' }] };
+  const f = run(`${fnSource('isKeptLast')} ${constSource('folderKeptLast')} ${fnSource('homeForNewSession')}; homeForNewSession`,
+    { os: { homedir: () => '/h' }, agentHomesLib: { defaultHome: () => '/h/.codex' }, agentUsage, loadAccountsState: () => state, listAccounts: async () => ({ codex: accounts }) });
+  const mine = account('/h/.codex', ROOMY, { keepLast: true });
+  accounts = [mine, account('b', FULL), account('c', ROOMY)];
+  assert.equal(await f('codex -c model_reasoning_effort=high'), 'c');
+  assert.equal(await f('codex resume abc'), null, 'an old conversation is in its own folder');
+  assert.equal(await f('zsh'), null);
+  accounts = [mine, account('b', FULL)];
+  assert.equal(await f('codex'), null);
+  accounts = [mine, account('c', ROOMY)];
+  state.keepLast = [];
+  assert.equal(await f('codex'), null);
 });
 
 test('used last goes with the login, not the folder; a notice from before another login was signed in is dropped', () => {

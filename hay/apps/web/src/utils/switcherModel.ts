@@ -7,6 +7,8 @@ export type AgentHome = {
   isDefault: boolean;
   /** Who the root is logged in as, when the host could ask (null = unknown). */
   login?: { loggedIn: boolean; email: string | null } | null;
+  /** The default account, but used last: a new session goes to another with room unless this is chosen. */
+  keepLast?: boolean;
   /** The usage reading the host already has for it, if any (Settings → Agent accounts takes one). */
   usage?: { at: number; usage: AccountUsage } | null;
 };

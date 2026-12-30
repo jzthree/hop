@@ -7408,6 +7408,9 @@ function loadAccountsState() {
         // on otherwise. By login, not folder: the default Codex folder is
         // signed in to whatever the desktop app was last switched to.
         keepLast: Array.isArray(s?.keepLast) ? s.keepLast.filter((e) => e && typeof e.dir === 'string' && typeof e.agent === 'string') : [],
+        // Sessions their person put on an account by hand: internal name -> { dir, at }.
+        byHand: s?.byHand && typeof s.byHand === 'object' && !Array.isArray(s.byHand)
+            ? Object.fromEntries(Object.entries(s.byHand).filter(([, b]) => b && typeof b.dir === 'string' && Number.isFinite(b.at)).slice(-500)) : {},
         // Which login each folder was last seen with, and since when.
         logins: s?.logins && typeof s.logins === 'object' && !Array.isArray(s.logins) ? s.logins : {},
         creditRefs: Array.isArray(s?.creditRefs) ? s.creditRefs.filter((r) => r && Number.isFinite(r.at) && r.used) : [],
@@ -7782,6 +7785,41 @@ function isKeptLast(agent, a) {
     return loadAccountsState().keepLast.some((e) => e.agent === agent && (e.email && email
         ? e.email === email && !(e.org && org && e.org !== org)
         : e.dir === a.dir));
+}
+/** Its person chose this account for this session: hop does not take it off a login used last. */
+function noteAccountByHand(internalName, dir) {
+    const st = loadAccountsState();
+    st.byHand = { ...st.byHand };
+    delete st.byHand[internalName]; // the newest goes last
+    st.byHand[internalName] = { dir, at: Date.now() };
+    saveAccountsState();
+}
+/** Still so: the session is where they put it, and that folder holds the login it held then. */
+function chosenByHand(internalName, agent, dir) {
+    const st = loadAccountsState(), b = st.byHand?.[internalName];
+    return !!b && b.dir === dir && !(st.logins?.[`${agent}:${dir}`]?.since > b.at);
+}
+/** Whether a folder's login, as last seen, is one to be used last. */
+const folderKeptLast = (agent, dir) => isKeptLast(agent, { dir, login: loadAccountsState().logins?.[`${agent}:${dir}`] });
+/**
+ * The account a new session starts on when nobody chose one and the default
+ * folder's login is to be used last: the best other with room, or null (the
+ * default). Only for a new conversation: an old one is in its own folder.
+ */
+async function homeForNewSession(launchCmd) {
+    const words = String(launchCmd || '').trim().split(/\s+/), word = (words[0] || '').split('/').pop();
+    const agent = word === 'codex' ? 'codex' : /^claude/.test(word) ? 'claude' : null;
+    const old = agent === 'codex' ? /^(resume|fork)$/ : /^(-r|-c|--resume(=.*)?|--continue)$/;
+    if (!agent || words.some((w) => old.test(w))) return null;
+    const dir = agentHomesLib.defaultHome(agent, os.homedir());
+    if (!loadAccountsState().autoSwitch || !folderKeptLast(agent, dir)) return null;
+    try {
+        const accounts = (await listAccounts({ agents: [agent], cachedOnly: true }))[agent].map(agentUsage.planAccount);
+        const own = accounts.find((a) => a.dir === dir);
+        if (own?.keepLast !== true) return null;
+        const pick = agentUsage.pickTarget({ current: own, accounts, model: null });
+        return pick && !pick.last ? pick.account.dir : null;
+    } catch (e) { return null; }
 }
 /** A folder signed in to another login (or workspace) since it was last seen: a limit noted before was the old one's. */
 function noteFolderLogin(agent, a) {
@@ -8729,7 +8767,7 @@ async function runAccountSweep() {
         const accountsFor = async (agent, maxAgeMs) => {
             if (!accountsBy[agent]) {
                 const list = (await listAccounts({ agents: [agent], maxAgeMs }))[agent];
-                accountsBy[agent] = list.map((a) => ({ dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null, pooled: a.pooled !== false, spendFirst: a.spendFirst === true, keepLast: a.keepLast === true, usage: a.usage, usageAt: a.usageAt, lastResetAt: lastResetAt(a.dir) }));
+                accountsBy[agent] = list.map((a) => ({ ...agentUsage.planAccount(a), lastResetAt: lastResetAt(a.dir) }));
             }
             return accountsBy[agent];
         };
@@ -8957,11 +8995,12 @@ async function runAccountSweep() {
             const known = cachedAgentUsage(agent, homeDir);
             // A recent reading that shows no paid usage settles it; an older one is read again.
             const history = loadAccountsState().actions.filter((a) => a.session === entry.internalName);
-            // Put by hop on an account to be used last: off it once another has room.
-            const borrowed = loadAccountsState().keepLast.some((e) => e.agent === agent) && history.filter((a) => a.kind === 'move').pop()?.to === homeDir;
+            // On an account to be used last, not by its person's choice: off it once another has room.
+            const byHand = chosenByHand(entry.internalName, agent, homeDir);
+            const borrowed = !byHand && folderKeptLast(agent, homeDir);
             if (!borrowed && known && Date.now() - known.at < 5 * 60_000 && !agentUsage.onPaidUsage(known.usage, entry.agentModel || null)) continue;
             const accounts = await accountsFor(agent, 5 * 60_000);
-            const session = { model: entry.agentModel || null, homeDir };
+            const session = { model: entry.agentModel || null, homeDir, byHand };
             let plan = agentUsage.planForPaid({ session, accounts, history, now: Date.now(), rules: baseRules });
             const paid = plan.action === 'move' || plan.action === 'reset';
             if (!paid) plan = agentUsage.planOffLast({ session, accounts, history, now: Date.now(), rules: baseRules });
@@ -12653,10 +12692,7 @@ async function moveForMessage(session, entry, homeDir) {
     // Already stopped there: the sweep moves it, and has it finish what it was doing.
     if (agent === 'antigravity' && await agySessionLimitStop(session)) return false;
     if (agent === 'codex' && codexInGoalRun(entry)) return false;
-    const accounts = ((await listAccounts({ agents: [agent], maxAgeMs: 2 * 60_000 }))[agent] || []).map((a) => ({
-        dir: a.dir, label: a.label, loggedIn: a.login?.loggedIn === true, email: a.login?.email || null, org: a.login?.org || null,
-        pooled: a.pooled !== false, spendFirst: a.spendFirst === true, keepLast: a.keepLast === true, usage: a.usage, usageAt: a.usageAt
-    }));
+    const accounts = ((await listAccounts({ agents: [agent], maxAgeMs: 2 * 60_000 }))[agent] || []).map(agentUsage.planAccount);
     const plan = agentUsage.planBeforeDelivery({ session: { model, homeDir }, accounts, history: loadAccountsState().actions.filter((a) => a.session === session), now: Date.now() });
     if (plan.action !== 'move') return false;
     // A relaunch would lose what is typed in its box, or a turn just begun.
@@ -13474,7 +13510,7 @@ async function interruptForSwitch(internalName, agent, busy) {
     } finally { if (e) { try { closeTerminalApiEntry(e.id); } catch (err) { /* closed */ } } }
 }
 /** A session its person moves to another account, seen through like one the rotation moves. */
-async function switchAccountByHand(name, homeDir, { interrupt = false } = {}) {
+async function switchAccountByHand(name, homeDir, { interrupt = false, byPerson = interrupt } = {}) {
     const internalName = resolveSessionInternalName(name, name);
     const agent = internalName ? sessionAgentKind(internalName) : null;
     const shown = internalName ? getSessionDisplayName(internalName) || internalName : name;
@@ -13503,6 +13539,7 @@ async function switchAccountByHand(name, homeDir, { interrupt = false } = {}) {
     };
     // Stopped, then not moved: it goes on where it is.
     const moved = result.status === 200 && !!result.body?.restarted;
+    if (internalName && byPerson && (moved || (result.status === 200 && result.body?.unchanged))) noteAccountByHand(internalName, homeDir);
     if (!moved && cut?.stashed) await putDraftBack({}, internalName, agent, { text: cut.draft, how: 'stash' });
     if (!moved && !cut?.stopped) return result;
     // On record at once, so the account sweep does not act on the same stop.
@@ -21573,12 +21610,14 @@ happens until someone clicks it.
                             // The account it runs as: a chosen non-default
                             // root rides in the room's environment (and is
                             // remembered there for restore).
-                            const homeEnv = accountEnvForLaunch(launchCmd, typeof agentHome === 'string' ? agentHome : null);
+                            const chosenHome = typeof agentHome === 'string' && agentHome ? agentHome : null;
+                            const homeEnv = accountEnvForLaunch(launchCmd, chosenHome || await homeForNewSession(launchCmd));
                             if (homeEnv && homeEnv.error) {
                                 res.writeHead(400, { 'Content-Type': 'application/json' });
                                 res.end(JSON.stringify({ error: homeEnv.error }));
                                 return;
                             }
+                            if (chosenHome && resolveActor(req) !== 'agent') noteAccountByHand(internalName, chosenHome);
                             // (agy's account changes the command itself: a launcher runs it.)
                             const roomLaunch = homeEnv?.command || launchCmd;
                             await ensureExternalRuntimeSession(internalName, cwd, displayName, {
@@ -21861,7 +21900,9 @@ happens until someone clicks it.
                 // that list accounts say how full each is, and never wait
                 // on a CLI to do it.
                 const out = {};
-                for (const agent of Object.keys(homes)) out[agent] = homes[agent].map((h) => ({ ...h, usage: cachedAgentUsage(agent, h.dir) }));
+                for (const agent of Object.keys(homes)) out[agent] = homes[agent].map((h) => ({ ...h, usage: cachedAgentUsage(agent, h.dir),
+                    // A new session starts elsewhere unless this one is chosen (homeForNewSession).
+                    ...(h.isDefault && agent !== 'antigravity' && loadAccountsState().autoSwitch && isKeptLast(agent, h) ? { keepLast: true } : {}) }));
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));
             }).catch(() => {

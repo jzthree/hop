@@ -7,9 +7,11 @@ terminals, as an app of its own instead of a browser tab.
   The app's own are ⌘⌥N (new window), ⌘⇧W (close window), ⌘⇧R (reload),
   ⌘⌥= / ⌘⌥- / ⌘⌥0 (zoom), ⌃⌘F (full screen), ⌘Q.
 - **This Mac, directly.** It talks to this Mac's hop daemon on its loopback
-  port, never through the public tunnel, and signs itself in: the daemon
-  secret in `~/.hop2/.tunnel-state` mints a device session ("hop for Mac",
-  listed by `hop auth list`, kept in the Keychain). hop ▸ Connect to ▸
+  port, never through the public tunnel. You sign in with Touch ID (your
+  passkey for hop's public address, in the system's sign-in window) or with
+  your code, about once a month. The sign-in is listed by `hop auth list`
+  as "hop for Mac" and kept in the Keychain. Approvals that hop only takes
+  from you work in the app. hop ▸ Connect to ▸
   Another Machine… opens a remote hop with its own login instead.
 - **Sessions outlive it.** The daemon is its own process: quitting the app
   stops nothing. If hop is not running, the window offers to start it.

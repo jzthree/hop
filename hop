@@ -894,6 +894,8 @@ const keeperUpdate = require('./lib/keeper-update');
 const machines = require('./lib/machines').createMachines({ home: HOME_DIR, WebSocket, log: (m) => log(m, CYAN) });
 const sessionNamesLib = require('./lib/session-names');
 const partnersLib = require('./lib/partners');
+const appSignInLib = require('./lib/app-sign-in');
+const appSignIn = appSignInLib.createAppSignIn();
 const partnerRosterLib = require('./lib/partner-roster');
 const partners = partnersLib.createPartners({ home: HOME_DIR });
 /** This hop's public address and the name it gives itself to partners. */
@@ -991,7 +993,7 @@ function dropIfPartnerClosed(cb) {
     return true;
 }
 /** A partner's message into a session shared with it: queued like any other. */
-/** Signed in by a person, not with a token any program on this machine can mint (the Mac app's own sign-in is one). */
+/** Signed in by a person, not with a token any program on this machine can mint. */
 const signedInPerson = (auth) => auth.via === 'cookie' && auth.session?.via !== 'device-token';
 async function queuePartnerMessage(partner, target, fromName, text) {
     const { entry } = await sessionEntryAndPhase(target);
@@ -4128,25 +4130,25 @@ function requestHostname(req) {
 
 // Single-use, short-lived. A handoff grants exactly the access the requester
 // already had, on one specific hostname, once.
-const handoffTokens = new Map(); // token -> expiresAt
+const handoffTokens = new Map(); // token -> { until, via }
 const HANDOFF_TTL_MS = 60 * 1000;
 
-function mintHandoffToken() {
+function mintHandoffToken(via) {
     const nowMs = Date.now();
-    for (const [token, expiresAt] of handoffTokens) {
-        if (expiresAt < nowMs) handoffTokens.delete(token);
+    for (const [token, { until }] of handoffTokens) {
+        if (until < nowMs) handoffTokens.delete(token);
     }
     const token = crypto.randomBytes(32).toString('base64url');
-    handoffTokens.set(token, nowMs + HANDOFF_TTL_MS);
+    handoffTokens.set(token, { until: nowMs + HANDOFF_TTL_MS, via });
     return token;
 }
 
 function redeemHandoffToken(token) {
     const key = String(token || '');
-    const expiresAt = handoffTokens.get(key);
-    if (!expiresAt) return false;
+    const entry = handoffTokens.get(key);
+    if (!entry) return null;
     handoffTokens.delete(key);           // single use, even if expired
-    return expiresAt >= Date.now();
+    return entry.until >= Date.now() ? entry.via : null;
 }
 
 // The hostname that serves the public landing page: the custom domain itself.
@@ -18664,6 +18666,37 @@ function startAuthProxy(authEmitter) {
             return;
         }
 
+        // The Mac app's sign-in (lib/app-sign-in.js): its page, and the trade
+        // of the code that page hands the app, on this machine only.
+        if (parsedUrl.pathname === '/app-sign-in' && req.method === 'GET') {
+            const challenge = String(parsedUrl.query.challenge || '');
+            setNoCache(res);
+            if (!appSignIn.validChallenge(challenge)) {
+                res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(renderNoticePage('Start from the hop app', '<p>This page opens when you press Sign in in hop for Mac.</p>'));
+                return;
+            }
+            const ready = loadPasskeys().credentials.some((c) => c.rpID === passkeyRpInfo(req).rpID);
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "frame-ancestors 'none'" });
+            res.end(appSignInLib.page({ challenge, ready }));
+            return;
+        }
+        if (parsedUrl.pathname === '/api/app-sign-in' && req.method === 'POST') {
+            const body = await readRequestJson(req, 4096);
+            setNoCache(res);
+            if (!isDirectLoopbackRequest(req) || !appSignIn.redeem(body?.code, body?.verifier)) {
+                res.writeHead(401, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'That sign-in ran out. Try again' }));
+                return;
+            }
+            const made = authSessions.create({ via: 'passkey', label: String(body.label || '').slice(0, 80) || 'hop for Mac', ip: getClientIp(req), userAgent: req.headers['user-agent'] || null });
+            recordAuth(authEmitter);
+            log(`[auth] hop for Mac signed in: ${made.id}`, GREEN);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, token: made.token, expiresAt: made.expiresAt }));
+            return;
+        }
+
         // Where does this instance live now? Unauthenticated on purpose: a
         // client whose session has lapsed is exactly the one that needs to be
         // told, and the answer is a public DNS name, not a secret.
@@ -18704,7 +18737,8 @@ function startAuthProxy(authEmitter) {
                 res.end(JSON.stringify({ ok: false, error: 'No canonical host configured' }));
                 return;
             }
-            const token = mintHandoffToken();
+            // Asked for by a program, it stays a program's sign-in (see signedInPerson).
+            const token = mintHandoffToken(signedInPerson(auth) ? 'handoff' : 'device-token');
             setNoCache(res);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
@@ -18732,14 +18766,15 @@ function startAuthProxy(authEmitter) {
             // Only the canonical hostname may redeem. Another user's subdomain
             // is a different daemon with a different token store, so this is
             // belt and braces — but it states the intent.
-            if (!canonicalHost || host !== canonicalHost || !redeemHandoffToken(parsedUrl.query.token)) {
+            const via = canonicalHost && host === canonicalHost ? redeemHandoffToken(parsedUrl.query.token) : null;
+            if (!via) {
                 res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
                 res.end(renderNoticePage('That sign-in link did not work', `
                     <p>It may have already been used, or it expired — they are good for a minute.</p>
                     <p><a href="/">Sign in here instead</a>.</p>`));
                 return;
             }
-            issueAuthSession(req, res, 'handoff');
+            issueAuthSession(req, res, via);
             recordAuth(authEmitter);
             // Keep the token out of the Referer of whatever loads next.
             res.writeHead(302, { Location: '/', 'Referrer-Policy': 'no-referrer' });
@@ -18763,16 +18798,18 @@ function startAuthProxy(authEmitter) {
                         respond(200, { ok: false, error: `No passkeys enrolled for ${rp.rpID}` });
                         return;
                     }
+                    // For the Mac app: a fingerprint or password every time, not a mere press.
+                    const app = appSignIn.validChallenge((await readRequestJson(req))?.app);
                     const { generateAuthenticationOptions } = await loadWebauthn();
                     const options = await generateAuthenticationOptions({
                         rpID: rp.rpID,
-                        userVerification: 'preferred',
+                        userVerification: app ? 'required' : 'preferred',
                         allowCredentials: creds.map((c) => ({
                             id: c.id,
                             transports: Array.isArray(c.transports) && c.transports.length ? c.transports : undefined
                         }))
                     });
-                    respond(200, { ok: true, token: putPasskeyChallenge('login', rp.rpID, options.challenge), options });
+                    respond(200, { ok: true, token: putPasskeyChallenge(app ? 'app' : 'login', rp.rpID, options.challenge), options });
                     return;
                 }
                 // Unauthenticated: verify assertion → mint the session cookie.
@@ -18783,7 +18820,8 @@ function startAuthProxy(authEmitter) {
                         return;
                     }
                     const body = await readRequestJson(req);
-                    const challenge = body ? takePasskeyChallenge(body.token, 'login') : null;
+                    const app = appSignIn.validChallenge(body?.app) ? body.app : null;
+                    const challenge = body ? takePasskeyChallenge(body.token, app ? 'app' : 'login') : null;
                     const store = loadPasskeys();
                     const cred = body?.response?.id
                         ? store.credentials.find((c) => c.id === body.response.id && c.rpID === rp.rpID)
@@ -18807,7 +18845,7 @@ function startAuthProxy(authEmitter) {
                                 counter: Number(cred.counter) || 0,
                                 transports: cred.transports
                             },
-                            requireUserVerification: false
+                            requireUserVerification: !!app
                         });
                     } catch (e) {
                         verification = null;
@@ -18821,6 +18859,8 @@ function startAuthProxy(authEmitter) {
                     cred.lastUsedAt = new Date().toISOString();
                     savePasskeys(store);
                     resetFailure(ip);
+                    // The app gets a code to trade; the window it was given in stays as it was.
+                    if (app) { respond(200, { ok: true, next: appSignIn.grant(app) }); return; }
                     issueAuthSession(req, res, 'passkey');                    recordAuth(authEmitter);                    respond(200, { ok: true });
                     return;
                 }

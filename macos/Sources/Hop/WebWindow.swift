@@ -163,9 +163,11 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Log.note("loaded \(webView.url?.absoluteString ?? "-")")
-        // hop's own login page, on this Mac's hop: the app lost its login.
-        if webView.title == "Verify Identity", webView.url?.host == "127.0.0.1" {
-            (NSApp.delegate as? AppDelegate)?.landedOnLoginPage()
+        if webView.url?.host == "127.0.0.1", let d = LocalDaemon.read(), webView.url?.port == d.port {
+            // (Asked of the page: webView.title can still be the last page's here.)
+            webView.evaluateJavaScript("document.title") { title, _ in
+                (NSApp.delegate as? AppDelegate)?.loadedLocalPage(login: title as? String == "Verify Identity")
+            }
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -294,6 +296,10 @@ final class HopMessages: NSObject, WKScriptMessageHandler {
             HopTheme.set(m["mode"] as? String)
         case "start-daemon":
             (NSApp.delegate as? AppDelegate)?.startLocalDaemon()
+        case "sign-in":
+            (NSApp.delegate as? AppDelegate)?.signInWithPasskey()
+        case "sign-in-code":
+            (NSApp.delegate as? AppDelegate)?.signInWithCode()
         case "retry":
             (NSApp.delegate as? AppDelegate)?.connect()
         case "usage-refresh":

@@ -5,9 +5,8 @@ import Security
 //
 // "This Mac" (the default) is the hop daemon on this machine, reached on
 // its own loopback port — never through the public tunnel, so typing does
-// not make a round trip through the internet. The app signs itself in the
-// way the hop CLI does: the daemon secret in ~/.hop2/.tunnel-state lets it
-// mint a device session ("hop for Mac"), kept in the Keychain and set as
+// not make a round trip through the internet. You sign in once with Touch ID
+// (SignIn.swift) or a code; the sign-in is kept in the Keychain and set as
 // the login cookie. A remote hop (e.g. https://hop.example.org) is used like
 // a browser would: its own login page, its cookie kept by the web view.
 
@@ -68,9 +67,8 @@ struct LocalDaemon {
 
     enum TokenCheck { case ok, rejected, unreachable }
 
-    /// Does this device token still open hop — and if not, did hop say no,
-    /// or not answer (still starting after a restart)? Only a "no" is a
-    /// reason to mint a new one.
+    /// Does this sign-in still open hop — and if not, did hop say no, or not
+    /// answer (still starting after a restart)?
     func check(_ token: String) async -> TokenCheck {
         var req = URLRequest(url: base.appendingPathComponent("api/auth"))
         req.timeoutInterval = 4
@@ -85,69 +83,77 @@ struct LocalDaemon {
         }
     }
 
-    /// A new device session for this app, minted with the daemon secret (as `hop auth token` does).
-    func mintToken() async -> String? {
-        var req = URLRequest(url: base.appendingPathComponent("api/auth/sessions/token"))
+    /// A code from the sign-in window (SignIn.swift), for this app's own sign-in.
+    func trade(code: String, secret: String) async -> String? {
+        var req = URLRequest(url: base.appendingPathComponent("api/app-sign-in"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 6
-        req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("cli", forHTTPHeaderField: "x-hop-via")
         req.httpShouldHandleCookies = false
-        let host = Host.current().localizedName ?? "Mac"
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["label": "hop for Mac · \(host)"])
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let token = obj["token"] as? String else { return nil }
-        return token
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["code": code, "verifier": secret, "label": "hop for Mac · \(Host.current().localizedName ?? "Mac")"])
+        guard let (data, resp) = try? await URLSession.shared.data(for: req), (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["token"] as? String
     }
 
-    /// A working token: the Keychain's if hop still takes it, else a new
-    /// one. Patient with a hop that is still coming up (right after a
-    /// restart it answers /health before it answers sign-ins): it retries
-    /// for a while instead of falling through to the login page.
-    func signIn(attempts: Int = 20) async -> String? {
+    /// End a sign-in on hop's side too, not only forget it here.
+    func signOut(_ token: String) async {
+        var req = URLRequest(url: base.appendingPathComponent("api/logout"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 6
+        req.httpShouldHandleCookies = false
+        req.setValue("tunnel_session=\(token)", forHTTPHeaderField: "Cookie")
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    enum Saved { case ok(String), none, unreachable }
+
+    /// The sign-in kept from last time, if hop still takes it. Patient with a
+    /// hop that is still coming up (right after a restart it answers /health
+    /// before it answers sign-ins): only a "no" means signing in again.
+    func savedSignIn(attempts: Int = 20) async -> Saved {
+        guard let saved = Keychain.read() else { return .none }
         var daemon = self
         for attempt in 0..<attempts {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                // A restart writes a new secret (and maybe a port): read it again.
-                if let fresh = LocalDaemon.read() { daemon = fresh }
+                if let fresh = LocalDaemon.read() { daemon = fresh } // (maybe another port)
             }
-            if let saved = Keychain.read() {
-                let verdict = await daemon.check(saved)
-                Log.note("sign-in attempt \(attempt + 1): saved login \(verdict)")
-                switch verdict {
-                case .ok: return saved
-                case .unreachable: continue
-                case .rejected: break
-                }
-            }
-            let minted = await daemon.mintToken()
-            Log.note("sign-in attempt \(attempt + 1): new login \(minted == nil ? "refused" : "minted")")
-            if let fresh = minted {
-                Keychain.write(fresh)
-                return fresh
+            let verdict = await daemon.check(saved)
+            Log.note("sign-in attempt \(attempt + 1): saved login \(verdict)")
+            switch verdict {
+            case .ok: return .ok(saved)
+            case .rejected: Keychain.clear(); return .none
+            case .unreachable: continue
             }
         }
-        return nil
+        return .unreachable
     }
 }
 
-/// The app's device token, in the login Keychain (never on disk in the clear).
+/// The app's sign-in, in the login Keychain (never on disk in the clear).
 enum Keychain {
     private static let service = "hop for Mac"
-    private static let account = "local-device-token"
+    private static let account = "local-sign-in"
+    /// What the app gave itself before it asked its person to sign in.
+    private static let oldAccount = "local-device-token"
 
-    private static var query: [String: Any] {
+    private static func item(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account]
     }
+    private static var query: [String: Any] { item(account) }
 
-    static func read() -> String? {
-        var q = query
+    static func read() -> String? { read(query) }
+    /// The old one, taken out: to be ended once there is a real sign-in.
+    static func takeOld() -> String? {
+        let q = item(oldAccount), token = read(q)
+        SecItemDelete(q as CFDictionary)
+        return token
+    }
+    private static func read(_ item: [String: Any]) -> String? {
+        var q = item
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -167,7 +173,7 @@ enum Keychain {
 }
 
 /// The app's sign-in to this Mac's hop, as hop itself sets it: HttpOnly, so
-/// no page's script reads the device token (a cookie for 127.0.0.1 goes to
+/// no page's script reads it (a cookie for 127.0.0.1 goes to
 /// every page there, hop port apps included), and SameSite=Lax.
 enum SessionCookie {
     static func make(_ token: String) -> HTTPCookie {
@@ -177,6 +183,17 @@ enum SessionCookie {
             HTTPCookiePropertyKey("HttpOnly"): "TRUE",
             .sameSitePolicy: HTTPCookieStringPolicy.sameSiteLax
         ])!
+    }
+}
+
+extension SessionCookie {
+    static let name = "tunnel_session"
+    @MainActor static func inPages() async -> HTTPCookie? {
+        await WebWindowController.dataStore.httpCookieStore.allCookies().first { $0.name == name && $0.domain == "127.0.0.1" }
+    }
+    @MainActor static func set(_ token: String) async { await WebWindowController.dataStore.httpCookieStore.setCookie(make(token)) }
+    @MainActor static func clear() async {
+        if let c = await inPages() { await WebWindowController.dataStore.httpCookieStore.deleteCookie(c) }
     }
 }
 

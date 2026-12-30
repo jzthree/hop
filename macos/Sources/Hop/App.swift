@@ -3,7 +3,7 @@ import ServiceManagement
 import WebKit
 
 // hop for Mac. The window is hop's web app; this is everything around it:
-// connecting (to this Mac's daemon, signed in on its own, or to a remote
+// connecting (to this Mac's daemon, or to a remote
 // hop), the menus — kept to what an app must own, so ⌘K, ⌘N, ⌘T, ⌘1… reach
 // hop instead of a browser — reopening, and opening at login. Quitting the
 // app never stops a session: the daemon is its own process.
@@ -108,11 +108,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 Log.note("hop is up on port \(daemon.port); signing in")
-                guard let token = await daemon.signIn() else {
+                switch await daemon.savedSignIn() {
+                case .unreachable:
                     showPage(Pages.cannotSignIn())
                     return
+                case .none:
+                    // Whatever sign-in the pages still hold is not this person's.
+                    await SessionCookie.clear()
+                    askToSignIn(daemon)
+                    return
+                case .ok(let token):
+                    await SessionCookie.set(token)
                 }
-                await WebWindowController.dataStore.httpCookieStore.setCookie(SessionCookie.make(token))
+                signingIn = false
                 base = LocalDaemon.read()?.base ?? daemon.base
                 show(base!, reload: reload)
                 watchLocalPort()
@@ -130,8 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, ServerChoice.current == .local, let base = self.base,
                   let now = LocalDaemon.read(), now.port != base.port else { return }
             Task { @MainActor in
-                guard await now.isUp(), let token = await now.signIn() else { return }
-                await WebWindowController.dataStore.httpCookieStore.setCookie(SessionCookie.make(token))
+                guard await now.isUp(), case .ok(let token) = await now.savedSignIn() else { return }
+                await SessionCookie.set(token)
                 self.base = now.base
                 for w in self.windows {
                     var parts = URLComponents(url: w.webView.url ?? now.base, resolvingAgainstBaseURL: false) ?? URLComponents()
@@ -176,15 +184,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The app never needs hop's login page for this Mac (it signs itself
-    /// in). Landing there means its login was lost: sign in again, once a
-    /// minute at most, and reload.
-    private var lastRecovery = Date.distantPast
-    func landedOnLoginPage() {
-        guard ServerChoice.current == .local, Date().timeIntervalSince(lastRecovery) > 60 else { return }
-        lastRecovery = Date()
-        Log.note("on hop's login page — signing this Mac in again")
+    // MARK: - Signing in
+
+    /// The sign-in page, or hop's own login page for a code, is up.
+    private var signingIn = false
+    /// Where the window was when its sign-in ended.
+    private var returnTo: URL?
+
+    private func askToSignIn(_ daemon: LocalDaemon, error: String? = nil) {
+        if !signingIn, let u = windows.first?.webView.url, u.host == "127.0.0.1" { returnTo = u }
+        signingIn = true
+        showPage(Pages.signIn(touchID: daemon.publicURL != nil, error: error))
+    }
+
+    func signInWithPasskey() {
+        guard ServerChoice.current == .local, let daemon = LocalDaemon.read(), let pub = daemon.publicURL else { connect(); return }
+        Task { @MainActor in
+            switch await SignIn.shared.run(at: pub, daemon: daemon, over: windows.first?.window) {
+            case .ok(let token): await signedIn(token)
+            case .cancelled: askToSignIn(daemon)
+            case .failed(let why): askToSignIn(daemon, error: why)
+            }
+        }
+    }
+
+    /// hop's own login page, in the window (password and code).
+    func signInWithCode() {
+        guard ServerChoice.current == .local, let daemon = LocalDaemon.read(), let w = windows.first else { connect(); return }
+        base = daemon.base
+        w.retarget(origin: daemon.base)
+        w.load(daemon.base)
+    }
+
+    @MainActor private func signedIn(_ token: String) async {
+        Keychain.write(token)
+        if let old = Keychain.takeOld() { await LocalDaemon.read()?.signOut(old) }
+        Log.note("signed in")
+        await SessionCookie.set(token)
+        for w in windows.dropFirst() { w.webView.reload() }
         connect(reload: true)
+    }
+
+    /// One of hop's pages for this Mac loaded. Its login page: the sign-in
+    /// ran out, unless its person is typing a code there. Another page, just
+    /// after that: the code was right, and the page's sign-in is the app's.
+    private var lastRecovery = Date.distantPast
+    func loadedLocalPage(login: Bool) {
+        guard ServerChoice.current == .local else { return }
+        if login {
+            guard !signingIn, Date().timeIntervalSince(lastRecovery) > 60 else { return }
+            lastRecovery = Date()
+            Log.note("on hop's login page: signed out")
+            connect(reload: true)
+        } else if signingIn {
+            Task { @MainActor in
+                guard signingIn, let token = await SessionCookie.inPages()?.value, let d = LocalDaemon.read(), await d.check(token) == .ok else { return }
+                signingIn = false
+                await signedIn(token)
+            }
+        }
     }
 
     private func show(_ url: URL, reload: Bool = false) {
@@ -213,7 +271,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // now. Without this, loading hop counted as leaving for another
             // site — it opened hop's login page in the browser instead.
             w.retarget(origin: url)
-            if reload || w.webView.url?.host != url.host || w.webView.url?.port != url.port || w.webView.url?.scheme == nil { w.load(url) }
+            let back = returnTo
+            returnTo = nil
+            if let back, var parts = URLComponents(url: back, resolvingAgainstBaseURL: false) {
+                parts.port = url.port
+                w.load(parts.url ?? url)
+            } else if reload || w.webView.url?.host != url.host || w.webView.url?.port != url.port || w.webView.url?.scheme == nil { w.load(url) }
             w.showWindow(nil)
             w.window?.makeKeyAndOrderFront(nil)
         } else {
@@ -283,8 +346,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func signOutLocal(_ sender: Any?) {
-        Keychain.clear()
-        connect()
+        Task { @MainActor in
+            if let token = Keychain.read() { await LocalDaemon.read()?.signOut(token) }
+            Keychain.clear()
+            connect()
+        }
     }
 
     @objc func toggleOpenAtLogin(_ sender: NSMenuItem) {
@@ -425,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item("This Mac", #selector(connectLocal(_:)), target: self),
                 item("Another Machine…", #selector(connectRemote(_:)), target: self)
             ]),
-            item("Sign This Mac In Again", #selector(signOutLocal(_:)), target: self),
+            item("Sign Out on This Mac", #selector(signOutLocal(_:)), target: self),
             openAtLogin,
             usageInMenuBar,
             popUpViews,
@@ -523,8 +589,16 @@ enum Pages {
     static func starting() -> String {
         page("Starting hop…", "Bringing your sessions back. This takes a few seconds.", "")
     }
+    static func signIn(touchID: Bool, error: String? = nil) -> String {
+        let why = (error.map { $0.replacingOccurrences(of: "<", with: "&lt;") + "<br>" } ?? "")
+        return touchID
+            ? page("Sign in to hop", why + "Once a month, so that hop knows it's you when you approve something here.",
+                   "<button onclick=\"post('sign-in')\">Sign in with Touch ID</button><button class=quiet onclick=\"post('sign-in-code')\">Use a code instead</button>")
+            : page("Sign in to hop", why + "Touch ID needs hop's public address, which isn't connected right now.",
+                   "<button onclick=\"post('sign-in-code')\">Use a code</button><button class=quiet onclick=\"post('retry')\">Try again</button>")
+    }
     static func cannotSignIn() -> String {
-        page("Couldn't sign in to hop", "hop is running, but it didn't accept this app. Run <code>hop status</code> in a terminal, then try again.",
+        page("hop isn't answering", "It is running, but didn't answer this app. Run <code>hop status</code> in a terminal, then try again.",
              "<button onclick=\"post('retry')\">Try again</button>")
     }
 }

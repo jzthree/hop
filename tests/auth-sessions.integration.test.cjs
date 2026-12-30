@@ -428,3 +428,52 @@ test('partners: sealed messages only; pairing, sharing and first messages need s
   }
   await post('/api/sessions/delete', { internalName: id, name: 'zz-poster' }, person);
 });
+
+test('the Mac app signs in with a passkey, and is then its person', async (t) => {
+  const d = new Daemon({ HOP_ALLOW_TOTP_ONLY: '1' });
+  await d.start();
+  t.after(() => d.stop());
+  const port = d.state.port, crypto = require('node:crypto'), sha = (b) => crypto.createHash('sha256').update(b).digest();
+  const headers = { Host: `localhost:${port}` };
+  const post = (p, body, h = headers) => request(port, { method: 'POST', path: p, body, headers: h });
+  // A passkey on this hop, its private half here.
+  const key = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = key.publicKey.export({ format: 'jwk' });
+  const cose = Buffer.concat([Buffer.from('a5010203262001215820', 'hex'), Buffer.from(x, 'base64url'), Buffer.from('225820', 'hex'), Buffer.from(y, 'base64url')]);
+  const id = crypto.randomBytes(16).toString('base64url');
+  await fs.writeFile(path.join(d.home, '.passkeys.json'), JSON.stringify({ userId: 'dQ', credentials: [{ id, publicKey: cose.toString('base64url'), counter: 0, rpID: 'localhost' }] }));
+  const give = (challenge, flags) => {
+    const authData = Buffer.concat([sha('localhost'), Buffer.from([flags]), Buffer.alloc(4)]);
+    const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin: `http://localhost:${port}`, crossOrigin: false }));
+    return { id, rawId: id, type: 'public-key', clientExtensionResults: {}, response: {
+      clientDataJSON: client.toString('base64url'), authenticatorData: authData.toString('base64url'),
+      signature: crypto.sign('sha256', Buffer.concat([authData, sha(client)]), key.privateKey).toString('base64url') } };
+  };
+  const secret = crypto.randomBytes(32).toString('base64url'), app = sha(secret).toString('base64url');
+
+  assert.equal((await request(port, { path: '/app-sign-in?challenge=x', headers })).status, 400);
+  assert.equal((await request(port, { path: `/app-sign-in?challenge=${app}`, headers })).status, 200);
+  const ask = async (body) => (await post('/api/passkeys/login-options', body)).data;
+  let o = await ask({ app });
+  assert.equal(o.options.userVerification, 'required');
+  // A key merely touched is not enough, and an ordinary sign-in's question is not the app's.
+  assert.equal((await post('/api/passkeys/login', { app, token: o.token, response: give(o.options.challenge, 1) })).status, 401);
+  o = await ask({});
+  assert.equal((await post('/api/passkeys/login', { app, token: o.token, response: give(o.options.challenge, 5) })).status, 401);
+  o = await ask({ app });
+  const given = await post('/api/passkeys/login', { app, token: o.token, response: give(o.options.challenge, 5) });
+  assert.equal(given.status, 200, JSON.stringify(given.data));
+  assert.equal(given.headers['set-cookie'], undefined, 'the window it was given in is not signed in');
+  const code = new URL(given.data.next).searchParams.get('code');
+  assert.equal((await post('/api/app-sign-in', { code, verifier: secret }, { ...headers, 'x-forwarded-for': '203.0.113.9' })).status, 401, 'not from outside');
+  const made = await post('/api/app-sign-in', { code, verifier: secret, label: 'zz-app' });
+  assert.equal(made.status, 200, JSON.stringify(made.data));
+  assert.equal((await post('/api/app-sign-in', { code, verifier: secret })).status, 401, 'once');
+  const canAnswer = async (h) => (await request(port, { path: '/api/partners/approvals', headers: h })).data.canAnswer;
+  assert.equal(await canAnswer({ Cookie: `${COOKIE}=${made.data.token}` }), true);
+  // The browser's own passkey sign-in is as it was.
+  o = await ask(undefined);
+  const web = await post('/api/passkeys/login', { token: o.token, response: give(o.options.challenge, 1) });
+  assert.equal(web.status, 200, JSON.stringify(web.data));
+  assert.equal(await canAnswer({ Cookie: `${COOKIE}=${cookieValue(web.headers['set-cookie']).value}` }), true);
+});

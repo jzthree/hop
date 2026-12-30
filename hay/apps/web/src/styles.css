@@ -8750,7 +8750,7 @@ a.session-badge:hover { text-decoration: underline; }
   border-radius: 6px;
 }
 .chat-view .prose-code pre { flex: 1; min-width: 0; border: 0; background: none; padding: 9px 14px;
-  font: var(--chat-secondary)/1.5 var(--font-terminal); white-space: pre-wrap; overflow-wrap: anywhere; }
+  font: var(--chat-size)/1.4 var(--font-terminal); white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-view .prose-code .prose-copy { position: static; flex: none; margin: 5px 6px; opacity: 1; border-color: transparent; background: none; font-weight: 500; font-size: 12px; }
 .chat-view .prose-code .prose-copy:hover { color: var(--ink); background: var(--chat-hover); }
 .chat-assistant-body > :first-child { margin-top: 0; }
@@ -8908,7 +8908,7 @@ a.session-badge:hover { text-decoration: underline; }
   font: 500 12px/1.2 var(--font-mono);
   color: var(--ink-muted);
 }
-.chat-diff-body { padding: 8px 0; font: var(--chat-secondary)/1.5 var(--font-terminal); overflow: auto; max-height: 280px; tab-size: 4; }
+.chat-diff-body { padding: 8px 0; font: var(--chat-size)/1.4 var(--font-terminal); overflow: auto; max-height: 280px; tab-size: 4; }
 .chat-diff-line { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-diff .chat-fold-btn { margin: 0; width: 100%; padding: 9px; }
 .chat-diff .chat-fold-btn:hover { background: var(--chat-hover); text-decoration: none; }

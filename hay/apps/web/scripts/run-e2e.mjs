@@ -68,7 +68,8 @@ const checkChat = async (browser) => {
     { id: "question", kind: "user", at: 0, text: "Compare runs" },
     { id: "edit", kind: "tool", at: 0, name: "apply_patch", category: "edit", label: "Edit src/report.ts",
       status: "done", diff: { path: "src/report.ts", patch: "@@ -1 +1 @@\n-old name\n+new name\n" + " context".repeat(650) } },
-    { id: "result", kind: "assistant", at: 0, markdown: "| Build | Time |\n|---|---|\n| Warm | **124 ms** |\n\n" + report }
+    { id: "result", kind: "assistant", at: 0, markdown: "| Build | Time |\n|---|---|\n| Warm | **124 ms** |\n\n" + report +
+      "\n\n```sh\ncat report.txt\n```" }
   ];
   await page.addInitScript(() => {
     window.__HOP_SESSION__ = { room: "chat-test", name: "Reader", wsUrl: "/ws" };
@@ -146,6 +147,7 @@ const checkChat = async (browser) => {
   assert.equal(await draft.inputValue(), "Unsent draft");
   await page.getByRole("heading", { name: "Run 6" }).waitFor();
   assert.equal(await page.locator(".chat-assistant-body").evaluate(el => getComputedStyle(el).fontSize), "13px");
+  assert.equal(await page.locator(".chat-assistant-body pre code").evaluate(el => getComputedStyle(el).fontSize), "13px");
   await page.setViewportSize({ width: 390, height: 720 });
   await page.getByRole("radio", { name: "Edits" }).click();
   const edit = page.getByRole("button", { name: "Edit src/report.ts" });

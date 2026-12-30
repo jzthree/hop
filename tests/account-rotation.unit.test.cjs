@@ -102,6 +102,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
   const env = run(`let shuttingDown = false; const CYAN = '', YELLOW = '', DIM = ''; ${liveRe[0]}
     const ACCOUNT_SWEEP_STUCK_MS = 600000;
     let accountSweepBusy = false, accountSweepStartedAt = 0, accountSweepGen = 0, accountWaiting = [];
+    const lastAccountStays = new Map();
     ${fnSource('isKeptLast')} ${fnSource('chosenByHand')} ${constSource('folderKeptLast')}
     ${fnSource('carryOutReset')}
     const AGENT_BIN = { codex: 'codex' };

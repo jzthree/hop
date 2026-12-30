@@ -8668,6 +8668,7 @@ async function carryOutReset({ entry, name, agent, homeDir, plan, why, stopped }
     }
     return true;
 }
+const lastAccountStays = new Map(); // session -> why it was not moved off, as last logged
 async function runAccountSweep() {
     if (shuttingDown) return;
     if (!loadAccountsState().autoSwitch) { accountWaiting = []; return; }
@@ -9004,11 +9005,20 @@ async function runAccountSweep() {
             let plan = agentUsage.planForPaid({ session, accounts, history, now: Date.now(), rules: baseRules });
             const paid = plan.action === 'move' || plan.action === 'reset';
             if (!paid) plan = agentUsage.planOffLast({ session, accounts, history, now: Date.now(), rules: baseRules });
-            if (plan.action !== 'move' && plan.action !== 'reset') continue;
-            if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) continue;
-            const box = await readRoomComposer(entry.internalName, agent);
-            if (!box || !box.state?.found || !box.state.isEmpty || box.working) continue;
             const name = entry.displayName || entry.internalName;
+            // Why one stays on an account it should leave: said once, not at every sweep.
+            const stays = (reason) => {
+                if (lastAccountStays.get(entry.internalName) === reason) return;
+                lastAccountStays.set(entry.internalName, reason);
+                if (borrowed) log(`[account] ${name}: stays for now on an account used last: ${reason}`, DIM);
+            };
+            if (plan.action !== 'move' && plan.action !== 'reset') { stays(plan.reason || 'nothing to do'); continue; }
+            if (Date.now() - (Number(entry.lastActivityAt) || 0) < 60_000) { stays('its screen changed within the minute'); continue; }
+            const box = await readRoomComposer(entry.internalName, agent);
+            if (!box || !box.state?.found) { stays('its input box cannot be seen'); continue; }
+            if (box.working) { stays('it is working'); continue; }
+            if (!box.state.isEmpty) { stays('something is typed in its box'); continue; }
+            lastAccountStays.delete(entry.internalName);
             const own = accounts.find((a) => a.dir === homeDir);
             const why = paid ? `its account (${own?.label || path.basename(homeDir)}) is past its limit and was spending paid usage` : `its account (${own?.label || path.basename(homeDir)}) is used last, and another has room again`;
             if (plan.action === 'reset') await carryOutReset({ entry, name, agent, homeDir, plan, why, stopped: false });

@@ -914,6 +914,7 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
         shared: () => partners.sharedFor(partner),
         snapshot: listAllSessionEntriesRuntimeFirst,
         phases: agentPhaseFieldsForAll,
+        asking: async (e) => !!await sessionChat.pendingChatAsk(askOf(e.internalName), readSessionActivity(e.internalName), () => readRoomComposer(e.internalName, e.agent)),
         describe: (id) => {
             const cfg = getEffectiveSessionConfig(id);
             if (!cfg) return null;
@@ -28142,13 +28143,13 @@ async function main() {
                 const r = await callLocalApi(state, `/api/partners/sessions?partner=${encodeURIComponent(p.name)}`, 'GET');
                 for (const x of r?.data?.sessions || []) {
                     if (!all && x.presence === 'offline') continue;
-                    rows.push({ name: `${p.name}/${x.name}`, partner: p.name, presence: x.presence || 'free', agent: x.agent || null, about: x.about || '', agentsMayMessage: true });
+                    rows.push({ name: `${p.name}/${x.name}`, partner: p.name, presence: x.waiting ? 'needs-user' : x.presence || 'free', agent: x.agent || null, about: x.about || '', agentsMayMessage: true });
                 }
             }
         } catch (e) { /* a partner that does not answer shows nothing */ }
         if (asJson) { console.log(JSON.stringify(rows, null, 2)); process.exit(0); }
         if (!rows.length) { log(all ? 'No sessions.' : 'No agents running. (hop who --all lists every session.)', DIM); process.exit(0); }
-        const label = { free: `${GREEN}● free      ${RESET}`, busy: `${YELLOW}◐ busy      ${RESET}`, 'needs-user': `${MAGENTA}! needs user${RESET}`, shell: `${DIM}○ shell     ${RESET}`, offline: `${DIM}○ offline   ${RESET}` };
+        const label = { free: `${GREEN}● idle      ${RESET}`, busy: `${YELLOW}◐ busy      ${RESET}`, 'needs-user': `${MAGENTA}! needs user${RESET}`, shell: `${DIM}○ shell     ${RESET}`, offline: `${DIM}○ offline   ${RESET}` };
         const width = Math.min(28, Math.max(...rows.map((r) => String(r.name).length)));
         for (const r of rows) {
             const where = r.cwd ? (r.cwd === home ? '~' : r.cwd.startsWith(`${home}/`) ? `~${r.cwd.slice(home.length)}` : r.cwd) : '';

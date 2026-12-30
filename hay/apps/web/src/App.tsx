@@ -16,6 +16,7 @@ import { installTypeAhead, type TypeAheadLayer } from "./utils/typeAheadLayer";
 import { attachScrollFlywheel, batchWheelInput } from "./utils/scrollFlywheel";
 import { collectTerminalMatches, selectTerminalMatch } from "./utils/terminalSearch";
 import { createVoiceHold, speechRecognitionCtor } from "./utils/voiceHold";
+import { HopMark } from "./components/HopMark";
 import { carryDraft } from "./utils/chatDraft";
 import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
@@ -5852,11 +5853,9 @@ const App = () => {
         </>) : (
         <div className="brand">
           <div>
-            {/* Wordmark only — no mascot tile. The cursor block is the one
-                signature detail: terminal-native, quiet, unmistakable. */}
             <p className="brand-title">
+              <HopMark />
               {isEmbeddedInHop() ? "hop" : "hay"}
-              <span className="brand-cursor" aria-hidden="true" />
             </p>
             <p className="brand-subtitle">
               {isEmbeddedInHop() ? "terminals for humans and agents." : "Collaborative terminal sharing for Hop."}

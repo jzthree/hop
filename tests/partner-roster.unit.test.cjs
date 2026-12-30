@@ -76,8 +76,11 @@ test('one outgoing roster uses one runtime list and checks only shared live sess
             assert.ok(active.every(e => e.live && e.internalName !== 'unshared'));
             return new Map([['s1', { agentPhase: 'working' }]]);
         },
+        asking: async e => { assert.notEqual(e.internalName, 's1', 'one at work is not asked about'); if (e.internalName === 's4') throw new Error('unreadable'); return e.internalName === 's3'; },
         describe: id => ({ name: id, agent: 'codex' })
     });
+    assert.deepEqual(rows.filter(r => r.waiting).map(r => [r.name, r.presence]), [['s3', 'free']]);
+    assert.deepEqual(clean([rows[3], { ...rows[1], waiting: true }]).map(r => r.waiting), [true, undefined]);
     assert.equal(lists, 1);
     assert.equal(checks, 1);
     assert.deepEqual(rows.map(r => r.name), shares.map(s => s.internalName));

@@ -7,7 +7,7 @@ import type { SwitcherSession } from "./switcherModel";
 
 export type PartnerSession = {
   name: string; about: string; agent: "claude" | "codex" | "antigravity" | null;
-  running: boolean; presence: "free" | "busy" | "offline"; view?: boolean; folderId?: string | null;
+  running: boolean; presence: "free" | "busy" | "offline"; waiting?: boolean; view?: boolean; folderId?: string | null;
 };
 export type Partner = {
   name: string; paired: boolean; paused: boolean;

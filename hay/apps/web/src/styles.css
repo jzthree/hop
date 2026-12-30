@@ -187,24 +187,7 @@ body {
   align-items: center;
 }
 
-/* The wordmark's cursor block — a terminal caret, gently blinking. */
-.brand-cursor {
-  display: inline-block;
-  width: 0.52em;
-  height: 1.05em;
-  margin-left: 0.22em;
-  background: var(--accent);
-  animation: brand-cursor-blink 2.4s steps(1) infinite;
-}
-
-@keyframes brand-cursor-blink {
-  0%, 62% { opacity: 1; }
-  63%, 100% { opacity: 0.15; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .brand-cursor { animation: none; }
-}
+.brand-mark { flex: none; margin-right: 0.45em; }
 
 .brand-subtitle {
   margin: 2px 0 0;

@@ -270,11 +270,11 @@ Other sessions run agents too (Claude, Codex, Antigravity), and you can
 message them the way people message each other:
 
 ```bash
-hop who                                   # who is there: free, busy, needs user
+hop who                                   # who is there: idle, busy, needs user
 hop send surf "The AF results are in results/af.csv: rerun your eval on them"
 ```
 
-hop types the message into that agent's input box now if it is free, else
+hop types the message into that agent's input box now if it is idle, else
 holds it and types it when its turn ends — never mid-turn, never over
 someone's typing. Then END your turn: don't sleep or poll for an answer. If
 one comes, it arrives in your own input as a new message. Over MCP the same

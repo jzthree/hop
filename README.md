@@ -491,11 +491,11 @@ trust question, and leaves any other folder to you.
 ### Sessions message each other (`hop send`, `hop who`)
 
 The queue makes hop a messenger between agents. `hop who` is the contact
-list: every agent, and whether it is free, busy, or waiting on you. `hop
+list: every agent, and whether it is idle, busy, or waiting on you. `hop
 send` messages one, from inside another session:
 
 ```bash
-hop who                     # ● free  surf   Codex · ~/Code/surf …
+hop who                     # ● idle  surf   Codex · ~/Code/surf …
 hop send surf "The AF results are in results/af.csv: rerun your eval on them"
 ```
 

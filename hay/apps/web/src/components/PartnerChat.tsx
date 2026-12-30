@@ -120,7 +120,7 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
   };
 
   const note = partner ? partnerNote(partner) : null;
-  const state = !partner ? "No longer a partner" : partner.paused || !partner.reachable ? note : !them ? "No longer shared with you" : them.presence === "busy" ? "Working" : them.presence === "free" ? "Free" : "Not running";
+  const state = !partner ? "No longer a partner" : partner.paused || !partner.reachable ? note : !them ? "No longer shared with you" : them.presence === "busy" ? "Working" : them.waiting ? "Waiting on its owner" : them.presence === "free" ? "Idle" : "Not running";
   return (
     <div className={"place-page messages-page partner-chat" + (placement === "sheet" ? " sheet" : "")} role={placement === "sheet" ? "dialog" : "region"}
          aria-label={`${name}, on ${partnerName}'s hop`} tabIndex={-1} ref={rootRef}>

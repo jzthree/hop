@@ -36,7 +36,7 @@ const presenceOf = (s: SessionLite | undefined): { cls: string; label: string } 
   if (!s.agent) return { cls: "shell", label: "a shell" };
   if (s.attentionReason === "ask") return { cls: "ask", label: "waiting on its person" };
   if (s.agentPhase === "working") return { cls: "busy", label: "busy" };
-  return { cls: "free", label: "free" };
+  return { cls: "free", label: "idle" };
 };
 
 export const fmtTime = (at: number, now: number): string => {

@@ -26,7 +26,7 @@ test('SessionStart files the conversation in <session>.agy — never .json, whic
     assert.strictEqual(read(home, 'json'), null);
 });
 
-test('a turn: the first model call marks it begun, Stop when fully idle marks it done (and only then)', () => {
+test('a turn: the first model call marks it begun; Stop marks it done even with background tasks, but not on error/cancel', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyhook-'));
     const id = 'b1b2c3d4-e5f6-7890-abcd-ef1234567890';
     run(home, 'PreInvocation', { conversationId: id, invocationNum: 0 });
@@ -36,10 +36,14 @@ test('a turn: the first model call marks it begun, Stop when fully idle marks it
     const before = read(home, 'prompt').at;
     run(home, 'PreInvocation', { conversationId: id, invocationNum: 3 });
     assert.strictEqual(read(home, 'prompt').at, before);
-    assert.strictEqual(run(home, 'Stop', { conversationId: id, fullyIdle: false }), '{"decision":"stop"}');
+    // Errored or user-canceled stops produced no answer and do not bump the turn.
+    assert.strictEqual(run(home, 'Stop', { conversationId: id, fullyIdle: true, terminationReason: 'ERROR' }), '{"decision":"stop"}');
+    assert.strictEqual(run(home, 'Stop', { conversationId: id, fullyIdle: true, terminationReason: 'USER_CANCELED' }), '{"decision":"stop"}');
     assert.strictEqual(read(home, 'turn'), null);
-    run(home, 'Stop', { conversationId: id, fullyIdle: true });
-    run(home, 'Stop', { conversationId: id, fullyIdle: true });
+    // Background subagents/timers leave fullyIdle: false, yet the turn itself is done.
+    assert.strictEqual(run(home, 'Stop', { conversationId: id, fullyIdle: false, terminationReason: 'NO_TOOL_CALL' }), '{"decision":"stop"}');
+    assert.strictEqual(read(home, 'turn').count, 1);
+    run(home, 'Stop', { conversationId: id, fullyIdle: true, terminationReason: 'NO_TOOL_CALL' });
     assert.deepStrictEqual([read(home, 'turn').agent, read(home, 'turn').count, read(home, 'turn').sessionId], ['antigravity', 2, id]);
 });
 
@@ -255,7 +259,6 @@ test('a conversation reopened as another account: the record takes the new launc
 });
 
 test("the question for Answers is the transcript's last USER_INPUT, without agy's metadata", () => {
-  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { lastUserInput } = require('../scripts/antigravity-hook.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agyq-'));
   const tp = path.join(dir, 'transcript.jsonl');
@@ -266,5 +269,113 @@ test("the question for Answers is the transcript's last USER_INPUT, without agy'
     + rec({ type: 'PLANNER_RESPONSE', content: 'Yes.' }));
   assert.equal(lastUserInput({ transcriptPath: tp }), 'is the run done?\nand the plot');
   assert.equal(lastUserInput({}), '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('turn boundaries: background wakeups never steal an earlier user prompt, and failed stops never reuse an old reply', () => {
+  const { lastTurn } = require('../scripts/antigravity-hook.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agyturn-'));
+  const id = 'e2b2c3d4-e5f6-7890-abcd-ef1234567890';
+  const tp = path.join(home, 'transcript.jsonl');
+  const append = (steps) => fs.appendFileSync(tp, steps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+
+  // Turn 1: user reply while a background task is running (fullyIdle: false),
+  // with a mid-turn SYSTEM_MESSAGE and a tool-calling PLANNER_RESPONSE that also has text.
+  append([
+    { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Published chart.' },
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\n[Reply on view "Chart" (chart.html)]: any caveats?\n</USER_REQUEST>' },
+    { step_index: 3, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'Background task status update' },
+    { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Checking logs...', tool_calls: [{ name: 'run_command' }] },
+    { step_index: 5, type: 'GENERIC', status: 'DONE', content: 'ok' },
+    { step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Only faster on small batches.' }
+  ]);
+  run(home, 'Stop', { conversationId: id, fullyIdle: false, terminationReason: 'NO_TOOL_CALL', transcriptPath: tp });
+  const a1 = read(home, 'answer');
+  assert.strictEqual(a1.count, 1);
+  assert.strictEqual(a1.text, 'Only faster on small batches.');
+  assert.deepStrictEqual(a1.questions, ['[Reply on view "Chart" (chart.html)]: any caveats?']);
+  assert.strictEqual(a1.origins, undefined);
+
+  // Turn 2: second user reply (still fullyIdle: false); both turns kept in recent.
+  append([
+    { step_index: 7, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '<USER_REQUEST>\n[Reply on view "Chart" (chart.html)]: why the dip?\n</USER_REQUEST>' },
+    { step_index: 8, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Warm-up latency on step 1.' }
+  ]);
+  run(home, 'Stop', { conversationId: id, fullyIdle: false, terminationReason: 'NO_TOOL_CALL', transcriptPath: tp });
+  const a2 = read(home, 'answer');
+  assert.strictEqual(a2.count, 2);
+  assert.strictEqual(a2.text, 'Warm-up latency on step 1.');
+  assert.deepStrictEqual(a2.questions, ['[Reply on view "Chart" (chart.html)]: why the dip?']);
+  assert.deepStrictEqual(a2.recent.map((r) => [r.count, r.text]), [
+    [1, 'Only faster on small batches.'],
+    [2, 'Warm-up latency on step 1.']
+  ]);
+
+  // Turn 3: SYSTEM_MESSAGE-only subagent wakeup (NO USER_INPUT in this turn).
+  append([
+    { step_index: 9, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'Subagent finished step 1' },
+    { step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command' }] },
+    { step_index: 11, type: 'GENERIC', status: 'DONE', content: 'queued' },
+    { step_index: 12, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Batch 2 queued on worker.' }
+  ]);
+  run(home, 'Stop', { conversationId: id, fullyIdle: false, terminationReason: 'NO_TOOL_CALL', transcriptPath: tp });
+  const a3 = read(home, 'answer');
+  assert.strictEqual(a3.count, 3);
+  assert.strictEqual(a3.text, 'Batch 2 queued on worker.');
+  assert.deepStrictEqual(a3.questions, []);
+  assert.strictEqual(a3.question, undefined);
+  assert.deepStrictEqual(a3.origins, ['system']);
+
+  // Turn 4: another SYSTEM_MESSAGE arrives and hits an error with NO PLANNER_RESPONSE.
+  // Even without terminationReason: "ERROR", Stop must NOT reuse Turn 3's reply or Turn 2's question.
+  append([
+    { step_index: 13, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'Subagent exited' }
+  ]);
+  assert.strictEqual(lastTurn({ transcriptPath: tp }).hasReply, false);
+  run(home, 'Stop', { conversationId: id, fullyIdle: true, transcriptPath: tp });
+  assert.strictEqual(read(home, 'turn').count, 3, 'unanswered Stop leaves .turn unchanged');
+  assert.strictEqual(read(home, 'answer').count, 3, 'unanswered Stop leaves .answer unchanged');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('lastTurn collects multiple user prompts in one turn and respects error boundaries', () => {
+  const { lastTurn } = require('../scripts/antigravity-hook.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agymulti-'));
+  const tp = path.join(dir, 'transcript.jsonl');
+  const write = (steps) => fs.writeFileSync(tp, steps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+
+  // Multiple USER_INPUT steps and multiple <USER_REQUEST> blocks in one turn.
+  write([
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Previous turn.' },
+    { type: 'USER_INPUT', content: '<USER_REQUEST>\nfirst question\n</USER_REQUEST>\n<USER_REQUEST>\nsecond question\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'read_file' }] },
+    { type: 'GENERIC', status: 'DONE', content: 'file text' },
+    { type: 'USER_INPUT', content: '<USER_REQUEST>\nthird follow-up\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Answered all three.' }
+  ]);
+  assert.deepStrictEqual(lastTurn({ transcriptPath: tp }).prompts, ['first question', 'second question', 'third follow-up']);
+
+  // An errored user turn does NOT leak into a later system wakeup...
+  write([
+    { type: 'USER_INPUT', content: '<USER_REQUEST>\nold failed question\n</USER_REQUEST>' },
+    { type: 'ERROR_MESSAGE', status: 'DONE', error: 'quota exceeded' },
+    { type: 'SYSTEM_MESSAGE', content: 'timer fired' },
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Timer handled.' }
+  ]);
+  const sysAfterErr = lastTurn({ transcriptPath: tp });
+  assert.deepStrictEqual(sysAfterErr.prompts, []);
+  assert.deepStrictEqual(sysAfterErr.origins, ['system']);
+
+  // ...but hop's own "Continue where you left off" DOES bridge across the error to the interrupted prompt.
+  write([
+    { type: 'USER_INPUT', content: '<USER_REQUEST>\n[Reply on view "Plot" (p.html)]: why flat?\n</USER_REQUEST>' },
+    { type: 'ERROR_MESSAGE', status: 'DONE', error: 'quota exceeded' },
+    { type: 'USER_INPUT', content: '<USER_REQUEST>\n[hop] Continue where you left off. (hop moved this session)\n</USER_REQUEST>' },
+    { type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Learning rate was 0.' }
+  ]);
+  assert.deepStrictEqual(lastTurn({ transcriptPath: tp }).prompts, [
+    '[Reply on view "Plot" (p.html)]: why flat?',
+    '[hop] Continue where you left off. (hop moved this session)'
+  ]);
   fs.rmSync(dir, { recursive: true, force: true });
 });

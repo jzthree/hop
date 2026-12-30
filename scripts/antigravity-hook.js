@@ -167,87 +167,179 @@ function noteModel(dir, hopSession, payload) {
   writeDurable(file, JSON.stringify({ ...rec, model }));
 }
 
-// The agent's last words, from the transcript's tail: agy's step log puts the
-// model's words in the content of a PLANNER_RESPONSE step (tool output is a
-// GENERIC step). Anything else that looks like a model/assistant message is
-// taken too, in case the format moves.
-function lastMessage(payload, { full = false } = {}) {
-  const cut = (t) => (full ? t.trim().slice(0, 64 * 1024) : t.replace(/\s+/g, " ").trim().slice(0, 600));
-  const tp = typeof payload.transcriptPath === "string" ? payload.transcriptPath : "";
-  if (!tp) return "";
+// Extract all <USER_REQUEST> blocks from a USER_INPUT step's content, in order
+// (falling back to stripping <ADDITIONAL_METADATA> when untagged).
+function extractUserRequests(content) {
+  if (typeof content !== "string" || !content.trim()) return [];
+  const out = [];
+  const re = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/g;
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    const t = m[1].trim().slice(0, 64 * 1024);
+    if (t) out.push(t);
+  }
+  if (out.length) return out;
+  const plain = content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/, "").trim().slice(0, 64 * 1024);
+  return plain ? [plain] : [];
+}
+
+const isContinuationPrompt = (t) => /^\s*(?:\[hop\]\s*)?Continue where you left off\b/i.test(String(t || ""));
+const isTerminalPlanner = (rec) => !!(
+  rec && rec.type === "PLANNER_RESPONSE"
+  && rec.status !== "ERROR" && rec.status !== "CANCELED"
+  && !(Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0)
+  && typeof rec.content === "string" && rec.content.trim()
+);
+const isErrorStep = (rec) => !!(
+  rec && (rec.type === "ERROR_MESSAGE" || (rec.type === "PLANNER_RESPONSE" && rec.status === "ERROR"))
+);
+
+// Parse ONLY the latest turn from agy's step log: its final reply and ONLY the
+// USER_INPUT(s) that started this turn (never crossing back past the previous
+// completed turn or an unrelated error/cancel). A SYSTEM_MESSAGE-only wakeup
+// turn (subagent / timer / background task) returns prompts: [] and
+// origins: ["system"]; a failed/aborted turn with no PLANNER_RESPONSE after
+// the latest input returns hasReply: false so an earlier reply is never reused.
+function lastTurn(payload) {
+  const empty = { transcriptRead: false, hasReply: false, text: "", short: "", prompts: [], origins: undefined };
+  const tp = typeof payload?.transcriptPath === "string" ? payload.transcriptPath : "";
+  if (!tp) return empty;
+  let fd;
+  try { fd = fs.openSync(tp, "r"); } catch { return empty; }
   try {
-    const fd = fs.openSync(tp, "r");
     const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 256 * 1024);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const lines = buf.toString("utf8").split("\n");
+    const MAX = 32 * 1024 * 1024;
+    let end = size, carry = "", firstChunk = true;
+    let answer = null;
+    const promptsRev = [];
+    let sawSystem = false;
     const textOf = (v) => (typeof v === "string" ? v
       : Array.isArray(v) ? v.map(textOf).join(" ")
       : v && typeof v === "object" ? textOf(v.text ?? v.content ?? v.parts ?? "") : "");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      let rec;
-      try { rec = JSON.parse(lines[i]); } catch { continue; }
-      if (rec && rec.type === "PLANNER_RESPONSE") {
-        const said = typeof rec.content === "string" ? cut(rec.content) : "";
-        if (said) return said;
-        continue;
+
+    scan: while (end > 0 && size - end < MAX) {
+      const chunk = firstChunk ? 256 * 1024 : 2 * 1024 * 1024;
+      firstChunk = false;
+      const start = Math.max(0, end - chunk);
+      const buf = Buffer.alloc(end - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      const lines = (buf.toString("utf8") + carry).split("\n");
+      carry = start > 0 ? lines.shift() : "";
+      end = start;
+
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].trim()) continue;
+        let rec;
+        try { rec = JSON.parse(lines[i]); } catch { continue; }
+        if (!rec || typeof rec !== "object") continue;
+
+        if (answer === null) {
+          // Phase 1: locate this turn's reply. If a new input, system wakeup,
+          // error or cancel came after the last reply, this turn produced none.
+          if (rec.type === "USER_INPUT" || rec.type === "SYSTEM_MESSAGE" || isErrorStep(rec) || rec.status === "CANCELED") {
+            return { transcriptRead: true, hasReply: false, text: "", short: "", prompts: [], origins: undefined };
+          }
+          if (rec.type === "PLANNER_RESPONSE") {
+            if (typeof rec.content === "string" && rec.content.trim()) {
+              answer = rec.content;
+            }
+            continue;
+          }
+          if (!rec.type) {
+            const role = String(rec.role || rec.message?.role || rec.source || "").toLowerCase();
+            if (/model|assistant|agent/.test(role)) {
+              const t = textOf(rec.message ?? rec.content ?? rec.text ?? rec.parts ?? "").trim();
+              if (t) { answer = t; break scan; }
+            }
+          }
+          continue;
+        }
+
+        // Phase 2: walk back to the previous turn boundary to collect ONLY
+        // this turn's triggering USER_INPUT(s).
+        if (isTerminalPlanner(rec) || rec.status === "CANCELED") break scan;
+        if (isErrorStep(rec)) {
+          // Only cross an error when hop's own "Continue where you left off"
+          // resumed that failed turn; never pull an old failed question into a
+          // later system wakeup or a different user question.
+          if (promptsRev.length > 0 && promptsRev.every(isContinuationPrompt)) continue;
+          break scan;
+        }
+        if (rec.type === "USER_INPUT" && typeof rec.content === "string") {
+          const reqs = extractUserRequests(rec.content);
+          for (let j = reqs.length - 1; j >= 0; j--) promptsRev.push(reqs[j]);
+          continue;
+        }
+        if (rec.type === "SYSTEM_MESSAGE") sawSystem = true;
       }
-      const role = String(rec?.role || rec?.type || rec?.message?.role || rec?.source || "").toLowerCase();
-      if (!/model|assistant|agent/.test(role)) continue;
-      const text = cut(textOf(rec.message ?? rec.content ?? rec.text ?? rec.parts ?? ""));
-      if (text) return text;
     }
-  } catch { /* no transcript */ }
-  return "";
+    if (answer === null) return { transcriptRead: true, hasReply: false, text: "", short: "", prompts: [], origins: undefined };
+    const prompts = promptsRev.reverse();
+    return {
+      transcriptRead: true,
+      hasReply: true,
+      text: answer.trim().slice(0, 64 * 1024),
+      short: answer.replace(/\s+/g, " ").trim().slice(0, 600),
+      prompts,
+      origins: !prompts.length && sawSystem ? ["system"] : undefined
+    };
+  } catch { return empty; } finally { try { fs.closeSync(fd); } catch { /* ignore */ } }
 }
 
-// What was asked: agy's hook payload carries no prompt, so the transcript's
-// last USER_INPUT step, its <USER_REQUEST> without the metadata agy appends.
-// For Answers, which pairs it with the turn's last words (as for Codex).
+// What was asked in this turn (the last USER_INPUT in the current turn, or ""
+// if this turn was triggered only by a system/background wakeup).
 function lastUserInput(payload) {
-  const tp = typeof payload.transcriptPath === "string" ? payload.transcriptPath : "";
-  if (!tp) return "";
-  try {
-    const fd = fs.openSync(tp, "r");
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, 2 * 1024 * 1024);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    fs.closeSync(fd);
-    const lines = buf.toString("utf8").split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes("USER_INPUT")) continue;
-      let rec;
-      try { rec = JSON.parse(lines[i]); } catch { continue; }
-      if (!rec || rec.type !== "USER_INPUT" || typeof rec.content !== "string") continue;
-      const m = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(rec.content);
-      return (m ? m[1] : rec.content.replace(/<ADDITIONAL_METADATA>[\s\S]*$/, "")).trim().slice(0, 64 * 1024);
-    }
-  } catch { /* no transcript */ }
-  return "";
+  const t = lastTurn(payload);
+  return t.prompts.length ? t.prompts[t.prompts.length - 1] : "";
 }
+
+const RECENT_MAX = 8;
+const RECENT_WINDOW_MS = 10 * 60_000;
 
 function bumpTurn(dir, hopSession, payload) {
+  const turn = lastTurn(payload);
+  // If the transcript is readable and shows no reply after the latest input,
+  // system wakeup or error, this Stop did not finish an answer — never recycle
+  // a previous turn's words into .turn or .answer.
+  if (turn.transcriptRead && !turn.hasReply) return;
   const file = path.join(dir, `${hopSession}.turn`);
   const prev = readJson(file);
   const count = prev && Number.isInteger(prev.count) && prev.count >= 0 ? prev.count : 0;
-  const said = lastMessage(payload);
+  const nextCount = count + 1;
+  const now = new Date().toISOString();
+  const sessionId = typeof payload.conversationId === "string" ? payload.conversationId : null;
   writeDurable(file, JSON.stringify({
-    sessionId: typeof payload.conversationId === "string" ? payload.conversationId : null,
+    sessionId,
     agent: AGENT,
-    count: count + 1,
-    at: new Date().toISOString(),
-    ...(said ? { lastMessage: said } : {})
+    count: nextCount,
+    at: now,
+    ...(turn.short ? { lastMessage: turn.short } : {})
   }));
-  // The last words in full, for Answers (see the Claude hook).
+  // The last words in full, for Answers and view replies. Keep a short ring of
+  // recent turns so back-to-back finishes between hop's sweeps are not lost.
   try {
-    writeDurable(path.join(dir, `${hopSession}.answer`), JSON.stringify({
-      sessionId: typeof payload.conversationId === "string" ? payload.conversationId : null,
-      agent: AGENT, count: count + 1, at: new Date().toISOString(), text: lastMessage(payload, { full: true }),
-      question: lastUserInput(payload) || undefined
-    }));
+    const answerFile = path.join(dir, `${hopSession}.answer`);
+    const prevAns = readJson(answerFile);
+    const entry = {
+      sessionId,
+      agent: AGENT,
+      count: nextCount,
+      at: now,
+      text: turn.text,
+      ...(turn.prompts.length ? { question: turn.prompts.join("\n\n").slice(0, 64 * 1024) } : {}),
+      ...(turn.transcriptRead ? { questions: turn.prompts } : {}),
+      ...(turn.origins ? { origins: turn.origins } : {})
+    };
+    const nowMs = Date.parse(now);
+    const prevList = prevAns && prevAns.sessionId === sessionId
+      ? (Array.isArray(prevAns.recent) ? prevAns.recent : [prevAns])
+      : [];
+    const recent = [
+      ...prevList.filter((r) => r && Number.isInteger(r.count) && r.count < nextCount && nowMs - Date.parse(r.at) <= RECENT_WINDOW_MS)
+        .map(({ recent: _drop, ...rest }) => rest),
+      entry
+    ].slice(-RECENT_MAX);
+    writeDurable(answerFile, JSON.stringify({ ...entry, recent }));
   } catch { /* never disrupt agy */ }
 }
 
@@ -321,8 +413,12 @@ function main(event, raw, env = process.env, launchCmd = agyLaunchCmd) {
       noteModel(dir, hopSession, payload);
     }
   } else if (event === "Stop") {
-    // Done only when agy says it is fully idle (not between sub-steps).
-    if (payload.fullyIdle !== false) bumpTurn(dir, hopSession, payload);
+    // Stop fires only when the execution loop terminates (never between tool
+    // calls); fullyIdle: false just means a background subagent, timer or shell
+    // task is still running, so normal replies must still be recorded then.
+    // Skip only errored or user-canceled stops, which produced no answer.
+    const reason = typeof payload.terminationReason === "string" ? payload.terminationReason : "";
+    if (reason !== "ERROR" && reason !== "USER_CANCELED") bumpTurn(dir, hopSession, payload);
   }
 }
 
@@ -336,4 +432,4 @@ if (require.main === module) {
 }
 
 module.exports = {
-  lastUserInput, rootConversation, main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };
+  lastTurn, lastUserInput, rootConversation, main, reply, isPrintMode, notInteractive, argsFromPgrep, launchHomeOf, AGENT };

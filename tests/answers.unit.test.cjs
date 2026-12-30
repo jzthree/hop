@@ -2,7 +2,7 @@
 // person's: not what hop or an agent typed, a loop, or the agent app's own.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, describe, emptyStore, normalizeStore, add, markRead, archive, move, news, unreadBySession, prune, humanTurn, ARCHIVE_KEEP_MS, KEEP_MAX } = require('../lib/answers');
+const { classify, describe, emptyStore, normalizeStore, add, markRead, archive, move, news, unreadBySession, prune, humanTurn, unseenTurns, pickTurnQuestion, promptFallbackOk, ARCHIVE_KEEP_MS, KEEP_MAX } = require('../lib/answers');
 
 const NOW = Date.parse('2026-11-12T06:00:00.000Z');
 const M = 60_000;
@@ -257,4 +257,42 @@ test('turns filed as the person\'s by an older rule are filed again; what the pe
     () => [{ at: NOW - M, text: long, record: true, source: 'scheduled', by: null }]);
   assert.deepEqual(s.items.map((a) => [a.id, a.from]), [['1', 'agents'], ['2', 'you'], ['3', 'agents'], ['4', 'you'], ['5', 'agents']]);
   assert.equal(s.items[2].source, 'scheduled');
+});
+
+test('unseenTurns unpacks rapid back-to-back turns in order without replaying old ones', () => {
+  const mk = (count, atMs, text) => ({ count, at: new Date(atMs).toISOString(), text });
+  const rec = { ...mk(8, NOW + 2000, 't8'), recent: [mk(5, NOW - 5000, 't5'), mk(6, NOW - 1000, 't6'), mk(7, NOW + 1000, 't7'), mk(8, NOW + 2000, 't8')] };
+  assert.deepEqual(unseenTurns(rec, { lastCount: null, since: NOW }).map((t) => t.count), [7, 8], 'startup skips turns before since');
+  assert.deepEqual(unseenTurns(rec, { lastCount: 6, since: NOW }).map((t) => t.count), [7, 8], 'both turns after lastCount');
+  assert.deepEqual(unseenTurns(rec, { lastCount: 8, since: NOW }), [], 'already seen: nothing replayed');
+  assert.deepEqual(unseenTurns({ ...mk(1, NOW + 3000, 'fresh'), recent: [mk(1, NOW + 3000, 'fresh')] }, { lastCount: 8, since: NOW }).map((t) => t.count), [1], 'counter reset');
+  assert.deepEqual(unseenTurns({ count: 3, at: new Date(NOW).toISOString(), text: 'legacy' }, { lastCount: 2 }).map((t) => t.count), [3]);
+});
+
+test('pickTurnQuestion keeps the person\'s questions when a hop continuation or agent notice joins the turn', () => {
+  const q1 = pickTurnQuestion([
+    '[Reply on view "Plot" (p.html)]: why the dip?',
+    '[hop] Continue where you left off. (hop moved this session)'
+  ], { at: NOW });
+  assert.equal(q1.from, 'you');
+  assert.equal(q1.text, '[Reply on view "Plot" (p.html)]: why the dip?');
+
+  const q2 = pickTurnQuestion(['first question', 'second question'], { at: NOW });
+  assert.equal(q2.from, 'you');
+  assert.equal(q2.text, 'first question\n\nsecond question');
+
+  const q3 = pickTurnQuestion(['[hop check-back] check status'], { at: NOW });
+  assert.equal(q3.from, 'agents');
+  assert.equal(q3.source, 'scheduled');
+
+  assert.equal(pickTurnQuestion([], { at: NOW }), null);
+});
+
+test('promptFallbackOk accepts a fresh mid-turn .prompt across a restart and rejects stale or mismatched ones', () => {
+  const pf = { sessionId: 'c1', at: new Date(NOW - 1000).toISOString(), text: '[Reply on view "Plot" (p.html)]: why?' };
+  assert.equal(promptFallbackOk(pf, { answerAt: NOW, lastAnswerAt: NOW - 5000, sessionId: 'c1', agent: 'claude' }), true);
+  assert.equal(promptFallbackOk(pf, { answerAt: NOW, lastAnswerAt: NOW - 1000, sessionId: 'c1', agent: 'claude' }), false, 'older than or equal to previous turn');
+  assert.equal(promptFallbackOk(pf, { answerAt: NOW, lastAnswerAt: NOW - 5000, sessionId: 'c2', agent: 'claude' }), false, 'different conversation');
+  assert.equal(promptFallbackOk({ ...pf, agent: 'antigravity' }, { answerAt: NOW, lastAnswerAt: NOW - 5000, sessionId: 'c1', agent: 'claude' }), false, 'different agent');
+  assert.equal(promptFallbackOk({ sessionId: 'c1', at: new Date(NOW - 1000).toISOString() }, { answerAt: NOW, lastAnswerAt: 0 }), false, 'no prompt text');
 });

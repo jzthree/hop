@@ -26146,6 +26146,7 @@ const HELP_SECTIONS = [
         `hop partner ls|rm|pause|resume|sessions <name>  Partners, and the sessions they share with you`,
         `hop share <session> <partner> ["what it does"]   Let a partner's agents message this session (hop unshare to stop)`,
         `hop share --all <partner>              The same for every agent running now, in one approval`,
+        `hop partner view <partner> [session]   Let a partner see what is shared with them, read-only (unview to stop)`,
         `hop machine ls            The machines set up here, and which are connected`,
         `hop machine rm <name>     Remove one (its link is cut and its token stops working)`,
         `hop machine join <url> <token>  On the other computer: link its hop to that address (kept across restarts)`,
@@ -26267,13 +26268,20 @@ async function partnerCommand(args) {
         log(sub === 'share' ? `${a1} is shared with ${a2}: their agents can message it.` : `${a1} is no longer shared with ${a2}.`, GREEN);
         return;
     }
+    if ((sub === 'view' || sub === 'unview') && a1) {
+        const on = sub === 'view';
+        const d = await call('POST', '/api/partners/view', { partner: a1, on, ...(a2 ? { session: a2 } : { all: true }) });
+        const n = `${d.count} shared session${d.count === 1 ? '' : 's'}`;
+        log(on ? (d.count ? `${a1} can view ${n}, read-only.` : `${a1} can already view everything shared with them.`) : `${a1} can no longer view ${n}.`, GREEN);
+        return;
+    }
     if (sub === 'ls' || !sub) {
         const d = await call('GET', '/api/partners');
         if (!d.partners.length) log('No partners. Invite one with: hop partner invite <name>', RESET);
         for (const p of d.partners) log(`  ${p.name.padEnd(16)} ${p.paired ? (p.paused ? YELLOW + 'paused' : p.sealed ? GREEN + 'paired' : YELLOW + 'paired, but not secured: their hop needs an update') : DIM + 'invited, not yet accepted'}${RESET}${p.safety ? ` · safety number ${p.safety}` : ''}${p.shared.length ? ` · shared: ${p.shared.map((x) => x.name).join(', ')}` : ''}`, RESET);
         return;
     }
-    log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions …   hop share|unshare <session>|--all <partner>', RED);
+    log('Usage: hop partner invite|accept|ls|rm|pause|resume|sessions|view|unview …   hop share|unshare <session>|--all <partner>', RED);
     process.exit(1);
 }
 async function machineCommand(args) {

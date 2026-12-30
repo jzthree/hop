@@ -401,6 +401,18 @@ test('partners: sealed messages only; pairing, sharing and first messages need s
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'sim', text: 'again' })).body.status, 'queued');
   assert.equal((await link.call('ann', '/send', { to: 'zz-poster', from: 'other', text: 'hi' })).body.status, 'queued');
 
+  // Viewing, asked for from the command line: nothing opens until its person says yes.
+  const views = require('node:child_process').spawn(process.execPath, [path.join(__dirname, '..', 'hop'), 'partner', 'view', 'bea'], { env: { ...process.env, HOME: d.tempDir, HOP_HOME: d.home }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = ''; views.stdout.on('data', (c) => { said += c; }); views.stderr.on('data', (c) => { said += c; });
+  const ended = new Promise((r) => views.on('close', r));
+  let v; for (let i = 0; i < 50 && !v; i++) { await delay(200); v = (await waiting()).find((a) => a.kind === 'view'); }
+  assert.deepEqual([v?.partner, v?.sessions], ['bea', ['zz-poster']], said);
+  assert.equal((await link.call('ann', '/sessions', {})).body.sessions[0].view, undefined);
+  assert.equal((await post('/api/partners/answer', { id: v.id, yes: true }, person)).status, 200);
+  assert.equal(await ended, 0, said);
+  assert.match(said, /bea can view 1 shared session, read-only/);
+  assert.equal((await link.call('ann', '/sessions', {})).body.sessions[0].view, true);
+
   // All at once: only running agents (a plain shell is none), and taking all back asks nobody.
   assert.deepEqual((await post('/api/partners/share', { all: true, partner: 'bea' }, cli)).data, { ok: true, count: 0 });
   assert.equal((await post('/api/partners/share', { all: true, partner: 'nobody' }, cli)).status, 404);

@@ -164,7 +164,7 @@ describe("ChatView", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Edits" }));
     await screen.findByText("+ const x = 2;");
     expect(get).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Conversation" }));
     expect(screen.getByText("Check why tests fail")).toBeInTheDocument();
   });
 
@@ -248,12 +248,9 @@ describe("ChatView", () => {
       ]
     };
 
-    let step = 0;
-    const responses = [live1, live2, settled];
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => {
-      const data = responses[Math.min(step++, responses.length - 1)];
-      return Promise.resolve({ ok: true, json: async () => data });
-    }));
+    // A poll can happen between any two assertions on a busy machine.
+    let data = live1;
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => data })));
 
     const { container } = render(
       <ChatView
@@ -276,12 +273,14 @@ describe("ChatView", () => {
     expect(container.querySelector(".chat-activity-row")).toHaveAttribute("aria-expanded", "true");
 
     // Incremental growth: second thinking chunk appends into the same live box
+    data = live2;
     await waitFor(() => {
       expect(screen.getByText(/Step 2: found race condition\./)).toBeInTheDocument();
     });
     expect(container.querySelectorAll(".chat-activity-row")).toHaveLength(1);
 
     // Once finished: auto-collapses to ONE single row (full thought body hidden behind the 1-line summary)
+    data = settled;
     await waitFor(() => {
       expect(screen.getByText("Found a race condition in the state machine.")).toBeInTheDocument();
     });
@@ -486,6 +485,7 @@ describe("Reading a conversation", () => {
     const trail = screen.getByRole("button", { name: "Work details, step failed" });
     expect(trail).not.toHaveTextContent(/updates|steps|1 failed/);
     expect(screen.getByText("run.html")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
     expect(screen.getByText("Validating the fix.")).toBeVisible();
     expect(screen.getByText("A separate result.")).toBeVisible();
     expect(screen.queryByText("Retrying with the cache.")).toBeNull();
@@ -584,7 +584,7 @@ describe("Reading a conversation", () => {
     expect(screen.getByText("No matches in loaded messages.")).toBeVisible();
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.getByRole("radio", { name: "All" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Conversation" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("searches read-only conversations without calling the other person's prompts yours", () => {
@@ -703,6 +703,7 @@ describe("Session modes and reading history", () => {
       { id: "d", at: 5, kind: "user", origin: "you", text: "[Reply on view example] Second question" }
     ] };
     const { container } = show("demo", data);
+    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
     expect(screen.getByText("Check-back")).toBeVisible();
     expect(screen.getByText("report-watch")).toHaveClass("chat-prompt-tag");
     expect(screen.getByText("Read the report.")).toBeVisible();
@@ -733,6 +734,7 @@ describe("Session modes and reading history", () => {
     ] });
     expect(container.querySelectorAll(".chat-for-you")).toHaveLength(1);
     expect(screen.getByRole("note", { name: "Question for you" })).toHaveTextContent("Keep the spare?");
+    fireEvent.click(screen.getByRole("button", { name: /Agent activity/ }));
     const line = screen.getAllByRole("button", { name: /From planner/ })[0];
     expect(line).toHaveAttribute("aria-expanded", "false");
     expect(container).not.toHaveTextContent("END");

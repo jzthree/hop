@@ -1,0 +1,134 @@
+import type { ChatItem, ChatViewLink } from "../components/ChatView";
+import { chatText } from "./chatData";
+import { replyParts } from "./chatReply";
+
+type Prompt = Extract<ChatItem, { kind: "user" }>;
+export const personalPrompt = (item: Prompt): boolean =>
+  (!item.origin || item.origin === "you") && !/^\s*\[hop(?: check-back)?\]/i.test(item.text);
+
+// Put routing labels beside the author. A view reply or a Markdown link
+// written by the person is part of their message, not an automation tag.
+export const promptParts = (item: Prompt, readOnly: boolean) => {
+  const tags: string[] = [];
+  if (personalPrompt(item)) return { author: readOnly ? "User" : "You", tags, text: item.text };
+  let text = item.text;
+  let check = item.origin === "checkback";
+  let by = item.by;
+  for (let i = 0; i < 5; i++) {
+    const m = /^\s*\[([A-Za-z][^\]\n]{0,199})\](?!\()\s*/.exec(text);
+    if (!m) break;
+    const tag = m[1].trim();
+    if (/^hop check-back$/i.test(tag)) check = true;
+    else if (/^hop$/i.test(tag)) by ||= "hop";
+    else if (!by || tag !== by) tags.push(chatText(tag));
+    text = text.slice(m[0].length);
+  }
+  const author = check ? "Check-back" : item.origin === "loop" ? "Scheduled loop" :
+    by ? `From ${chatText(by)}` : "From agent";
+  return { author, tags, text };
+};
+
+// A direct partner message is attributed to the other hop. It belongs in
+// the conversation, but never in this reader's chapters or draft history.
+const direct = (item: Prompt) => item.origin === "agent" && item.by?.endsWith(" (direct)");
+const check = (item: Prompt) => item.origin === "loop" || item.origin === "checkback" || /^\s*\[hop check-back\]/i.test(item.text);
+
+type Answer = Extract<ChatItem, { kind: "assistant" }>;
+export type AgentRun = { kind: "run"; id: string; items: ChatItem[] };
+
+export const addressed = (item: Answer) =>
+  (item.markdown.includes("?") && !!replyParts(item.markdown).ask) ||
+  /\b(?:you asked|as requested|your (?:original |earlier )?(?:question|request)|following up on your|(?:need|require|waiting for) your (?:input|decision|approval|permission|confirmation)|please (?:approve|choose|confirm)|(?:decision|approval|action) (?:needed|required))\b/i.test(item.markdown) ||
+  /\b(?:correction|i was wrong|retract(?:ing)?|changes? (?:my|the|our) (?:recommendation|conclusion))\b/i.test(item.markdown);
+
+// The transcript has origins on prompts, but no reply-to IDs. Keep the
+// first answer after a personal prompt even if a timer interrupts the turn.
+// At a page boundary, wait for a known origin before folding anything.
+export const conversation = (items: ChatItem[]) => {
+  const out: (ChatItem | AgentRun)[] = [];
+  let background = false, waiting = false;
+  for (const item of items) {
+    if (item.kind === "user") {
+      background = !personalPrompt(item) && !direct(item);
+      if (!background) waiting = true;
+    }
+    if (item.kind === "assistant" && !item.progress && waiting) {
+      waiting = false;
+      background = false;
+    }
+    if (!background || (item.kind === "assistant" && addressed(item))) {
+      out.push(item);
+      continue;
+    }
+    const last = out[out.length - 1];
+    if (last?.kind === "run") last.items.push(item);
+    else out.push({ kind: "run", id: item.id, items: [item] });
+  }
+  return out;
+};
+
+export const viewLinks = (items: ChatItem[]) => {
+  const views = new Map<string, ChatViewLink>();
+  for (const item of items) {
+    if (item.kind === "assistant" || item.kind === "tool") {
+      for (const v of item.views ?? []) views.set(v.href, v);
+    }
+  }
+  return [...views.values()];
+};
+
+const count = (n: number, label: string, many = label + "s") => n ? n + " " + (n === 1 ? label : many) : "";
+const notable = /\b(?:completed|finished|deployed|shipped|published|passed|failed|blocked|regressed|recovered|resolved|cancelled|crashed|timed out|findings?|conclusion|regression|results?(?=:))\b/i;
+const excerpt = (text: string) => {
+  const clean = text.replace(/^\s*(?:#+|[-*])\s+/gm, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/(?:\x60|\*\*|__)/g, "").replace(/\s+/g, " ").trim();
+  return clean.length > 240 ? clean.slice(0, 239) + "…" : clean;
+};
+
+// Quote observed text. A successful tool call doesn't mean the job passed.
+export const activitySummary = (items: ChatItem[]) => {
+  let checks = 0, messages = 0, replies = 0, steps = 0, errors = 0;
+  let latest = "", result = "", live = "";
+  let start = 0, end = 0;
+  // Only decode the messages used for the preview. A run can span many
+  // loaded pages and is revisited as the live transcript grows.
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.at > 0) {
+      start = item.at;
+      end = Math.max(end, item.at + (item.kind === "tool" ? item.durationMs || 0 : 0));
+    }
+    if (item.kind === "user") {
+      if (personalPrompt(item)) continue;
+      const scheduled = check(item);
+      if (scheduled) checks++;
+      else messages++;
+      if (!live || (!result && !scheduled && notable.test(item.text))) {
+        const { author, text } = promptParts(item, false);
+        const preview = excerpt(chatText(text));
+        live ||= preview;
+        if (!scheduled && !result && notable.test(preview)) result = author + " · " + preview;
+      }
+    } else if (item.kind === "assistant") {
+      if (!item.progress) replies++;
+      if (live && (latest || item.progress) && (result || !notable.test(item.markdown))) continue;
+      const text = chatText(item.markdown);
+      live ||= excerpt(text);
+      if (!item.progress) latest ||= excerpt(text);
+      if (!result) {
+        const line = text.split("\n").find((s) => notable.test(s));
+        if (line) result = excerpt(line);
+      }
+    } else if (item.kind === "tool") {
+      steps++;
+      if (item.status === "error") errors++;
+      live ||= excerpt(chatText(item.label));
+    }
+  }
+  const counts = [count(checks, "check"), count(messages, "message"), count(replies, "reply", "replies"), count(steps, "step")]
+    .filter(Boolean).join(" · ");
+  const minutes = Math.floor((end - start) / 60000);
+  const duration = minutes >= 60 ? Math.floor(minutes / 60) + "h" + (minutes % 60 ? " " + minutes % 60 + "m" : "")
+    : minutes > 0 ? minutes + "m" : "";
+  return { counts, duration, errors, latest, live, result };
+};

@@ -73,6 +73,7 @@ describe("All, My chat and Side by side", () => {
   it("puts agent chat beside the conversation, between what came before it and after it", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
     const items: ChatItem[] = [...start, ...activity, { kind: "user", at: 124000, id: "q2", text: "Carry on" },
       { kind: "assistant", at: 125000, id: "a2", markdown: "On **it**." }, { ...activity[0], id: "t2", at: 130000 },
       { kind: "assistant", at: 131000, id: "last", markdown: "Nothing new." }];
@@ -93,7 +94,7 @@ describe("All, My chat and Side by side", () => {
     const line = feed().getAllByRole("button", { name: /Agent chat/ })[0];
     fireEvent.click(line);
     expect(line).toHaveAttribute("aria-current", "true");
-    expect(runs[0]).toHaveClass("shown");
+    expect(runs[0]).toHaveClass("beside");
     expect(feed().queryByText("Still waiting.")).toBeNull();
     fireEvent.click(pane.getByRole("button", { name: /After.*Carry on/ }));
     expect(container.querySelector(".chat-feed .chat-picked")).toHaveTextContent("Carry on");

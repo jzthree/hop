@@ -98,6 +98,79 @@ const checkEarlier = async (browser, mode) => {
   await page.close();
 };
 
+// Agent chat stays level with the line it belongs to, until the reader scrolls
+// it on its own.
+const checkBeside = async (browser) => {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "beside-test", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  const words = "Both builds used the same settings. ".repeat(50);
+  const turn = (n) => [
+    { id: `q${n}`, kind: "user", at: 0, text: `Question ${n}` }, { id: `a${n}`, kind: "assistant", at: 0, markdown: `${words}\n\n${words}` },
+    ...Array.from({ length: 5 }, (_, i) => [
+      { id: `p${n}-${i}`, kind: "user", at: 0, origin: "checkback", text: `[hop check-back] [watch] Part ${n}, look ${i}.` },
+      { id: `r${n}-${i}`, kind: "assistant", at: 0, markdown: words }]).flat()];
+  let items = [1, 2, 3, 4].flatMap(turn).concat([{ id: "q", kind: "user", at: 0, text: "And now?" }, { id: "a", kind: "assistant", at: 0, markdown: words }]);
+  let rev = "1";
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== "/api/sessions/chat") return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
+    return route.fulfill({ json: url.searchParams.get("rev") === rev ? { ok: true, rev, unchanged: true }
+      : { ok: true, rev, agent: "codex", phase: "done", transcriptFound: true, totalItems: items.length, items, older: null, hasMore: false } });
+  });
+  await page.goto(baseUrl + "/s/beside-test/");
+  await page.locator('[data-chat-id="a"]').waitFor();
+  await page.getByRole("radio", { name: "Side by side", exact: true }).click();
+  await page.locator(".chat-pane section.beside").waitFor();
+  const look = () => page.evaluate(() => {
+    const top = (el) => el.getBoundingClientRect().top;
+    const line = document.querySelector(".chat-feed .beside"), stretch = document.querySelector(".chat-pane .beside");
+    return { run: line.dataset.runId, same: line.dataset.runId === stretch.dataset.runId, off: Math.abs(top(line) - top(stretch)),
+      joined: !!document.querySelector(".chat-pane-wire path").getAttribute("d"),
+      feed: document.querySelector(".chat-feed").scrollTop, pane: document.querySelector(".chat-pane-list").scrollTop };
+  });
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
+  const lines = page.locator(".chat-feed .chat-run");
+  const seen = new Set();
+  for (const n of [0, 1, 2]) {
+    await lines.nth(n).evaluate((el) => { const f = el.parentElement; f.scrollTop += el.getBoundingClientRect().top - f.getBoundingClientRect().top - 200; });
+    await settle();
+    const now = await look();
+    assert.ok(now.same && now.joined && now.off <= 2, `line ${n} is level with its agent chat: ${JSON.stringify(now)}`);
+    seen.add(now.run);
+  }
+  assert.equal(seen.size, 3);
+
+  const before = await look();
+  await page.locator(".chat-pane-list").hover();
+  await page.mouse.wheel(0, -1500);
+  const follow = page.getByRole("button", { name: "Follow my chat" });
+  await follow.waitFor();
+  await page.waitForTimeout(300);
+  const apart = await look();
+  assert.equal(apart.feed, before.feed, "the chat stays put while the pane scrolls");
+  assert.ok(apart.same && apart.run !== before.run, "the line of the stretch being read is the marked one");
+  // New agent chat must not take the reader's place in the pane.
+  items = items.concat(turn(5).slice(2)); rev = "2";
+  await page.waitForFunction(() => document.querySelectorAll(".chat-pane section").length === 5, null, { timeout: 15000 });
+  await settle();
+  assert.ok(Math.abs((await look()).pane - apart.pane) <= 2, "new agent chat leaves the pane where it was");
+  await follow.click();
+  await settle();
+  assert.ok((await look()).off <= 2, "following lines them up again");
+  await follow.waitFor({ state: "detached" });
+
+  // Picking a line shows its agent chat.
+  const last = await page.evaluate(() => document.querySelectorAll(".chat-feed .chat-run")[3].dataset.runId);
+  await lines.nth(3).locator(".chat-run-head").click();
+  await settle();
+  const picked = await look();
+  assert.ok(picked.same && picked.run === last, "the picked line's agent chat is shown");
+  await page.close();
+};
+
 // Only the standalone test server and a synthetic conversation. Exercise the
 // actual session shell as it restores Chat and crosses both layout breakpoints.
 const checkChat = async (browser) => {
@@ -222,7 +295,7 @@ const runE2E = async () => {
   const browser = await chromium.launch();
   try {
     await checkChat(browser);
-    await Promise.all(["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)));
+    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser)]);
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();

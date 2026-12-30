@@ -1,10 +1,11 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
 import { chatDiffLine, chatParts, chatText } from "../utils/chatData";
 import { opensBriefly, replyParts } from "../utils/chatReply";
 import { addressed, conversation, excerpt, personalPrompt, placeRuns, promptParts, runBrief, spell, viewLinks, type AgentRun, type RunPlace } from "../utils/chatTimeline";
 import { savedMode, savedPaneWidth, saveMode, savePaneWidth, useChatVisit, type ChatMode } from "../utils/chatVisit";
+import { usePaneLink } from "../utils/paneLink";
 import { useChatDraft } from "../utils/chatDraft";
 import { fileName, imageUrl, splitFiles, useChatFiles, withFiles } from "../utils/chatFiles";
 import { createVoiceHold, speechRecognitionCtor } from "../utils/voiceHold";
@@ -807,18 +808,17 @@ const FailedSteps = ({ count }: { count: number }) => count > 0
   ? <span className="chat-errors">{count} step{count === 1 ? "" : "s"} failed</span> : null;
 
 /** Agent chat inside the person's own: one line, as brief as "Worked for". */
-const AgentChatRow = ({ run, live, open, shown, onToggle, onOpenView, children }: {
+const AgentChatRow = ({ run, live, open, beside, onToggle, onOpenView, children }: {
   run: AgentRun; live: boolean; open: boolean;
   /** Beside the conversation, the line points at the pane instead of opening. */
-  shown?: boolean;
+  beside: boolean;
   onToggle: () => void; onOpenView: Props["onOpenView"]; children: ReactNode;
 }) => {
   const { messages, time } = useMemo(() => runBrief(run.items), [run]);
   const views = useMemo(() => viewLinks(run.items), [run]);
   return (
     <div className="chat-run" data-run-id={run.id}>
-      <button type="button" className="chat-run-head" aria-expanded={shown === undefined ? open : undefined}
-              aria-current={shown || undefined} onClick={onToggle}>
+      <button type="button" className="chat-run-head" aria-expanded={beside ? undefined : open} onClick={onToggle}>
         <ChatIcon name="right" />
         {live && <span className="chat-working-dot" />}
         <span>{live ? "Agents are chatting" : "Agent chat" + (time && " for " + time)}</span>
@@ -852,15 +852,17 @@ const PlaceMark = ({ item, after = false, agent, readOnly, onGo }: {
   );
 };
 
-// Agent chat beside the person's own, sharing its data. It follows new work
-// while the reader stays on a different part of the conversation.
-const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, earlier, renderRun }: {
-  places: RunPlace[]; list: RefObject<HTMLDivElement | null>; shown: string | null; agent: string; readOnly: boolean;
+// Agent chat beside the person's own, sharing its data. Each stretch sits
+// level with its line in the chat while the reader scrolls there.
+const AgentPane = ({ places, feed, list, show, content, atEnd, agent, readOnly, onGo, onEarlier, earlier, renderRun }: {
+  places: RunPlace[]; feed: RefObject<HTMLDivElement | null>; list: RefObject<HTMLDivElement | null>;
+  show: RefObject<((run?: string) => void) | null>; content: unknown; atEnd: boolean; agent: string; readOnly: boolean;
   onGo: (item: Spoken) => void; onEarlier?: () => void; earlier: EarlierState;
   renderRun: (run: AgentRun, last: boolean) => ReactNode;
 }) => {
-  const [following, setFollowing] = useState(true);
   const pane = useRef<HTMLElement>(null);
+  const flow = useRef<HTMLDivElement>(null);
+  const wire = useRef<SVGSVGElement>(null);
   const [width, setWidth] = useState(savedPaneWidth);
   const resize = (fromEdge: number | null) => {
     const el = pane.current;
@@ -871,43 +873,35 @@ const AgentPane = ({ places, list, shown, agent, readOnly, onGo, onEarlier, earl
     setWidth(next);
     savePaneWidth(next);
   };
-  const size = useRef({ first: "", height: 0 });
-  const scrolled = useRef(0);
-  useLayoutEffect(() => {
-    const el = list.current;
-    if (!el) return;
-    const first = places[0]?.run.items[0].id ?? "";
-    if (following) el.scrollTop = el.scrollHeight;
-    // Older messages arrive above: stay on the line being read.
-    else if (first !== size.current.first) el.scrollTop += el.scrollHeight - size.current.height;
-    size.current = { first, height: el.scrollHeight };
-    scrolled.current = el.scrollTop;
-  }, [places, following, list]);
-  const reachTop = useEarlierOnReach(list, onEarlier, earlier, places);
+  const scrolledUp = useRef<(() => void) | null>(null);
+  const link = usePaneLink({ scrolledUp, feed, list, flow, wire, content, first: places[0]?.run.items[0].id ?? "", atEnd });
+  useImperativeHandle(show, () => link.show, [link.show]);
+  const older = onEarlier && (() => { link.stay(); onEarlier(); });
+  const reachTop = useEarlierOnReach(list, older, earlier, places);
+  useEffect(() => { scrolledUp.current = reachTop; });
   return (
     <aside className="chat-pane" aria-label="Agent chat" ref={pane}
            style={width ? { "--pane-w": width + "px" } as CSSProperties : undefined}>
       <SideHandle label="Resize agent chat" onResize={resize} />
+      <svg className="chat-pane-wire" ref={wire} aria-hidden="true"><path /></svg>
       <header><strong>Agent chat</strong>
-        {!following && <button type="button" className="chat-fold-btn" onClick={() => setFollowing(true)}>Latest</button>}
+        {link.apart && <button type="button" className="chat-fold-btn" onClick={() => link.show()}
+                               title="Line agent chat up with where you are in your chat">Follow my chat</button>}
       </header>
-      <div className="chat-pane-list" ref={list} tabIndex={0} onScroll={(e) => {
-        const el = e.currentTarget;
-        if (el.scrollTop < scrolled.current) reachTop();
-        scrolled.current = el.scrollTop;
-        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight <= 2);
-      }}>
-        {onEarlier && <button type="button" className="chat-more-btn" onClick={onEarlier} disabled={earlier === "loading"}>
+      <div className="chat-pane-list" ref={list} tabIndex={0}>
+        {older && <button type="button" className="chat-more-btn" onClick={older} disabled={earlier === "loading"}>
           {earlier === "loading" ? "Loading earlier messages…" : earlier === "failed" ? "Couldn’t load earlier messages. Retry" : "Load earlier messages"}
         </button>}
         {!places.length && <p>No agent chat{onEarlier ? " in the loaded messages" : " yet"}.</p>}
-        {places.map(({ run, before, after }, i) => (
-          <section key={run.id} data-run-id={run.id} className={run.items.some((it) => it.id === shown) ? "shown" : undefined}>
-            {before && <PlaceMark item={before} agent={agent} readOnly={readOnly} onGo={onGo} />}
-            <div className="chat-pane-run">{renderRun(run, i === places.length - 1)}</div>
-            {after && <PlaceMark item={after} after agent={agent} readOnly={readOnly} onGo={onGo} />}
-          </section>
-        ))}
+        <div className="chat-pane-flow" ref={flow}>
+          {places.map(({ run, before, after }, i) => (
+            <section key={run.id} data-run-id={run.id}>
+              {before && <PlaceMark item={before} agent={agent} readOnly={readOnly} onGo={onGo} />}
+              <div className="chat-pane-run">{renderRun(run, i === places.length - 1)}</div>
+              {after && <PlaceMark item={after} after agent={agent} readOnly={readOnly} onGo={onGo} />}
+            </section>
+          ))}
+        </div>
       </div>
     </aside>
   );
@@ -954,7 +948,7 @@ export const ChatView = ({
   const [wide, setWide] = useState(true);
   const mode = chosen === "side" && !wide ? "mine" : chosen;
   const paneRef = useRef<HTMLDivElement>(null);
-  const [shownRun, setShownRun] = useState<string | null>(null);
+  const showBeside = useRef<((run?: string) => void) | null>(null);
   const [openRuns, setOpenRuns] = useState(() => new Set<string>());
   const [expandedPrompts, setExpandedPrompts] = useState(() => new Set<string>());
   const [finding, setFinding] = useState<false | "find" | "chapters">(false);
@@ -1232,7 +1226,6 @@ export const ChatView = ({
     if (next === mode) return;
     saveMode(visitKey, next);
     setDestination(null);
-    setShownRun(null);
     const feed = feedRef.current;
     if (feed && pausedAt !== null) {
       const top = feed.getBoundingClientRect().top;
@@ -1264,10 +1257,7 @@ export const ChatView = ({
   const goToMessage = (jump: ChatJump) => {
     setFinding(false);
     const { item } = jump;
-    if (entryFor(grouped, item.id)?.kind === "run") {
-      if (mode === "side") setShownRun(item.id);
-      else setOpenRuns((prev) => new Set(prev).add(item.id));
-    }
+    if (mode !== "side" && entryFor(grouped, item.id)?.kind === "run") setOpenRuns((prev) => new Set(prev).add(item.id));
     if (jump.query || (item.kind === "assistant" && !item.progress)) setExpandedPrompts((prev) => {
       const next = new Set(prev).add(item.id);
       next.delete("shut:" + item.id);
@@ -1711,10 +1701,7 @@ export const ChatView = ({
   const toggleRun = useCallback((run: AgentRun) => {
     if (mode === "side") {
       // The pane shows it. The conversation stays where it is.
-      const pane = paneRef.current;
-      const row = pane && Array.from(pane.children).find((el) => el.getAttribute("data-run-id") === run.id);
-      if (pane && row) pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-      setShownRun(run.items[run.items.length - 1].id);
+      showBeside.current?.(run.id);
       return;
     }
     toggledRun.current = true;
@@ -1788,7 +1775,7 @@ export const ChatView = ({
           const beside = mode === "side";
           const open = !beside && entry.items.some((it) => openRuns.has(it.id));
           return <AgentChatRow key={"run:" + entry.id} run={entry} live={liveHere} open={open}
-                    shown={beside ? entry.items.some((it) => it.id === shownRun) : undefined}
+                    beside={beside}
                     onToggle={() => toggleRun(entry)} onOpenView={onOpenView}>
             {open && render(groupItems(entry.items, false, null), liveHere, true)}
           </AgentChatRow>;
@@ -1826,7 +1813,7 @@ export const ChatView = ({
       });
     };
     return render;
-  }, [grouped, mode, reveal, shownRun, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
+  }, [grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 
@@ -1918,7 +1905,7 @@ export const ChatView = ({
         </button>
         <button type="button" aria-label="Dismiss recap" onClick={dismiss}>×</button>
       </div>}
-      {mode === "side" && <AgentPane places={places} list={paneRef} shown={shownRun} agent={agentBadge || "Agent"} readOnly={!!readFrom}
+      {mode === "side" && <AgentPane places={places} feed={feedRef} list={paneRef} show={showBeside} content={rows} atEnd={!snap?.past && lastEntry?.kind === "run"} agent={agentBadge || "Agent"} readOnly={!!readFrom}
         onGo={(item) => goToMessage({ item, query: "" })} onEarlier={loadEarlier} earlier={earlier}
         renderRun={(run, last) => renderEntries(groupItems(run.items, false, null), last && runLive, true)} />}
 

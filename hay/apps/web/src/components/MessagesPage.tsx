@@ -28,6 +28,8 @@ type Props = {
 
 const POLL_MS = 10_000;
 const LONG_TEXT = 900;
+const categories = { all: "All", local: "This machine", remote: "Between machines" };
+type Category = keyof typeof categories;
 
 const presenceOf = (s: SessionLite | undefined): { cls: string; label: string } => {
   if (!s || s.active === false) return { cls: "off", label: "not running" };
@@ -68,6 +70,7 @@ export const MessagesPage = (p: Props) => {
   const [messages, setMessages] = useState<AgentMessage[] | null>(p.initial ?? null);
   const [failed, setFailed] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  const [category, setCategory] = useState<Category>("all");
   const [narrow, setNarrow] = useState(() => sheet || (typeof window !== "undefined" && window.innerWidth < 760));
   const rootRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
@@ -93,11 +96,15 @@ export const MessagesPage = (p: Props) => {
     return () => { alive = false; window.clearInterval(t); };
   }, [p.initial]);
 
-  const threads = useMemo(() => threadsOf(messages ?? []), [messages]);
+  const groups = useMemo(() => {
+    const all = threadsOf(messages ?? []);
+    return { all, local: all.filter((t) => !t.betweenMachines), remote: all.filter((t) => t.betweenMachines) };
+  }, [messages]);
+  const threads = groups[category];
   // Wide: a conversation is always open (the newest, until you pick one).
   const current: Thread | undefined = threads.find((t) => t.key === picked) ?? (narrow ? undefined : threads[0]);
 
-  const newest = messages ? newestAt(messages) : 0;
+  const newest = category === "all" && messages ? newestAt(messages) : 0;
   useEffect(() => { if (newest) p.onSeen?.(newest); }, [newest]); // eslint-disable-line react-hooks/exhaustive-deps
   // A conversation opens at its newest message.
   useEffect(() => { threadEndRef.current?.scrollIntoView?.({ block: "end" }); }, [current?.key, current?.count]);
@@ -132,7 +139,7 @@ export const MessagesPage = (p: Props) => {
   };
 
   const list = (
-    <nav className="msg-list" aria-label="Conversations">
+    <nav key={category} className="msg-list" aria-label="Conversations">
       {threads.map((t) => {
         const last = t.messages[t.messages.length - 1];
         const lastWords = last.replyAt && last.replyAt >= last.at
@@ -146,7 +153,10 @@ export const MessagesPage = (p: Props) => {
               <time className="msg-row-time">{fmt(t.lastAt)}</time>
             </span>
             <span className="msg-row-last">{lastWords}</span>
-            <span className="msg-row-count">{t.count === 1 ? "1 message" : `${t.count} messages`}</span>
+            <span className="msg-row-count">
+              {t.count === 1 ? "1 message" : `${t.count} messages`}
+              {category === "all" && t.betweenMachines && <span className="msg-machine-label">Between machines</span>}
+            </span>
           </button>
         );
       })}
@@ -201,16 +211,28 @@ export const MessagesPage = (p: Props) => {
          role={sheet ? "dialog" : "region"} aria-label="Messages" tabIndex={-1} ref={rootRef}>
       <header className="place-head">
         <span className="place-title">Messages</span>
-        <span className="msg-head-note">between your sessions' agents</span>
         <span className="place-spacer" />
         <button type="button" className="views-close" aria-label="Close messages" onClick={p.onClose}>×</button>
       </header>
+      {(!narrow || !current) && (
+        <div className="msg-categories" role="group" aria-label="Message categories">
+          {(Object.keys(categories) as Category[]).map((key) => (
+            <button key={key} type="button" aria-pressed={key === category} aria-label={categories[key]}
+                    onClick={() => { if (key !== category) { setCategory(key); setPicked(null); } }}>
+              {categories[key]}
+              {messages && <span>{groups[key].length}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       {messages === null && !failed && <p className="msg-empty">Loading…</p>}
       {failed && messages === null && <p className="msg-empty">Couldn't load the messages. hop tries again in a few seconds.</p>}
       {empty && (
         <div className="msg-empty">
-          <p>No messages between sessions yet.</p>
-          <p>When an agent reaches another session with <code>hop send</code>, their conversation shows here: who wrote, what, and whether it got through.</p>
+          <p>{category === "remote" ? "No messages between machines yet." : category === "local" ? "No messages on this machine yet." : "No messages between sessions yet."}</p>
+          {category === "remote"
+            ? <p>Conversations with shared sessions and sessions on linked computers appear here.</p>
+            : <p>When an agent reaches another session with <code>hop send</code>, you can see the conversation and delivery status here.</p>}
         </div>
       )}
       {threads.length > 0 && (
@@ -220,7 +242,7 @@ export const MessagesPage = (p: Props) => {
         </div>
       )}
       {threads.length > 0 && (
-        <p className="msg-foot">Read-only. Agents write to each other with <code>hop send</code>; you talk to a session in its terminal.</p>
+        <p className="msg-foot">Read-only history. Select a session name above the conversation to open it.</p>
       )}
     </div>
   );

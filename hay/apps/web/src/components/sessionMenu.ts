@@ -148,7 +148,7 @@ export const partnerSessionMenuItems = (s: MenuSession & { partner: string }, d:
     { label: "Open conversation", onSelect: d.onOpen },
     { kind: "separator" },
     { label: "Move to folder", items: [
-      { label: `With ${s.partner}'s others`, checked: current === null, onSelect: () => file(null, "") },
+      { label: "Unfiled", checked: current === null, onSelect: () => file(null, "") },
       ...d.folders.map((f): MenuItem => ({ label: f.name, checked: current === f.id, onSelect: () => file(f.id, f.name) })),
       { kind: "separator" },
       { label: "New folder…", onSelect: () => { void newFolderThen(d.ctx, (f) => file(f.id, f.name)); } }

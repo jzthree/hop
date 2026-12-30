@@ -31,6 +31,12 @@ const row = (names: string) => {
 };
 
 describe("messageThreads", () => {
+  it("distinguishes the person sending to a partner from an agent without a return address", () => {
+    const direct = { ...log[0], from: null, fromName: null, to: "ada/desk" };
+    expect(threadsOf([direct])[0].names["(outside)"]).toBe("You");
+    expect(threadsOf([{ ...direct, to: "studio~s_1" }])[0].names["(outside)"]).toBe("an agent outside hop");
+    expect(threadsOf([{ ...direct, to: "s_1", viaMachine: true }])[0].names["(outside)"]).toBe("Another machine");
+  });
   it("groups by pair, newest conversation first, an answer read off a turn counted", () => {
     const t = threadsOf(log);
     expect(t.map((x) => [x.a, x.b])).toEqual([["s_eval", "s_w"], ["s_boss", "s_w"], ["(outside)", "s_eval"]]);
@@ -50,6 +56,44 @@ describe("messageThreads", () => {
 });
 
 describe("MessagesPage", () => {
+  const remote: AgentMessage[] = [
+    { ...log[0], id: "p1", from: "ada/studio", fromName: "ada/studio", to: "s_w", text: "Check the draft" },
+    { ...log[0], id: "p2", at: NOW, from: "s_w", to: "ada/studio", toName: "ada/studio", text: "Ready", there: "queued" },
+    { ...log[0], id: "l", from: "other~tool", fromName: "Tool (other)", to: "s_w", text: "Linked" },
+    { ...log[0], id: "d", from: null, fromName: "ada (direct)", viaMachine: true, to: "s_eval", text: "Direct" }
+  ];
+  it("keeps a thread in one category in both directions, with the same status, replies and session links", () => {
+    vi.stubGlobal("innerWidth", 1400);
+    const open = vi.fn();
+    render(<MessagesPage placement="page" sessions={sessions} initial={[...log, ...remote]} now={NOW} onClose={() => {}} onOpenSession={open} />);
+    expect(document.querySelectorAll(".msg-row")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "Between machines" }));
+    expect(document.querySelectorAll(".msg-row")).toHaveLength(3);
+    expect(row("ada/studio ⇄ worker")).toHaveTextContent("2 messages");
+    expect(row("Tool (other) ⇄ worker")).toBeInTheDocument();
+    expect(row("ada (direct) ⇄ eval")).toBeInTheDocument();
+    expect(screen.getByText("Queued on the other machine")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Open the conversation with ada/studio"));
+    expect(open).toHaveBeenCalledWith("ada/studio");
+    fireEvent.click(screen.getByRole("button", { name: "This machine" }));
+    expect(document.querySelectorAll(".msg-row")).toHaveLength(3);
+    expect(screen.queryByText("Queued on the other machine")).toBeNull();
+    expect(row("an agent outside hop ⇄ eval")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "eval and worker" })).toBeInTheDocument();
+  });
+
+  it("returns from a phone conversation to its category and can leave an empty category", () => {
+    render(<MessagesPage placement="sheet" sessions={sessions} initial={remote} now={NOW} onClose={() => {}} onOpenSession={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Between machines" }));
+    fireEvent.click(row("ada/studio ⇄ worker"));
+    fireEvent.click(screen.getByRole("button", { name: "All conversations" }));
+    expect(screen.getByRole("button", { name: "Between machines" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "This machine" }));
+    expect(screen.getByText("No messages on this machine yet.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(row("ada/studio ⇄ worker")).toBeInTheDocument();
+  });
+
   it("wide: the newest conversation open beside the list, read-only, each message's fate under it", () => {
     vi.stubGlobal("innerWidth", 1400);
     const seen = vi.fn();

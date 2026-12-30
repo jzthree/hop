@@ -999,10 +999,12 @@ async function queuePartnerMessage(partner, target, fromName, text) {
     if (loadCheckbacks().items.filter((c) => c.fromPartner === partner && (c.status === 'pending' || now - (Number(c.createdAt) || 0) < messages.PAIR_WINDOW_MS)).length >= PARTNER_MAX) {
         return { status: 429, body: { error: 'Too many messages from your hop. Try again in a few minutes' } };
     }
-    const cb = checkbacks.normalizeCheckback({ session: target, message: text, idle: true, queued: true, from: `${fromName || 'an agent'} (${partner})`, createdBy: 'agent' }, now);
+    const sender = fromName ? `${fromName} (${partner})` : `${partner} (direct)`;
+    const cb = checkbacks.normalizeCheckback({ session: target, message: text, idle: true, queued: true, from: sender, createdBy: 'agent' }, now);
     Object.assign(cb, { fromPartner: partner, fromName: fromName || null });
     loadCheckbacks().items.push(cb);
-    logAgentMessage({ id: cb.id, from: messageLog.partnerSide(partner, fromName), to: target, text, at: now, status: 'waiting' });
+    const address = fromName ? { from: messageLog.partnerSide(partner, fromName) } : { from: null, fromName: sender, viaMachine: true };
+    logAgentMessage({ id: cb.id, ...address, to: target, text, at: now, status: 'waiting' });
     saveCheckbacks();
     log(`[partner] ${partner}${fromName ? `/${fromName}` : ''} → ${entry.displayName || target}: queued`, CYAN);
     attemptQueuedNow(cb).catch(() => {});
@@ -10565,15 +10567,19 @@ function loadMessageLog() {
 function saveMessageLog() {
     messageLogFile.save(loadMessageLog());
 }
-const messageSideName = (id) => (messageLog.isPartnerSide(id) ? id : getSessionDisplayName(id) || id);
+const messageSideName = (id, fallback) => {
+    if (!id) return fallback || null;
+    if (messageLog.isMachineSide(id)) return fallback || id;
+    return getSessionDisplayName(id) || fallback || id;
+};
 /** One message from a session (or an agent outside hop) to another, as sent. */
 function logAgentMessage(m) {
     try {
         messageLog.record(loadMessageLog(), {
             ...m,
-            fromName: m.from ? messageSideName(m.from) : null,
-            fromAgent: m.from && !messageLog.isPartnerSide(m.from) ? sessionAgentKind(m.from) : null,
-            toName: messageSideName(m.to)
+            fromName: messageSideName(m.from, m.fromName),
+            fromAgent: m.from && !messageLog.isMachineSide(m.from) ? sessionAgentKind(m.from) : null,
+            toName: messageSideName(m.to, m.toName)
         });
         saveMessageLog();
     } catch (e) { /* best effort */ }
@@ -22335,12 +22341,12 @@ happens until someone clicks it.
             }
             try { syncMessageLog(); } catch (e) { /* show what is kept */ }
             const all = messageLog.prune(loadMessageLog()).messages;
-            const name = (n, fallback) => (n ? (messageLog.isPartnerSide(n) ? n : getSessionDisplayName(n) || fallback || n) : null);
-            // ?with=: one session's (a partner's, "<partner>/<name>"), all that is kept.
+            // Apply the display limit separately, or busy local traffic hides
+            // the other machines even though their conversations are kept.
             const only = typeof parsedUrl.query.with === 'string' && parsedUrl.query.with;
-            const list = (only ? all.filter((m) => m.from === only || m.to === only) : all).slice(-600).map((m) => {
+            const list = messageLog.recentMessages(all, 600, only).map((m) => {
                 const { turnBase, ...rest } = m;
-                return { ...rest, fromName: name(m.from, m.fromName), toName: name(m.to, m.toName) };
+                return { ...rest, fromName: messageSideName(m.from, m.fromName), toName: messageSideName(m.to, m.toName) };
             });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ messages: list }));
@@ -22563,13 +22569,32 @@ happens until someone clicks it.
                         // As that machine lists this one's sessions, so its agent can answer.
                         const here = machineLinkSelfName();
                         const from = input.from || (senderName ? (here ? `${senderName} (${here})` : senderName) : null);
+                        const actor = resolveActor(req);
+                        const text = String(input.text || '').replace(/[\r\n]+$/, '');
+                        const at = Date.now();
+                        const logResult = (status, extra) => {
+                            if ((!sender && actor !== 'agent') || !text.trim()) return;
+                            logAgentMessage({
+                                id: `m_${crypto.randomBytes(6).toString('hex')}`, from: sender,
+                                to: machines.remoteName(remote.machine, remote.name), text, at, status, ...extra
+                            });
+                        };
                         try {
                             const r = await machines.rpc(remote.machine, 'POST', '/api/sessions/send', {
                                 name: remote.name, text: input.text, from: from || undefined,
+                                // Display metadata only. Never send the local id as a fromSession there.
+                                logSender: sender ? { address: here ? machines.remoteName(here, sender) : null, name: senderName } : undefined,
                                 agentOnly: input.agentOnly, mode: input.mode, replyHere: input.replyHere, app: input.app
-                            }, resolveActor(req));
+                            }, actor);
+                            if (r.status === 200 && r.body?.status === 'sent') logResult('delivered', { deliveredAt: Date.now() });
+                            else if (r.status === 200 && r.body?.status === 'queued') logResult('delivered', { there: 'queued' });
+                            else if (r.body?.status === 'not-agent') logResult('refused', { reason: 'no agent in this session' });
+                            else logResult(r.status >= 400 && r.status < 500 ? 'refused' : 'failed', {
+                                reason: typeof r.body?.error === 'string' ? r.body.error : 'no delivery confirmation'
+                            });
                             return reply(r.status || 502, r.body && typeof r.body === 'object' ? r.body : { error: String(r.body || 'no answer') });
                         } catch (e) {
+                            logResult('failed', { reason: e.message });
                             return reply(e.status || 502, { error: e.message });
                         }
                     }
@@ -22588,9 +22613,18 @@ happens until someone clicks it.
                     const text = String(input.text || '').replace(/[\r\n]+$/, '');
                     // Between agents (another session, or one outside hop),
                     // the Messages page keeps it — refused ones included.
-                    const betweenAgents = fromSession ? fromSession !== target : actor === 'agent';
+                    // A machine link's sender is for the log alone. It cannot
+                    // confer access, bypass a limit or act as a local session.
+                    const linked = !fromSession && req.headers['x-hop-machine-link'] === '1';
+                    const origin = linked && machines.parseRemote(input.logSender?.address);
+                    const logSender = linked ? {
+                        viaMachine: true,
+                        from: origin ? machines.remoteName(origin.machine, origin.name) : null,
+                        fromName: String(input.logSender?.name || input.from || 'Another machine').slice(0, 160) + (origin ? ` (${origin.machine})` : '')
+                    } : { from: fromSession };
+                    const betweenAgents = fromSession ? fromSession !== target : actor === 'agent' || (linked && !!input.logSender);
                     const logRefusal = (status, reason) => {
-                        if (betweenAgents && text.trim()) logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromSession, to: target, text, at: now, status, reason });
+                        if (betweenAgents && text.trim()) logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, ...logSender, to: target, text, at: now, status, reason });
                     };
                     if (!answering && !canActorAccessSession(actor, getEffectiveSessionConfig(target))) {
                         logRefusal('refused', 'agent access is off for this session');
@@ -22623,7 +22657,7 @@ happens until someone clicks it.
                             sendTerminalInput(e2, '\r');
                             await sleepMs(200);
                         } finally { try { closeTerminalApiEntry(e2.id); } catch (e) { /* closed */ } }
-                        if (betweenAgents) logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, from: fromSession, to: target, text, at: now, status: 'delivered', deliveredAt: Date.now(), reason: 'typed into a shell' });
+                        if (betweenAgents) logAgentMessage({ id: `m_${crypto.randomBytes(6).toString('hex')}`, ...logSender, to: target, text, at: now, status: 'delivered', deliveredAt: Date.now(), reason: 'typed into a shell' });
                         return reply(200, { ok: true, status: 'sent' });
                     }
                     const cb = checkbacks.normalizeCheckback({
@@ -22643,7 +22677,7 @@ happens until someone clicks it.
                     }, now);
                     if (input.mode === 'now') cb.sendNow = true;
                     store.items.push(cb);
-                    if (betweenAgents) logAgentMessage({ id: cb.id, from: fromSession, to: target, text, at: now, status: 'waiting', replyHere: cb.replyHere === true });
+                    if (betweenAgents) logAgentMessage({ id: cb.id, ...logSender, to: target, text, at: now, status: 'waiting', replyHere: cb.replyHere === true });
                     saveCheckbacks();
                     log(`[queue] ${cb.id} for ${entry.displayName || target} from ${cb.from || '?'}${phase === 'working' ? ' (busy: queued)' : ''}`, DIM);
                     if (input.mode !== 'queue') await attemptQueuedNow(cb);

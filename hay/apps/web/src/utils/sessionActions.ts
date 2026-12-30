@@ -206,13 +206,13 @@ export const shareWithPartner = async ({ notice }: ActionContext, s: ActionTarge
     const res = await post("/api/partners/share", { session: keyOf(s), partner, on });
     const data = await res.json().catch(() => ({} as { error?: string }));
     if (!res.ok) { notice(data.error || "Could not change the sharing"); return false; }
-    notice(on ? `Shared ${labelOf(s)}: ${partner}'s agents can message it. They don't see it` : `${labelOf(s)} is no longer shared with ${partner}`);
+    notice(on ? `${partner} and their agents can message ${labelOf(s)}. Viewing is off.` : `${labelOf(s)} is no longer shared with ${partner}`);
     return true;
   } catch { notice("Could not change the sharing"); return false; }
 };
 /** Let someone also see a session shared with them (sharing it first), or no longer. */
 export const letPartnerView = async ({ notice }: ActionContext, s: ActionTarget, partner: string, on: boolean, shared: boolean): Promise<boolean> => {
-  if (on && !window.confirm(`Let ${partner} see ${labelOf(s)} as you do: its terminal, conversation, views, calendar and pulse? They can't type in it or change anything. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.`)) return false;
+  if (on && !window.confirm(`Let ${partner} see ${labelOf(s)} as you do: its terminal, conversation, views, calendar and pulse? They can send labeled messages. Terminal control stays with you. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.`)) return false;
   try {
     for (const [path, body] of [...(on && !shared ? [["share", { session: keyOf(s), partner, on: true }] as const] : []), ["view", { session: keyOf(s), partner, on }] as const]) {
       const res = await post(`/api/partners/${path}`, body);
@@ -226,7 +226,7 @@ export const letPartnerView = async ({ notice }: ActionContext, s: ActionTarget,
 /** Where a partner's session sits in this hop's list; their hop never hears of it. */
 export const filePartnerSession = (ctx: ActionContext, partner: string, session: string, folderId: string | null, folderName: string) =>
   simple(ctx, "/api/partners/file", { partner, session, folderId },
-    folderId ? `Filed under ${folderName}` : `Back with ${partner}'s others`, "Could not move session");
+    folderId ? `Filed under ${folderName}` : "Moved to Unfiled", "Could not move session");
 /** A new session on one of your other machines. */
 export const createOnMachine = (ctx: ActionContext, machine: string, name: string) =>
   simple(ctx, "/api/machines/sessions", { machine, name }, `Started ${name} on ${machine}`, "Could not start it there");

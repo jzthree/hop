@@ -33,22 +33,22 @@ const TITLE: Record<PartnerApproval["kind"], (a: PartnerApproval) => string> = {
 const YES: Record<PartnerApproval["kind"], string> = { invite: "Invite", pair: "Pair", share: "Share", view: "Let them view", resume: "Resume", message: "Deliver" };
 
 const Detail = ({ a }: { a: PartnerApproval }) => {
-  if (a.kind === "invite") return <p>Makes a code for them that works once. Their agents can message only the sessions you share.</p>;
-  if (a.kind === "pair") return <p>Their hop is at <b>{a.url}</b>. Their agents can message only the sessions you share.</p>;
+  if (a.kind === "invite") return <p>Makes a code for them that works once. They and their agents can message only the sessions you share.</p>;
+  if (a.kind === "pair") return <p>Their hop is at <b>{a.url}</b>. They and their agents can message only the sessions you share.</p>;
   if (a.kind === "share" && a.sessions) return (
     <>
-      <p>Their agents will be able to send messages to every session below. Each keeps all the access it has now. Sessions you make later are not shared.</p>
+      <p>They and their agents can send labeled messages to every session below. Each keeps all the access it has now. Sessions you make later are not shared.</p>
       <pre className="partner-ask-text" tabIndex={0} aria-label="Sessions to share">{a.sessions.join("\n")}</pre>
     </>
   );
-  if (a.kind === "share") return <p>Their agents will be able to send messages to this session. It keeps all the access it has now, so share one made for the job.{a.about ? <> They see it as: “{a.about}”</> : null}</p>;
+  if (a.kind === "share") return <p>They and their agents can send labeled messages to this session. It keeps all the access it has now, so share one made for the job.{a.about ? <> They see it as: “{a.about}”</> : null}</p>;
   if (a.kind === "view") return (
     <>
-      <p>They will see what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
+      <p>They will see what you see: terminal, conversation, views, calendar and pulse. They can send labeled messages. Terminal control stays with you. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
       <pre className="partner-ask-text" tabIndex={0} aria-label="Sessions to view">{a.sessions?.join("\n")}</pre>
     </>
   );
-  if (a.kind === "resume") return <p>Their agents can message the sessions you share again.</p>;
+  if (a.kind === "resume") return <p>They and their agents can message the sessions you share again.</p>;
   return (
     <>
       <p>For <b>{a.session}</b>. Delivering it also lets this sender's later messages in.</p>

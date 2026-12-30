@@ -1,4 +1,7 @@
-import { partnerNote, partnerRows, type Partner } from "../utils/partnerRoster";
+import { SessionOwners } from "./SessionOwners";
+import { PartnerPreview } from "./PartnerLook";
+import { partnerSessionMenuItems } from "./sessionMenu";
+import { partnerNote, readPartnerKey, sessionsForOwner, useOwnerFilter, type OwnerFilter, type Partner } from "../utils/partnerRoster";
 import {
   useEffect,
   useLayoutEffect,
@@ -149,7 +152,9 @@ type Props = {
   // keyboard's focus home), just shown there. onFilterChange lets the
   // sidebar's list filter by what is typed.
   sidebarDocked?: boolean;
-  /** Other people's hops, listed here where there is no sidebar; a session of theirs opens its conversation. */
+  /** Partner rows share this list, but only open the partner's conversation. */
+  ownerFilter?: OwnerFilter;
+  onPartnersChanged?: () => void;
   partners?: Partner[];
   onOpenPartnerSession?: (id: string) => void;
   searchPortal?: HTMLElement | null;
@@ -1436,13 +1441,15 @@ const LiveTile = ({ wsBase, room, userName, theme, live, deliberate, claudeApp, 
 };
 
 
+const NO_PARTNERS: Partner[] = [];
+
 export const SessionSwitcher = ({
   open,
   sessions,
   currentRoom,
   onClose,
   dismissable = true,
-  onSwitch,
+  onSwitch: switchLocal,
   onRefresh,
   onNotice,
   tileWsBase,
@@ -1466,7 +1473,9 @@ export const SessionSwitcher = ({
   onOpenDesktop,
   onOpenCheckbacks,
   sidebarDocked = false,
-  partners,
+  partners = NO_PARTNERS,
+  ownerFilter,
+  onPartnersChanged,
   onOpenPartnerSession,
   covered = false,
   wallLead,
@@ -1493,6 +1502,13 @@ export const SessionSwitcher = ({
   const onFilterChangeRef = useRef(onFilterChange);
   onFilterChangeRef.current = onFilterChange;
   useEffect(() => { onFilterChangeRef.current?.(open ? filter : ""); }, [filter, open]);
+  const ownFilterState = useOwnerFilter(partners);
+  const owners = ownerFilter ?? ownFilterState;
+  const owner = owners.owner;
+  const roster = useMemo(() => sessionsForOwner(sessions, onOpenPartnerSession ? partners : NO_PARTNERS, owner),
+    [sessions, partners, owner, onOpenPartnerSession]);
+  const onSwitch = (s: SwitcherSession) => s.partner ? onOpenPartnerSession?.(sessionKey(s)) : switchLocal(s);
+  const partnerCtx = { notice: onNotice, refresh: () => { onRefresh(); onPartnersChanged?.(); } };
   const [originScope, setOriginScope] = useState<SessionOriginScope>(scopeProp ?? "user");
   // Tile zoom: bigger tiles show more of each terminal preview.
   const [zoom, setZoom] = useState(() => {
@@ -1833,6 +1849,12 @@ export const SessionSwitcher = ({
     await folderApi("/api/folders/delete", { id: folder.id }, "Could not delete folder");
   };
   const fileSession = async (key: string, folderId: string | null) => {
+    const peer = readPartnerKey(key);
+    if (peer) {
+      const label = folders.find((f) => f.id === folderId)?.name || "";
+      await actions.filePartnerSession(partnerCtx, peer.partner, peer.session, folderId, label);
+      return;
+    }
     await folderApi("/api/sessions/move", { internalName: key, folderId }, "Could not move session");
   };
 
@@ -2048,8 +2070,8 @@ export const SessionSwitcher = ({
   const suppressTapRef = useRef(false);
 
   const visibleSessions = useMemo(
-    () => filterSessionsByOrigin(sessions, originScope),
-    [sessions, originScope]
+    () => filterSessionsByOrigin(roster, originScope),
+    [roster, originScope]
   );
   // Read once per session-list refresh rather than per card: every tile on a
   // 30-session wall hitting localStorage on each of the wall's frequent
@@ -2095,6 +2117,7 @@ export const SessionSwitcher = ({
     | null
   >(null);
   useEffect(() => { if (!open) { frozenOrderRef.current = null; frozenQueryRef.current = null; } }, [open]);
+  const frozenOwner = useRef(owner);
   // A non-empty query, whichever render branch the model picks for it.
   const searching = filter.trim().length > 0;
   const model = useMemo(() => {
@@ -2103,7 +2126,12 @@ export const SessionSwitcher = ({
     // found from the user tab: Jian, 2026-12-26, "often a empty result while
     // it should return something"). The browsing wall shows only unparked
     // sessions of the chosen origin.
-    const pool = filter.trim() ? sessions : wallSessions;
+    if (frozenOwner.current !== owner) {
+      frozenOrderRef.current = null;
+      frozenQueryRef.current = null;
+      frozenOwner.current = owner;
+    }
+    const pool = filter.trim() ? roster : wallSessions;
     const live = buildSwitcherModel(pool, currentRoom, filter, sortMode, manualOrder, folders);
     if (!open) return live;
     const query = filter.trim();
@@ -2196,7 +2224,7 @@ export const SessionSwitcher = ({
       else groups.push({ label, rows: [s] });
     }
     return { mode: "project" as const, groups: groups.filter((g) => g.rows.length > 0) };
-  }, [open, sessions, wallSessions, currentRoom, filter, sortMode, manualOrder, originScope]);
+  }, [open, roster, owner, wallSessions, currentRoom, filter, sortMode, manualOrder, originScope, folders]);
 
   // ── Keyboard-first palette: ⌘K → type to filter → ↑↓ → Enter, no mouse. ──
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -2233,11 +2261,11 @@ export const SessionSwitcher = ({
   const allSessionsRef = useRef(sessions);
   allSessionsRef.current = sessions;
   const contentMatches = useMemo(() => {
-    const byKey = new Map(sessions.map((s) => [sessionKey(s), s]));
+    const byKey = new Map(roster.filter((s) => !s.partner).map((s) => [sessionKey(s), s]));
     return contentHits
       .map((h) => { const session = byKey.get(h.key); return session ? { session, snippet: h.snippet } : null; })
       .filter((m): m is { session: SwitcherSession; snippet: string } => !!m);
-  }, [contentHits, sessions]);
+  }, [contentHits, roster]);
   // The server caps how many sessions it greps per keystroke; when the fleet
   // exceeds the cap, say so — silence would read as "searched everything".
   const [contentTruncated, setContentTruncated] = useState(false);
@@ -2349,14 +2377,16 @@ export const SessionSwitcher = ({
     }
     extraContentMatches.forEach((m) => seen.add(sessionKey(m.session)));
     const out: Array<{ session: SwitcherSession; snippet: string }> = [];
+    const allowed = new Set(roster.map(sessionKey));
     for (const m of deepSearch.rows) {
+      if (!allowed.has(sessionKey(m.session))) continue;
       const key = sessionKey(m.session);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(m);
     }
     return out;
-  }, [deepSearch, model, extraContentMatches, filter]);
+  }, [deepSearch, model, extraContentMatches, filter, roster]);
 
   // Flat navigation order = exactly the visual order: heroes, then group rows
   // (and under a filter: name matches, then on-screen content matches).
@@ -2447,7 +2477,7 @@ export const SessionSwitcher = ({
     setKbdIndex(filter ? 0 : Math.max(0, currentIdx));
     document.querySelector(".switcher-scroll")?.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, filter, originScope]);
+  }, [open, filter, originScope, owner]);
   // Background refreshes may shrink the list — keep the selection in range.
   useEffect(() => {
     setKbdIndex((i) => Math.min(i, Math.max(0, flatNav.length - 1)));
@@ -2559,7 +2589,7 @@ export const SessionSwitcher = ({
       : model.mode === "filter" ? [...model.rows, ...contentMatches.map((m) => m.session)]
       : model.rows
     )) {
-      if (s.type === "port") continue;
+      if (s.type === "port" || s.partner) continue;
       const key = sessionKey(s);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
@@ -2632,7 +2662,7 @@ export const SessionSwitcher = ({
     const timer = window.setTimeout(() => {
       longPressRef.current = null;
       suppressTapRef.current = true;
-      setSheet({ session, mode: "menu", anchor: { x: pressX, y: pressY } });
+      openSheet(session, { x: pressX, y: pressY });
     }, LONG_PRESS_MS);
     longPressRef.current = { timer, startX: pressX, startY: pressY };
   };
@@ -2668,7 +2698,7 @@ export const SessionSwitcher = ({
     if (idx >= 0) setKbdIndex(idx);
   };
   const canFocusInPlace = (session: SwitcherSession) =>
-    interactiveTiles && session.active && session.type !== "port";
+    interactiveTiles && !session.partner && session.active && session.type !== "port";
 
   const handleTap = (session: SwitcherSession) => {
     // Same immediacy when the tap switches sessions: focus leaves the filter
@@ -2679,6 +2709,7 @@ export const SessionSwitcher = ({
       suppressTapRef.current = false;
       return;
     }
+    if (session.partner) { onSwitch(session); return; }
     if (currentRoom !== null && (session.internalName === currentRoom || session.name === currentRoom)) {
       onClose();
       return;
@@ -2733,7 +2764,7 @@ export const SessionSwitcher = ({
   // Below the live-tile zoom nothing is engaged: the keyboard's tile is.
   const kbdKey = kbdIndex >= 0 && flatNav[kbdIndex] ? sessionKey(flatNav[kbdIndex]) : null;
   const selectedKey = open ? ((interactiveTiles ? focusedKey : null) ?? kbdKey) : null;
-  useEffect(() => { onFocusedChangeRef.current?.(selectedKey); }, [selectedKey]);
+  useEffect(() => { onFocusedChangeRef.current?.(selectedKey && readPartnerKey(selectedKey) ? null : selectedKey); }, [selectedKey]);
   const doneRequestRef = useRef(0);
   useEffect(() => {
     if (!open || !focusRequest || doneRequestRef.current === focusRequest.seq) return;
@@ -2933,6 +2964,16 @@ export const SessionSwitcher = ({
 
   const openSheet = (session: SwitcherSession, anchor?: { x: number; y: number }) => {
     cancelLongPress();
+    if (session.partner) {
+      setMenu({
+        ...(anchor || { x: window.innerWidth / 2, y: window.innerHeight / 3 }),
+        title: session.displayName, subtitle: `on ${session.partner}'s hop`,
+        items: partnerSessionMenuItems({ ...session, partner: session.partner }, {
+          ctx: partnerCtx, folders, onOpen: () => onSwitch(session)
+        })
+      });
+      return;
+    }
     // A missing anchor must degrade to a centered menu, never crash the render.
     setSheet({
       session,
@@ -3212,6 +3253,7 @@ export const SessionSwitcher = ({
         onDragOver={(e) => {
           if (isFileDrag(e.dataTransfer)) {
             e.preventDefault();
+            if (s.partner) { e.dataTransfer.dropEffect = "none"; return; }
             e.dataTransfer.dropEffect = "copy";
             if (fileDropKey !== key) setFileDropKey(key);
             return;
@@ -3233,7 +3275,7 @@ export const SessionSwitcher = ({
             // No suppressTapRef here: a file dragged in from outside ends
             // with no release click to swallow, so the flag would eat the
             // person's NEXT click on a card instead.
-            void uploadFilesTo(s, filesFrom(e.dataTransfer));
+            if (!s.partner) void uploadFilesTo(s, filesFrom(e.dataTransfer));
             return;
           }
           if (draggable) { e.preventDefault(); suppressTapRef.current = true; setDragKey(null); }
@@ -3280,7 +3322,8 @@ export const SessionSwitcher = ({
           onPointerDown={sortMode === "manual" && isFocusedCard ? () => setDragArmKey(key) : undefined}
         >
           {dots(s)}
-          <span className="switcher-card-name">{s.displayName}</span>
+          <span className="switcher-card-name" title={s.partner ? s.name : undefined}>{s.displayName}</span>
+          {s.partner && zoomLevel.min >= 210 && <span className="hop-tag" title={s.name}>{s.partner}</span>}
           {current && <span className="switcher-chip current">CURRENT</span>}
           {originScope === "all" && s.createdBy === "agent" && (
             <span
@@ -3308,7 +3351,9 @@ export const SessionSwitcher = ({
             room for a second text line. */}
         {s.tagline && <div className="switcher-card-tagline" title={s.tagline}>{s.tagline}</div>}
         <SessionBadges badges={s.badges} className="switcher-card-badges" />
-        {interactiveTiles && tileWsBase && s.active && s.type !== "port" && (tileIsTerminal(key) || focusedKey === key || current) ? (
+        {s.partner ? (
+          <PartnerPreview id={key} active={s.active} canView={!!s.partnerView} covered={covered} theme={terminalTheme} />
+        ) : interactiveTiles && tileWsBase && s.active && s.type !== "port" && (tileIsTerminal(key) || focusedKey === key || current) ? (
           <div className="switcher-preview switcher-preview-live">
             <LiveTile
               wsBase={tileWsBase}
@@ -3420,7 +3465,9 @@ export const SessionSwitcher = ({
               )}
           </span>
           <span className="switcher-card-dir" title={s.cwd || undefined}>{dirPath(s) ? `\u200E${dirPath(s)}\u200E` : "\u00a0"}</span>
-          <span className="switcher-card-when">{meta(s)}</span>
+          {s.partner && zoomLevel.min < 210
+            ? <span className="hop-tag" title={s.name}>{s.partner}</span>
+            : <span className="switcher-card-when">{meta(s)}</span>}
         </div>
       </div>
     );
@@ -3459,6 +3506,7 @@ export const SessionSwitcher = ({
         <div className="phone-row-body">
           <div className="phone-row-head">
             <span className="phone-row-name">{s.displayName}</span>
+            {s.partner && <span className="hop-tag" title={s.name}>{s.partner}</span>}
             {originScope === "all" && s.createdBy === "agent" && <span className="switcher-chip agent" title="Started by an agent">AGENT</span>}
             {app && <span className={`phone-row-app app-${app.replace(/[^a-z0-9]/gi, "")}`}>{app}</span>}
             {scheduled > 0 && (
@@ -3483,6 +3531,7 @@ export const SessionSwitcher = ({
             <SessionActivity session={s} className="phone-row-time" compact />
           </div>
           {wants && <div className="phone-row-why">{phoneAttentionLabel(s)}</div>}
+          {s.partner && <div className="phone-row-tagline">{!s.active ? "Offline" : s.partnerView ? "View and message" : "Messages only"}</div>}
           {s.tagline ? <div className="phone-row-tagline">{s.tagline}</div>
             : dirPath(s) ? <div className="phone-row-tagline dir">{`\u200E${dirPath(s)}\u200E`}</div> : null}
           <SessionBadges badges={s.badges} className="phone-row-badges" />
@@ -3507,7 +3556,7 @@ export const SessionSwitcher = ({
 
   // The app's toolbar summary: counts across the WHOLE fleet, so narrowing
   // the scope never reports "quiet" while another scope is waiting on you.
-  const fleet = sessions.filter((s) => s.type !== "port" && !s.parked);
+  const fleet = roster.filter((s) => s.type !== "port" && !s.parked);
   const fleetWanting = fleet.filter((s) => s.bellUnseen);
   const shownWall = wallSessions.filter((s) => s.type !== "port");
   // Every check-back pending on the sessions in this scope (the ⏰ entry).
@@ -3515,7 +3564,7 @@ export const SessionSwitcher = ({
   const phoneSummary = fleetSummaryCompact(
     shownWall.length, fleet.length, fleetWanting.length,
     fleetWanting.length - shownWall.filter((s) => s.bellUnseen).length,
-    sessions.filter((s) => s.type !== "port" && s.parked).length
+    roster.filter((s) => s.type !== "port" && s.parked).length
   );
   const scopeLabel = { user: "You", agent: "Agents", all: "All" } as const;
   const changeScope = (scope: SessionOriginScope) => {
@@ -3640,26 +3689,28 @@ export const SessionSwitcher = ({
   // Inline quick actions (desktop hover): rename + kill without the sheet.
   const inlineActions = (s: SwitcherSession) => (
     <span className="switcher-inline-actions">
-      <button
-        type="button"
-        className="switcher-icon-btn"
-        aria-label={`Rename ${s.displayName}`}
-        title="Rename"
-        onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); startRename(s, { x: r.right, y: r.bottom }); }}
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
-      </button>
-      <button
-        type="button"
-        className="switcher-icon-btn danger"
-        aria-label={`Kill ${s.displayName}`}
-        title="Kill session"
-        onClick={(e) => { e.stopPropagation(); killSessionByRef(s); }}
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>
-      </button>
+      {!s.partner && <>
+        <button
+          type="button"
+          className="switcher-icon-btn"
+          aria-label={`Rename ${s.displayName}`}
+          title="Rename"
+          onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); startRename(s, { x: r.right, y: r.bottom }); }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+        </button>
+        <button
+          type="button"
+          className="switcher-icon-btn danger"
+          aria-label={`Kill ${s.displayName}`}
+          title="Kill session"
+          onClick={(e) => { e.stopPropagation(); killSessionByRef(s); }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>
+        </button>
+      </>}
       <button
         type="button"
         className="switcher-icon-btn"
@@ -3965,6 +4016,7 @@ export const SessionSwitcher = ({
           </form>
         )}
       </div>
+      {!sidebarDocked && onOpenPartnerSession && <SessionOwners partners={partners} filter={owners} />}
       <div
         className="switcher-scroll"
         ref={scrollRef}
@@ -4144,25 +4196,9 @@ export const SessionSwitcher = ({
             ))}
           </>
         )}
-        {/* No sidebar here (a phone, a narrow window): other people's sessions follow yours. */}
-        {!sidebarDocked && originScope !== "agent" && onOpenPartnerSession && partners?.map((x) => {
-          const q = filter.trim().toLowerCase();
-          const rows = partnerRows([x]).filter((s) => !q || s.displayName.toLowerCase().includes(q) || (s.tagline || "").toLowerCase().includes(q));
-          const note = q ? null : partnerNote(x);
-          if (!rows.length && !note) return null;
-          return (
-            <section key={"partner:" + x.name} className="switcher-group partner-group">
-              <h3 className="switcher-group-label">{x.name} <span className="hop-tag">their hop</span></h3>
-              {rows.map((s) => (
-                <button key={s.name} type="button" className="partner-row" onClick={() => onOpenPartnerSession(s.name)}>
-                  <span className={"rail-dot " + (s.active === false ? "off" : s.agentPhase === "working" ? "working" : "live")} aria-hidden="true" />
-                  <span className="partner-row-text"><b>{s.displayName}</b>{s.tagline && <span>{s.tagline}</span>}</span>
-                  <span className="phone-row-chevron" aria-hidden="true">›</span>
-                </button>
-              ))}
-              {note && <p className="rail-note">{note}</p>}
-            </section>
-          );
+        {!sidebarDocked && originScope !== "agent" && !searching && owner !== "mine:" && onOpenPartnerSession && partners.map((p) => {
+          const note = (!owner || owner === "shared:" || owner === p.name) && partnerNote(p);
+          return note && <p key={p.name} className="rail-note">{p.name} · {note}</p>;
         })}
         {!searching && parkedSessions.length > 0 && (
           <section className="switcher-group switcher-parked">

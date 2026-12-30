@@ -6,6 +6,20 @@ const os = require('node:os');
 const path = require('node:path');
 const chat = require('../lib/session-chat');
 
+test('a shared-session message is attributed to its hop in Chat and Answers, including a direct sender', () => {
+    const messages = require('../lib/messages');
+    const answers = require('../lib/answers');
+    for (const [fromName, label] of [['studio', 'ada/studio'], [null, 'ada (direct)']]) {
+        const content = messages.typedText({ queued: true, fromPartner: 'ada', fromName, createdBy: 'agent', message: 'Check the layout' });
+        assert.ok(content.includes("ada's hop"));
+        assert.equal(content.includes('hop send'), !!fromName);
+        const item = chat.parseTranscriptLines([JSON.stringify({ type: 'USER_INPUT', content })]).items[0];
+        assert.deepEqual([item.origin, item.by, item.text], ['agent', label, 'Check the layout']);
+        const d = answers.describe(content);
+        assert.deepEqual([d.from, d.by], ['agents', label]);
+    }
+});
+
 test('chat distinguishes a live decision from the last notification without reading unrelated screens', async () => {
     const now = Date.now();
     const ask = { type: 'question', at: now - 2000, message: 'Which build?' };

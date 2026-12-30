@@ -2618,6 +2618,42 @@ test('hop send to agy: one paste across writes, no Enter on a clipped tail', asy
 // one agent's session reaches another's agent marked with who sent it and
 // how to answer; the answer comes back the same way, even where agents may
 // not otherwise go; two agents can't trade messages without end.
+test('linked machine messages retain sender and queue status without recording personal input', async (t) => {
+  const WebSocket = require('ws');
+  const api = (method, p, body, headers = userHeaders) => requestJson(state.port, state.sessionSecret, method, p, body, headers);
+  const joined = await api('POST', '/api/machines/add', { name: 'studio' });
+  assert.equal(joined.status, 200);
+  const ws = new WebSocket(`ws://127.0.0.1:${state.port}/api/machines/link`, {
+    headers: { authorization: `Bearer ${joined.data.command.split(' ').pop()}` }
+  });
+  t.after(async () => {
+    ws.close();
+    await api('POST', '/api/machines/remove', { name: 'studio' });
+  });
+  await require('node:events').once(ws, 'open');
+  const sends = [];
+  ws.on('message', (buf) => {
+    const msg = JSON.parse(String(buf));
+    if (msg.t !== 'http') return;
+    const send = msg.path === '/api/sessions/send';
+    if (send) sends.push(msg);
+    const refused = msg.body?.text === 'remote refusal';
+    ws.send(JSON.stringify({ t: 'res', id: msg.id, status: refused ? 403 : 200,
+      body: refused ? { error: 'not allowed' } : send ? { ok: true, status: 'queued' } : { sessions: [] } }));
+  });
+  const send = (text, headers) => api('POST', '/api/sessions/send', { internalName: 'studio~s_one', text }, headers);
+  assert.equal((await send('remote agent', agentHeaders)).status, 200);
+  assert.equal((await send('personal typing', userHeaders)).status, 200);
+  assert.equal((await send('remote refusal', agentHeaders)).status, 403);
+  assert.equal(sends[0].actor, 'agent');
+  assert.equal(sends[0].body.fromSession, undefined);
+  const rows = (await api('GET', '/api/messages?with=studio~s_one')).data.messages;
+  assert.deepEqual(rows.map((m) => [m.text, m.status, m.there]), [
+    ['remote agent', 'delivered', 'queued'], ['remote refusal', 'refused', undefined]
+  ]);
+  assert.equal((await api('GET', '/api/messages', null, agentHeaders)).status, 403);
+});
+
 test('hop send: a message from another session says who sent it, and the answer finds its way back', async () => {
   const { execFile } = require('node:child_process');
   const mk = async (name) => {
@@ -2675,6 +2711,10 @@ test('hop send: a message from another session says who sent it, and the answer 
   const closed = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName: B, text: 'unasked', agentOnly: true }, agentHeaders);
   assert.equal(closed.status, 403);
   assert.match(closed.data.error, /msgbeta doesn't take messages from agents.*Enable agent access/);
+  const fromLinked = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', {
+    internalName: B, text: 'from linked machine', agentOnly: true, logSender: { address: 'studio~s_x', name: 'art' }
+  }, { ...agentHeaders, 'X-Hop-Machine-Link': '1' });
+  assert.equal(fromLinked.status, 403, 'a remote log address does not authorize a local sender');
   const answer = await hop(['send', 'msgalpha', 'Loss is 0.31 and falling'], cliEnv(B, true));
   assert.equal(answer.code, 0, answer.out);
   await until(async () => (await got(aDir)).length === 1, 15000, 'the answer to reach alpha');
@@ -2767,6 +2807,8 @@ fs.writeFileSync(out, r.stdout + r.stderr + '\\nexit=' + r.status + '\\n');
   assert.equal(find('Loss is 0.31 and falling')?.from, B);
   assert.equal(find('Loss is 0.31 and falling')?.status, 'delivered');
   assert.deepEqual([find('unasked')?.from, find('unasked')?.status], [null, 'refused'], 'an agent outside hop, turned away');
+  const remote = find('from linked machine');
+  assert.deepEqual([remote?.from, remote?.fromName, remote?.viaMachine, remote?.status], ['studio~s_x', 'art (studio)', true, 'refused']);
   assert.equal(find('status?')?.reply, 'Loss is 0.29 now.', 'read off the turn');
   assert.equal(find('from me'), undefined, 'the person\'s own messages are not agent talk');
   assert.ok(log.some((m) => /^ping \d+$/.test(m.text) && m.status === 'cancelled'), 'cancelled in the queue');

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
+import { attachScrollFlywheel } from "../utils/scrollFlywheel";
+import { installTerminalCopy } from "../utils/terminalCopy";
 import { Prose } from "../utils/prose";
 import { readPartnerKey } from "../utils/partnerRoster";
 import { relativeTime } from "../utils/switcherModel";
@@ -24,9 +26,39 @@ const get = async (url: string, signal?: AbortSignal) => {
 };
 
 type Screen = { off?: boolean; reset?: boolean; data?: string; offset?: number; cols?: number; rows?: number };
-const FONT = 13, MIN_FONT = 5;
+const FONT = 13;
 
-export const PartnerScreen = ({ id, theme }: { id: string; theme?: ITheme }) => {
+// A tile can look at the same read-only screen as the full page. Keep it
+// off the local terminal sockets and stop polling when it leaves the wall.
+export const PartnerPreview = ({ id, active, canView, covered, theme }: {
+  id: string; active: boolean; canView: boolean; covered: boolean; theme?: ITheme;
+}) => {
+  const box = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const enabled = active && canView && !covered;
+  useEffect(() => {
+    if (!enabled || !box.current) return;
+    if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [enabled]);
+  return (
+    <div className="switcher-preview partner-preview" ref={box}>
+      {enabled && visible ? <PartnerScreen id={id} theme={theme} preview /> : (
+        <span>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+            <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z" />
+            <path d="M7 9h10M7 13h6" />
+          </svg>
+          {!active ? "Offline" : canView ? "View and message" : "Messages only"}
+        </span>
+      )}
+    </div>
+  );
+};
+
+export const PartnerScreen = ({ id, theme, preview = false, fontSize = FONT }: { id: string; theme?: ITheme; preview?: boolean; fontSize?: number }) => {
   const box = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -35,22 +67,34 @@ export const PartnerScreen = ({ id, theme }: { id: string; theme?: ITheme }) => 
   useEffect(() => {
     if (!host.current || !box.current) return;
     const term = new Terminal({
-      cols: 80, rows: 24, scrollback: 10_000, disableStdin: true, cursorBlink: false, allowProposedApi: true,
+      cols: 80, rows: 24, scrollback: preview ? 0 : 10_000, disableStdin: true, cursorBlink: false, allowProposedApi: true,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-terminal").trim() || "Menlo, Monaco, 'Courier New', monospace",
-      fontSize: FONT, lineHeight: 1.3, scrollSensitivity: 4, fastScrollSensitivity: 12, macOptionClickForcesSelection: true, theme,
+      fontSize, lineHeight: 1.3, scrollSensitivity: 4, fastScrollSensitivity: 12, macOptionClickForcesSelection: true, theme,
       linkHandler: { activate: (_e, uri) => { if (/^https?:\/\//.test(uri)) window.open(uri, "_blank", "noopener"); } }
     });
     // The program there may ask for the mouse; here the wheel only scrolls.
     term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (p) => p.length === 1 && [9, 1000, 1002, 1003, 1005, 1006, 1007, 1015].includes(Number(p[0])));
     term.open(host.current);
+    if (preview) host.current.inert = true;
     termRef.current = term;
-    // Their size, whole: the letters shrink to fit this window.
+    const removeCopy = !preview && installTerminalCopy(term);
+    const removeScroll = !preview && attachScrollFlywheel(host.current, () => termRef.current, {
+      linesPerNotch: 4, lineHeightPx: () => (term.options.fontSize || fontSize) * 1.3
+    });
+    // Preserve the terminal geometry on the other hop. At phone widths
+    // allow panning instead of shrinking the text down to a few pixels.
     const fit = () => {
       const b = box.current, el = host.current?.querySelector<HTMLElement>(".xterm-screen");
       if (!b || !el || !el.offsetWidth || !b.clientWidth) return;
-      const now = term.options.fontSize || FONT;
+      if (preview) {
+        const scale = Math.min(b.clientWidth / el.offsetWidth, b.clientHeight / el.offsetHeight, 1);
+        el.style.transform = `scale(${scale})`;
+        el.style.transformOrigin = "top left";
+        return;
+      }
+      const now = term.options.fontSize || fontSize;
       const scale = Math.min((b.clientWidth - 24) / el.offsetWidth, (b.clientHeight - 12) / el.offsetHeight);
-      const next = Math.max(MIN_FONT, Math.min(FONT, Math.floor(now * scale * 2) / 2));
+      const next = Math.min(fontSize, Math.max(11, Math.floor(now * scale * 2) / 2));
       if (next !== now) term.options.fontSize = next;
     };
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
@@ -71,7 +115,7 @@ export const PartnerScreen = ({ id, theme }: { id: string; theme?: ITheme }) => 
           if (d.reset) { term.resize(d.cols!, d.rows!); term.write("\x1bc"); }
           if (d.data) term.write(d.data, d.reset ? fit : undefined);
           since = d.offset ?? null;
-          await sleep(250);
+          await sleep(preview ? 5000 : 250);
         } catch (e) {
           if (stop.signal.aborted) return;
           setNote((e as Error).message || "Their hop did not answer"); since = null;
@@ -79,8 +123,13 @@ export const PartnerScreen = ({ id, theme }: { id: string; theme?: ITheme }) => 
         }
       }
     })();
-    return () => { stop.abort(); ro?.disconnect(); term.dispose(); termRef.current = null; };
-  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      stop.abort(); ro?.disconnect();
+      if (removeScroll) removeScroll();
+      if (removeCopy) removeCopy();
+      term.dispose(); termRef.current = null;
+    };
+  }, [id, preview, fontSize]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (termRef.current && theme) termRef.current.options.theme = theme; }, [theme]);
 
   return (

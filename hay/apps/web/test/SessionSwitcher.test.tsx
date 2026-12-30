@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionSwitcher, terminalMayTakeFocus } from "../src/components/SessionSwitcher";
 import type { SwitcherSession } from "../src/utils/switcherModel";
+import type { Partner } from "../src/utils/partnerRoster";
 
 const sessions: SwitcherSession[] = [
   {
@@ -54,6 +55,54 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+});
+
+describe("shared session tiles", () => {
+  const partner: Partner = {
+    name: "ada", paired: true, paused: false, reachable: true, at: 1, shared: ["research"],
+    sessions: [{ name: "studio", about: "Design reviews", running: true, agent: "codex", presence: "busy" }]
+  };
+  const tile = () => document.querySelector<HTMLElement>('.switcher-card[data-session-key="ada/studio"]')!;
+
+  it("joins the docked wall, uses the normal filter and opens with Enter or click", () => {
+    const open = vi.fn();
+    const focus = vi.fn();
+    render(<SessionSwitcher {...props} open sidebarDocked partners={[partner]} onOpenPartnerSession={open} onFocusSession={focus} />);
+    expect(tile().querySelector(".hop-tag")).toHaveTextContent("ada");
+    expect(tile()).toHaveTextContent("Messages only");
+    expect(tile().querySelector(".switcher-preview-live")).toBeNull();
+    fireEvent.click(tile());
+    expect(open).toHaveBeenCalledWith("ada/studio");
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "ada/studio" } });
+    expect(screen.queryByText("research")).toBeNull();
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(props.onSwitch).not.toHaveBeenCalled();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("uses a single card on the undocked wall and never offers local-only actions", () => {
+    const open = vi.fn();
+    const fetcher = vi.fn(async () => ({ ok: false }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<SessionSwitcher {...props} open partners={[partner]} onOpenPartnerSession={open} />);
+    expect(screen.getAllByText("studio")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("radio", { name: "Mine" }));
+    expect(tile()).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Shared" }));
+    expect(screen.queryByText("research")).toBeNull();
+    const dataTransfer = { types: ["Files"], files: [new File(["hi"], "file.txt")], items: [], dropEffect: "copy" };
+    fireEvent.dragOver(tile(), { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe("none");
+    fireEvent.drop(tile(), { dataTransfer });
+    expect(screen.queryByLabelText("Rename studio")).toBeNull();
+    expect(screen.queryByLabelText("Kill studio")).toBeNull();
+    fireEvent.contextMenu(tile(), { clientX: 10, clientY: 10 });
+    expect(screen.getByText("Copy address")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Open conversation"));
+    expect(open).toHaveBeenCalledWith("ada/studio");
+    expect(fetcher.mock.calls.flat().some((url) => /upload|partners\/look|ada%2Fstudio/.test(String(url)))).toBe(false);
+  });
 });
 
 describe("SessionSwitcher tile zoom", () => {

@@ -7,7 +7,8 @@ import { ContextMenu, menuIsOpen, type MenuItem, type MenuRequest } from "./Cont
 import { copyText, newFolderThen, partnerSessionMenuItems, sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./sessionMenu";
 import * as actions from "../utils/sessionActions";
 import type { AgentHomes } from "../utils/switcherModel";
-import { partnerNote, partnerRows, type Partner } from "../utils/partnerRoster";
+import { SessionOwners } from "./SessionOwners";
+import { partnerNote, sessionsForOwner, useOwnerFilter, type OwnerFilter, type Partner } from "../utils/partnerRoster";
 
 // The Slack-style side panel, as on the iOS app (SessionDrawer.swift): every
 // session filed by folder, what each one needs at a glance, and a jump to
@@ -100,6 +101,7 @@ type Props = {
   onSearchDone?: () => void;
   /** People whose hops share sessions with this one: those sessions are rows like any other. */
   partners?: Partner[];
+  ownerFilter?: OwnerFilter;
   /** Their setup, in Settings. */
   onOpenPartners?: () => void;
   /** One of their sessions was put in a folder, or yours shared: the list again. */
@@ -108,12 +110,12 @@ type Props = {
 
 /** How well a session answers a search: the name's start beats a word's
  *  start beats anywhere in the name beats the description; -1 is no match. */
-export const searchRank = (s: { name: string; displayName?: string; tagline?: string }, q: string): number => {
+export const searchRank = (s: { name: string; displayName?: string; tagline?: string; partner?: string }, q: string): number => {
   if (!q) return 0;
   const name = (s.displayName || s.name).toLowerCase();
   if (name.startsWith(q)) return 0;
   if (name.split(/[-_ ./]+/).some((w) => w.startsWith(q))) return 1;
-  if (name.includes(q)) return 2;
+  if (name.includes(q) || (s.partner && s.name.toLowerCase().includes(q))) return 2;
   if ((s.tagline || "").toLowerCase().includes(q)) return 3;
   return -1;
 };
@@ -156,7 +158,6 @@ type Group = { id: string; title: string; rows: RailSession[]; machine?: string;
 const FOLD_KEY = "hop_rail_folded";
 const SCOPE_KEY = "hop_rail_scope";
 const ORDER_KEY = "hop_rail_order";
-const HOP_KEY = "hop_rail_hop";
 const NOBODY: Partner[] = [];
 const CLOSED_OPEN_KEY = "hop_rail_closed_open";
 const closedAgo = (at: number): string => {
@@ -179,15 +180,14 @@ const wantsYou = (s: RailSession) => !!s.attentionReason || !!s.bellUnseen;
 const dotClass = (s: RailSession) =>
   wantsYou(s) ? "wants" : s.agentPhase === "working" ? "working" : s.agentPhase === "done" && !s.turnSeen ? "done" : s.active === false ? "off" : "live";
 
-export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone, partners = NOBODY, onOpenPartners, onPartnersChanged }: Props) => {
+export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, folders, currentRoom, onPick, onAllSessions, onClose, docked = false, canDock = false, onDockChange, actionContext, onOpenPlace, onWall = false, inSessions, searchSlot, externalFilter, nav = [], scope: scopeProp, onScopeChange, onResize, onNew, focusSignal = 0, onCreate, onSearchDone, partners = NOBODY, ownerFilter, onOpenPartners, onPartnersChanged }: Props) => {
   const [ownFilter, setFilter] = useState("");
   const filter = searchSlot ? (externalFilter ?? "") : ownFilter;
   const [ownScope, setScope] = useState<Scope>(() => (load(SCOPE_KEY) as Scope) || "user");
   const scope = scopeProp ?? ownScope;
-  // Whose hop: everyone's, yours only, or one person's (and what you share with them).
-  const [hopPick, setHopPick] = useState<string>(() => load(HOP_KEY) || "");
-  const only = hopPick === "mine:" || partners.some((x) => x.name === hopPick) ? hopPick : "";
-  const pickHop = (v: string) => { setHopPick(v); save(HOP_KEY, v); };
+  const ownFilterState = useOwnerFilter(partners);
+  const owners = ownerFilter ?? ownFilterState;
+  const only = owners.owner;
   const onePartner = partners.find((x) => x.name === only);
   const [order, setOrder] = useState<Order>(() => (load(ORDER_KEY) === "recent" ? "recent" : "folder"));
   const [menu, setMenu] = useState<MenuRequest>(null);
@@ -263,12 +263,10 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
 
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const theirs = scope === "agent" || only === "mine:" ? [] : partnerRows(onePartner ? [onePartner] : partners);
-    const yours = onePartner ? sessions.filter((s) => onePartner.shared.includes(keyOf(s))) : sessions;
-    const inScope = [...yours, ...theirs]
+    const inScope: RailSession[] = sessionsForOwner(sessions, partners, only)
       .filter((s) => s.type !== "port")
       // Your sessions take an agent's one you filed in a folder too, as the wall does.
-      .filter((s) => scope === "all" || !!onePartner || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent" || !!s.folderId));
+      .filter((s) => scope === "all" || (scope === "agent" ? s.createdBy === "agent" : s.createdBy !== "agent" || !!s.folderId));
     if (!q) {
       return inScope.sort((a, b) => (a.displayName || a.name).localeCompare(b.displayName || b.name, undefined, { sensitivity: "base" }));
     }
@@ -284,7 +282,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
   }, [sessions, scope, filter, currentRoom, partners, only]); // eslint-disable-line react-hooks/exhaustive-deps
   // The keyboard's choice among the matches (↑ ↓), reset as the query changes.
   const [sel, setSel] = useState(0);
-  useEffect(() => { setSel(0); }, [filter, scope]);
+  useEffect(() => { setSel(0); }, [filter, scope, only]);
   useEffect(() => {
     if (!focusSignal) return;
     inputRef.current?.focus();
@@ -297,16 +295,18 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
     const live = visible.filter((s) => searching || !shelved(s));
     if (searching) return [{ id: "", title: "Matches", rows: live }] as Group[];
     const known = new Set(folders.map((f) => f.id));
-    // Theirs, each person's together, unless you put one in a folder.
-    const ofPartners = partners.filter((x) => (only ? x.name === only : true)).map((x) => ({
-      id: `partner:${x.name}`, title: x.name, rows: live.filter((s) => s.partner === x.name && (!!only || order === "recent" || !s.folderId || !known.has(s.folderId))), partner: x
-    })).filter((g) => scope !== "agent" && only !== "mine:" && (g.rows.length > 0 || !live.some((s) => s.partner === g.title)));
+    // Only break out a partner when selected or when their connection needs a note.
+    const ofPartners: Group[] = scope === "agent" || only === "mine:" ? [] : partners
+      .filter((p) => onePartner ? p === onePartner : !!partnerNote(p))
+      .map((p) => ({
+        id: `partner:${p.name}`, title: p.name, rows: onePartner ? live.filter((s) => s.partner === p.name) : [], partner: p
+      }));
     if (onePartner) {
       const yours = live.filter((s) => !s.partner);
       return [...ofPartners, ...(yours.length ? [{ id: "shared:", title: `Yours, shared with ${onePartner.name}`, rows: yours }] : [])] as Group[];
     }
     if (order === "recent") {
-      const rows = live.filter((s) => !s.partner).sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+      const rows = live.sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
       return [...(rows.length ? [{ id: "recent:", title: "Recent", rows }] : []), ...ofPartners] as Group[];
     }
     const out: Group[] = [];
@@ -316,7 +316,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
       const rows = localLive.filter((s) => s.folderId === f.id);
       if (rows.length) out.push({ id: f.id, title: f.name, rows });
     }
-    const unfiled = localLive.filter((s) => !s.partner && (!s.folderId || !known.has(s.folderId)));
+    const unfiled = localLive.filter((s) => !s.folderId || !known.has(s.folderId));
     if (unfiled.length) out.push({ id: "", title: folders.length ? "Unfiled" : "Sessions", rows: unfiled });
     const byMachine = new Map<string, RailSession[]>();
     for (const s of remoteLive) {
@@ -596,15 +596,7 @@ export const SessionRail = ({ closed, onBringBack, onForgetClosed, sessions, fol
       )}
     </div>
   );
-  // A person's hop is a filter on the one list, and only once there is one.
-  const hops = partners.length > 0 && (
-    <div className="rail-hops" role="radiogroup" aria-label="Whose sessions">
-      {[["", "All"], ["mine:", "Mine"], ...partners.map((x) => [x.name, x.name])].map(([v, label]) => (
-        <button key={v} type="button" role="radio" aria-checked={only === v} className={only === v ? "on" : ""} onClick={() => pickHop(v)}
-                title={v === "" ? "Everyone's sessions" : v === "mine:" ? "Only the sessions on your own computers" : `${label}'s sessions, and yours shared with them`}>{label}</button>
-      ))}
-    </div>
-  );
+  const hops = <SessionOwners partners={partners} filter={owners} />;
   const stripButton = (n: { key: string; label: string; icon: ReactNode; count?: number; fresh?: boolean; active?: boolean; onClick: () => void }) => (
     <button key={n.key} type="button" className={"rail-strip-btn" + (n.active ? " on" : "")} onClick={n.onClick}
             aria-current={n.active ? "page" : undefined} aria-label={n.label} title={n.label}>

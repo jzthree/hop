@@ -23,6 +23,7 @@ const folders = [{ id: "f1", name: "Work" }];
 let calls: Array<{ url: string; body: any }> = [];
 beforeEach(() => {
   calls = [];
+  sessionStorage.clear();
   const values = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { values.set(k, v); }, removeItem: (k: string) => { values.delete(k); }, clear: () => values.clear() });
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
@@ -42,9 +43,11 @@ const section = (title: string) => [...document.querySelectorAll(".rail-folder-n
 const names = () => [...document.querySelectorAll(".rail-row:not(.all) .rail-name")].map((n) => n.textContent);
 
 describe("a partner's sessions in the one list", () => {
-  it("are rows: under their hop, or in the folder you gave them with its tag", () => {
+  it("appear beside mine in each folder and in Unfiled with their hop tag", () => {
     const onPick = rail();
-    expect(within(section("ada")).getByText("tooling")).toBeInTheDocument();
+    expect(within(section("Unfiled")).getByText("tooling")).toBeInTheDocument();
+    expect(within(section("Unfiled")).getByText("beta")).toBeInTheDocument();
+    expect(within(section("Unfiled")).getByText("ada")).toHaveClass("hop-tag");
     expect(within(section("Work")).getByText("poster")).toBeInTheDocument();
     expect(within(section("Work")).getByText("ada")).toHaveClass("hop-tag");
     fireEvent.click(screen.getByText("tooling"));
@@ -55,6 +58,8 @@ describe("a partner's sessions in the one list", () => {
     rail();
     fireEvent.click(screen.getByRole("radio", { name: "Mine" }));
     expect(names()).toEqual(["alpha", "beta"]);
+    fireEvent.click(screen.getByRole("radio", { name: "Shared" }));
+    expect(names()).toEqual(["poster", "tooling"]);
     fireEvent.click(screen.getByRole("radio", { name: "ada" }));
     expect(names().sort()).toEqual(["alpha", "poster", "tooling"]);
     expect(screen.getByText("Yours, shared with ada")).toBeInTheDocument();
@@ -112,10 +117,23 @@ describe("the conversation with a partner's session", () => {
     await waitFor(() => expect(calls.find((c) => c.url === "/api/sessions/send")?.body).toEqual({ name: "ada/tooling", text: "Thanks", fromSession: "s_1" }));
   });
 
-  it("with nothing of yours shared it says how, and offers no box", () => {
+  it("can send a marked message directly without sharing a local session", async () => {
     chat({ partner: { ...ada, shared: [] }, initial: [] });
-    expect(screen.queryByLabelText("Message tooling")).toBeNull();
-    expect(screen.getByText(/Share one of your sessions with ada first/)).toBeInTheDocument();
+    expect(screen.getByText("Marked as external")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Message tooling"), { target: { value: "Please check" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls.find((c) => c.url === "/api/sessions/send")?.body).toEqual({ name: "ada/tooling", text: "Please check" }));
+    expect(screen.queryByLabelText("Send from this session")).toBeNull();
+  });
+
+  it("keeps a failed partner send in this session's draft", async () => {
+    chat({ initial: [] });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ error: "Their hop went offline" }), { status: 503 }));
+    const box = screen.getByLabelText("Message tooling");
+    fireEvent.change(box, { target: { value: "Check once" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Their hop went offline");
+    expect(box).toHaveValue("Check once");
   });
 
   it("never picks the sender for you when none has talked with it", () => {
@@ -132,16 +150,35 @@ describe("seeing a partner's session", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.getByText("No messages with tooling yet.")).toBeInTheDocument();
   });
-  it("then shows its conversation with nothing to write in", async () => {
+  it("uses the normal header and keeps one marked message box across Terminal, Chat and Messages", async () => {
     look(true);
+    expect(document.querySelector(".topbar.channel .session-tabs")).toBeTruthy();
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Views", "Calendar", "Pulse", "Messages"]);
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Marked as external")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Message tooling"), { target: { value: "Review this" } });
     fireEvent.click(screen.getByRole("button", { name: "Chat" }));
     expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("region", { name: "Chat view for tooling" })).toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("Review this");
+    expect(document.querySelector(".chat-view textarea")).toBeNull();
     await waitFor(() => expect(calls.some((c) => c.url.startsWith("/api/partners/look?partner=ada&session=tooling&what=chat"))).toBe(true));
-    expect(calls.some((c) => c.url.startsWith("/api/sessions/chat"))).toBe(false);
+    fireEvent.keyDown(screen.getByLabelText("Message tooling"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByText("Queued on their hop")).toBeInTheDocument());
+    expect(calls.filter((c) => c.url.startsWith("/api/sessions/"))).toEqual([
+      { url: "/api/sessions/send", body: { name: "ada/tooling", text: "Review this" } }
+    ]);
+    fireEvent.click(screen.getByRole("tab", { name: "Messages" }));
+    expect(screen.getByLabelText("Message tooling")).toHaveValue("");
+  });
+
+  it("drops the screen and sending controls if sharing is paused", () => {
+    const { rerender } = look(true);
+    rerender(<PartnerChat id="ada/tooling" partner={{ ...ada, paused: true, sessions: [{ ...ada.sessions[0], view: true }] }}
+      sessions={mine} placement="page" onClose={() => {}} onOpenSession={() => {}} onOpenSettings={() => {}} initial={[]} />);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByLabelText("Message tooling")).toBeNull();
+    expect(document.querySelector(".partner-screen")).toBeNull();
   });
 });
 

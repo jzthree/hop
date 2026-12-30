@@ -74,7 +74,7 @@ import { AnswersPage } from "./components/AnswersPage";
 import { ChatView } from "./components/ChatView";
 import { SessionModeSwitch, type SessionMode } from "./components/SessionMode";
 import { PartnerChat } from "./components/PartnerChat";
-import { readPartnerKey, usePartners } from "./utils/partnerRoster";
+import { readPartnerKey, useOwnerFilter, usePartners } from "./utils/partnerRoster";
 import { noteNamesRev, useSay } from "./utils/sessionNames";
 import { ContextMenu, type MenuItem, type MenuRequest } from "./components/ContextMenu";
 import { sessionMenuItems, shortPath, type MenuSession, type SessionPlace } from "./components/sessionMenu";
@@ -689,6 +689,7 @@ const App = () => {
   });
   // Sessions other people share: rows of the sidebar, each a conversation.
   const { partners, reload: reloadPartners } = usePartners();
+  const ownerFilter = useOwnerFilter(partners);
   const [partnerOpen, setPartnerOpen] = useState<string | null>(() => savedUi().partner ?? null);
   const [settingsAt, setSettingsAt] = useState<string | null>(null);
   const openPartnerSession = useCallback((id: string) => {
@@ -5977,6 +5978,8 @@ const App = () => {
         <main className="hub">
           <SessionSwitcher
             partners={partners}
+            ownerFilter={ownerFilter}
+            onPartnersChanged={reloadPartners}
             onOpenPartnerSession={openPartnerSession}
             open
             sessions={sessions}
@@ -6003,7 +6006,7 @@ const App = () => {
             themeMode={themeMode}
             onThemeChange={setThemeMode}
             sidebarDocked={railDocked}
-            covered={viewsPage || placePage}
+            covered={viewsPage || place !== null}
             wallLead={railDocked ? wallLead : undefined}
             scope={railDocked ? railScope : undefined}
             createSignal={createSignal}
@@ -6644,6 +6647,8 @@ const App = () => {
           })()}
           <SessionSwitcher
             partners={partners}
+            ownerFilter={ownerFilter}
+            onPartnersChanged={reloadPartners}
             onOpenPartnerSession={openPartnerSession}
             open={switcherOpen}
             sessions={sessions}
@@ -6677,7 +6682,7 @@ const App = () => {
             themeMode={themeMode}
             onThemeChange={setThemeMode}
             sidebarDocked={railDocked}
-            covered={viewsPage || placePage}
+            covered={viewsPage || place !== null}
             wallLead={railDocked ? wallLead : undefined}
             scope={railDocked ? railScope : undefined}
             createSignal={createSignal}
@@ -6802,6 +6807,7 @@ const App = () => {
           sessions={sessions}
           folders={folders}
           partners={partners}
+          ownerFilter={ownerFilter}
           onOpenPartners={openPartnerSetup}
           onPartnersChanged={() => { void reloadPartners(); }}
           currentRoom={place === "partner" ? partnerOpen : sessionKeyOf(selectedRoom)}
@@ -6977,7 +6983,7 @@ const App = () => {
         );
       })()}
       {place === "partner" && partnerOpen && (
-        <PartnerChat fontSize={fontSize}
+        <PartnerChat fontSize={fontSize} initialMode={sessionMode}
           key={partnerOpen}
           id={partnerOpen}
           partner={partners.find((x) => x.name === readPartnerKey(partnerOpen)?.partner)}

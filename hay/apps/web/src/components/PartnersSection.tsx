@@ -32,7 +32,7 @@ const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: s
       {p.paired && (<>
         <details className="partner-set-line">
           <summary>They can message {shared.length === 0 ? "none of your sessions" : shared.length === 1 ? "1 of your sessions" : `${shared.length} of your sessions`}{shared.length > 0 && `, and view ${sees.length === 0 ? "none" : sees.length === shared.length ? "all" : sees.length} of them`}</summary>
-          <p className="partner-set-line">Viewing shows them what you see: terminal, conversation, views, calendar and pulse. They can't type or change anything, and their agents can't look. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
+          <p className="partner-set-line">Viewing shows them what you see: terminal, conversation, views, calendar and pulse. They can send labeled messages. Terminal control stays with you, and their agents cannot view the session. hop hides what looks like a key or password in the terminal and conversation, but can't catch every one, and shows view files as they are.</p>
           <ul className="partner-set-list">
             {shared.map((k) => (
               <li key={k}><span className="partner-set-name">{label(k)}</span>
@@ -43,7 +43,7 @@ const One = ({ p, sessions, act }: { p: Partner; sessions: Lite[]; act: (path: s
           </ul>
           <span className="partner-set-acts">
             <button type="button" className="set-btn" onClick={() => {
-              if (window.confirm(`Share every running agent session with ${p.name}? Their agents can then send messages to each. Sessions you start later are not included.`)) void act("share", { all: true, partner: p.name, on: true }, `Shared your running sessions with ${p.name}`);
+              if (window.confirm(`Share every running agent session with ${p.name}? They and their agents can send labeled messages to each. Sessions you start later are not included.`)) void act("share", { all: true, partner: p.name, on: true }, `Shared your running sessions with ${p.name}`);
             }}>Share all running</button>
             {sees.length < shared.length && <button type="button" className="set-btn" onClick={() => {
               if (window.confirm(`Let ${p.name} view all ${shared.length} sessions shared with them, as you see them: terminal, conversation, views, calendar and pulse? Sessions you share later start with viewing off.`)) void act("view", { all: true, partner: p.name, on: true }, `${p.name} can view all ${shared.length} shared sessions`);
@@ -77,7 +77,7 @@ export const PartnersSection = ({ sessions, say, copy, frame, onChanged }: {
     say(r.ok ? done : r.data.error || "That didn't work");
     await reload(); onChanged?.();
   };
-  return <>{frame("People", "Another person's hop. Your agents and theirs can message the sessions each of you shares; seeing one is a separate choice, off until you turn it on. Their sessions are in your list with their hop's name; share one of yours from its menu.", (
+  return <>{frame("People", "Shared sessions appear in your list with their hop's name. You and your agents can send labeled messages. Each owner chooses separately whether to allow viewing.", (
     <div className="set-list partner-sets">
       {partners.length === 0 && <span className="set-item-meta">Nobody yet.</span>}
       {partners.map((p) => <One key={p.name} p={p} sessions={sessions} act={act} />)}

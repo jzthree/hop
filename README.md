@@ -497,13 +497,26 @@ stopped and told to come to you. Agents get the same over MCP
 (`hop_send_message`; `hop_list_sessions` carries each session's `presence`)
 and `hopa message`.
 
-You can read what they said in **Messages** (in the sidebar, or the phone
-menu). It shows one conversation per pair of sessions, and what became of
-each message: waiting for a turn to end, delivered, turned away, or stopped
-by the ten-minute limit. When an orchestrator waits on another session's
-turn instead of getting a message back, that turn's answer shows there too.
-It is read-only: messaging is for the agents, and you talk to a session in
-its terminal. The log keeps a month, in `~/.hop2/messages.json`.
+**Messages** in the sidebar or phone menu shows one conversation per pair
+of sessions. **All** combines **This machine** and **Between machines**.
+The latter includes partner conversations and messages to or from your
+linked computers. Select a session name above a conversation to open it.
+Each message shows its delivery status. A remote hop can acknowledge a
+queue entry before its agent reads it. When an agent waits for another
+session's turn, its answer appears alongside the message. The history in
+`~/.hop2/messages.json` keeps up to 30 days and 2,000 messages per category.
+Messages shows the latest 600 from each category.
+
+Sessions shared with you appear alongside yours in the sidebar, tile grid,
+search and phone list, tagged with their hop. **Shared** filters to incoming
+shares. A partner's name shows those sessions together with the ones you
+share with them. You can put a shared session in your folders. A
+**Messages only** tile opens its conversation. If the owner also shares
+the screen, the tile previews it and you can open Terminal or Chat. The
+screen is read-only. Type in the message box below it to send a labeled
+partner message. **You** sends directly from your hop. Choose one of your
+shared sessions to route replies there. The receiving hop can hold a new
+sender's first message for approval.
 
 ### Answers to your questions
 

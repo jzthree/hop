@@ -27,13 +27,20 @@ test('unshared: what waits is dropped; removed: nothing of it stays open; a part
         await api('POST', '/api/terminals', { name: 'orbit', createdBy: 'user' });
         const id = (await api('GET', '/api/sessions')).body.sessions.find((s) => s.displayName === 'orbit').internalName;
         const file = path.join(home, 'partners.json'), now = Date.now();
-        const share = () => fs.writeFileSync(file, JSON.stringify({ partners: { bea: { name: 'bea', url: 'https://bea.example', keys: bea.bundle, createdAt: now, pairedAt: now, toldUrl: 'https://x.example' } }, shares: { [id]: { bea: { about: '', at: now, view: true, known: ['x'] } } } }));
+        const share = (known = ['x']) => fs.writeFileSync(file, JSON.stringify({ partners: { bea: { name: 'bea', url: 'https://bea.example', keys: bea.bundle, createdAt: now, pairedAt: now, toldUrl: 'https://x.example' } }, shares: { [id]: { bea: { about: '', at: now, view: true, known } } } }));
         const mine = () => { try { return JSON.parse(fs.readFileSync(path.join(home, 'checkbacks.json'), 'utf8')).items.filter((c) => c.fromPartner); } catch (e) { return []; } };
 
         share();
         for (let i = 0; i < 100 && !(await ask('/sessions', {})).body.sessions?.[0]?.running; i++) await delay(100);
-        const got = [];
-        for (let i = 0; i < 40; i++) got.push((await ask('/send', { to: 'orbit', from: 'x', text: `m${i}` })).status);
+        // A direct writer is distinct from a previously approved shared session.
+        const direct = { to: 'orbit', from: null, text: 'direct note' };
+        assert.equal((await ask('/send', direct)).body.status, 'held');
+        assert.equal(mine().length, 0);
+        share(['x', '']); // fixture with both senders already approved
+        const got = [(await ask('/send', direct)).status];
+        const directMessage = (await api('GET', '/api/messages')).body.messages.find((m) => m.text === direct.text);
+        assert.deepEqual([directMessage.from, directMessage.fromName, directMessage.viaMachine], [null, 'bea (direct)', true]);
+        for (let i = 1; i < 40; i++) got.push((await ask('/send', { to: 'orbit', from: 'x', text: `m${i}` })).status);
         assert.equal(got.filter((s) => s === 200).length, 30);
         await api('POST', '/api/partners/share', { session: 'orbit', partner: 'bea', on: false });
         for (let i = 0; i < 40 && (!mine().length || mine().some((c) => c.status === 'pending')); i++) await delay(1000);

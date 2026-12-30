@@ -2,10 +2,26 @@
 // after the queue has forgotten the deliveries.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { emptyLog, normalizeLog, record, mirror, awaitingReply, noteReply, prune, KEEP_MS, KEEP_MAX } = require('../lib/message-log');
+const { emptyLog, normalizeLog, record, mirror, awaitingReply, noteReply, prune, recentMessages, KEEP_MS, KEEP_MAX } = require('../lib/message-log');
 
 const NOW = Date.parse('2026-11-12T06:00:00.000Z');
 const M = 60_000;
+
+test('the history retains both directions of partner and machine traffic independently of local volume', () => {
+  const log = emptyLog();
+  const add = (id, from, to, extra) => record(log, { id, from, to, text: 'hi', ...extra }, NOW);
+  add('old', 's_1', 'ada/design');
+  add('incoming', 'ada/design', 's_1');
+  add('linked', 's_2', 'work~s_three');
+  add('linked-in', 'work~s_three', 's_2');
+  add('one-way', null, 's_3', { viaMachine: true, fromName: 'guest' });
+  for (let i = 0; i < 8; i++) add(String(i), 's_2', 's_3');
+  const ids = (limit, only) => recentMessages(log.messages, limit, only).map((m) => m.id);
+  assert.deepEqual(ids(4), ['incoming', 'linked', 'linked-in', 'one-way', '4', '5', '6', '7']);
+  assert.deepEqual(ids(2, 'ada/design'), ['old', 'incoming']);
+  assert.deepEqual(ids(2, 'work~s_three'), ['linked', 'linked-in']);
+  assert.equal(log.messages.length, 13);
+});
 
 test('a message is kept as sent, and the queue says what became of it', () => {
   const log = emptyLog();

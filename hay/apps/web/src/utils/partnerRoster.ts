@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RailSession } from "../components/SessionRail";
+import type { SwitcherSession } from "./switcherModel";
 
 // Sessions other people share with you (GET /api/partners/roster), as rows of
 // the one session list: another person's hop is a label on a session, not a
@@ -28,15 +28,43 @@ export const readPartnerKey = (key: string): { partner: string; session: string 
   return m ? { partner: m[1], session: m[2] } : null;
 };
 
-export const partnerRows = (partners: Partner[]): RailSession[] =>
-  partners.flatMap((p) => p.sessions.map((s): RailSession => {
-    const off = !p.reachable || !s.running;
+export const partnerRows = (partners: Partner[]): SwitcherSession[] =>
+  partners.flatMap((p) => p.sessions.map((s): SwitcherSession => {
+    const online = p.paired && !p.paused && p.reachable;
+    const off = !online || !s.running;
     return {
       name: partnerKey(p.name, s.name), internalName: partnerKey(p.name, s.name), displayName: s.name, partner: p.name,
-      type: "terminal", createdBy: "user", folderId: s.folderId ?? null, active: !off,
+      type: "terminal", createdBy: "user", folderId: s.folderId ?? null, active: !off, starting: false,
+      partnerView: online && s.view === true,
       agentPhase: !off && s.presence === "busy" ? "working" : null, agent: s.agent, tagline: s.about || undefined
     };
   }));
+
+export type OwnerFilter = { owner: string; pick: (value: string) => void };
+export const useOwnerFilter = (partners: Partner[]): OwnerFilter => {
+  const [choice, setChoice] = useState(() => {
+    try { return localStorage.getItem("hop_rail_hop") || ""; } catch { return ""; }
+  });
+  const owner = partners.length && (choice === "mine:" || choice === "shared:" || partners.some((p) => p.name === choice)) ? choice : "";
+  const pick = (value: string) => {
+    setChoice(value);
+    try { localStorage.setItem("hop_rail_hop", value); } catch { /* private mode */ }
+  };
+  return { owner, pick };
+};
+
+// The rail, wall and switcher must agree on ownership before sorting or searching.
+export const sessionsForOwner = <T extends { name: string; internalName?: string }>(
+  sessions: T[], partners: Partner[], owner: string
+): (T | SwitcherSession)[] => {
+  if (!partners.length || owner === "mine:") return sessions;
+  const peer = partners.find((p) => p.name === owner);
+  const theirs = partnerRows(peer ? [peer] : partners);
+  if (owner === "shared:") return theirs;
+  const shared = peer && new Set(peer.shared);
+  const mine = shared ? sessions.filter((s) => shared.has(s.internalName || s.name)) : sessions;
+  return theirs.length ? [...mine, ...theirs] : mine;
+};
 
 /** Why a partner's part of the list is empty or old, in a few words; null when there is nothing to say. */
 export const partnerNote = (p: Partner): string | null => {

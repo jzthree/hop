@@ -105,6 +105,9 @@ export type SwitcherSession = {
   views?: ViewsSummary;
   // Set when this session lives on another of your linked machines (lib/machines.js).
   machine?: string;
+  /** A partner's session has its own address and never attaches to the local PTY. */
+  partner?: string;
+  partnerView?: boolean;
 };
 
 export type SessionOriginScope = "user" | "agent" | "all";
@@ -216,6 +219,7 @@ const termScore = (s: SwitcherSession, t: string, folderName: string): number =>
   const cwdBase = cwdShort.split("/").filter(Boolean).pop() || "";
   if (cwdBase === t) return 70; // project dir name typed exactly
   if (name.includes(t)) return 60;
+  if (s.partner && s.name.toLowerCase().includes(t)) return 58;
   if (cwdShort.startsWith(t)) return 55; // workdir prefix ("~/code")
   if (tagline.includes(t)) return 50; // the user's own words for the session
   if (folderName.includes(t)) return 45; // the folder they filed it in

@@ -23,6 +23,7 @@ import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
 import { cellAtPoint } from "./utils/urlAtCell";
 import { installTerminalLinks, terminalUrlAtPoint } from "./utils/terminalLinks";
+import { pauseCoveredTerminal } from "./utils/terminalPaint";
 import { codexDraftSelection, installTerminalCopy } from "./utils/terminalCopy";
 import { enableMathHover } from "./utils/mathLinkProvider";
 import { enablePathLinks } from "./utils/pathLinks";
@@ -2753,6 +2754,7 @@ const App = () => {
     // Open lands in the Views reader on that item.
     (terminal as any).__viewBlocksCleanup = enableViewBlocks(terminal as never, (b) => setViewsOpen({ session: b.session, item: b.name }));
     terminal.open(containerRef.current);
+    pauseCoveredTerminal(terminal);
     (terminal as any).__linksCleanup = installTerminalLinks(terminal, openView);
     (terminal as any).__copyCleanup = installTerminalCopy(
       terminal,

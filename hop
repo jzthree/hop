@@ -21018,7 +21018,7 @@ happens until someone clicks it.
                     const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
                     if (sinceRev) qs.set('rev', sinceRev);
                     if (before) qs.set('before', before);
-                    for (const k of ['after', 'find', 'at']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
+                    for (const k of ['after', 'find', 'at', 'reuse']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
                     const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
                     const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
                     res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -21074,11 +21074,13 @@ happens until someone clicks it.
                 const qInfo = queuedForList(resolved, loadCheckbacks().items);
                 const qList = Array.isArray(qInfo.queued) ? qInfo.queued : [];
                 const qSig = qList.map((q) => `${q.id}:${q.sending ? 1 : 0}:${q.failed ? 1 : 0}:${q.paused || ''}:${(q.message || '').length}`).join(',');
-                const data = sessionChat.readSessionChat(tPath, {
+                const options = {
                     agent: entry?.agent || undefined,
-                    sinceRev,
+                    reuse: typeof parsedUrl.query.reuse === 'string' ? parsedUrl.query.reuse : null,
                     limit
-                });
+                };
+                // Only the first field of the view revision describes the file.
+                const data = sessionChat.readSessionChat(tPath, { ...options, sinceRev: sinceRev?.split('|', 1)[0] });
                 const stars = loadChatStars().items.filter((s) => s.session === resolved);
                 const stateSig = `${data.rev}|${phase || ''}|${pendingAsk?.at || 0}${pendingAsk?.dialog ? pendingAsk.dialog.sig + pendingAsk.dialog.options.map((o) => (o.checked ? 1 : 0)).join('') : ''}|${trouble ? trouble.kind + (trouble.to || '') : ''}|${qSig}|${stars.map((s) => s.id).join(',')}`;
                 if (sinceRev && sinceRev === stateSig) {
@@ -21087,7 +21089,7 @@ happens until someone clicks it.
                     return;
                 }
                 const fullData = data.unchanged
-                    ? sessionChat.readSessionChat(tPath, { agent: entry?.agent || undefined, limit })
+                    ? sessionChat.readSessionChat(tPath, options)
                     : data;
                 res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                 res.end(JSON.stringify({
@@ -21104,6 +21106,8 @@ happens until someone clicks it.
                     rev: stateSig,
                     transcriptFound: fullData.transcriptFound,
                     items: fullData.items || [],
+                    ...(fullData.page ? { page: fullData.page } : {}),
+                    ...(fullData.shared ? { shared: fullData.shared } : {}),
                     totalItems: fullData.totalItems || 0,
                     hasMore: !!fullData.hasMore,
                     older: fullData.older || null,

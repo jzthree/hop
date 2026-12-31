@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { ChatView, type ChatSnapshot } from "../src/components/ChatView";
+import * as timeline from "../src/utils/chatTimeline";
+import { restorePage } from "../src/utils/chatPage";
 
 const SAMPLE: ChatSnapshot = {
   ok: true,
@@ -298,6 +300,94 @@ describe("ChatView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
     await screen.findByText("Check why tests fail");
     expect(screen.queryByRole("button", { name: /earlier messages/ })).toBeNull();
+  });
+
+  it("reuses an exact page, refreshes changed tools and rejects an invalid overlap", () => {
+    const prior = { ...SAMPLE, page: "first" };
+    const next = { ...SAMPLE, rev: "next", page: "second", items: [], shared: { start: 0, count: 6 } };
+    expect(restorePage(next, prior)?.items).toBe(prior.items);
+    expect(restorePage(next, null)).toBeNull();
+    expect(restorePage(next, { ...prior, session: "another" })).toBeNull();
+    expect(restorePage({ ...next, shared: { start: 1, count: 6 } }, prior)).toBeNull();
+    const changed = structuredClone(SAMPLE);
+    const tool = changed.items[2];
+    if (tool.kind !== "tool") throw new Error();
+    tool.status = "error";
+    tool.output = "File missing";
+    const restored = restorePage(changed, prior)!;
+    expect(restored.items[0]).toBe(prior.items[0]);
+    expect(restored.items[2]).toEqual(tool);
+    expect(restored.items[2]).not.toBe(prior.items[2]);
+  });
+
+  it("applies a sliding live page to its own rows while preserving earlier history and the draft", async () => {
+    const base = { ...SAMPLE, page: "base", hasMore: true, older: "back", items: [SAMPLE.items[0], SAMPLE.items[5]] };
+    let advance = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const { pathname, searchParams: q } = new URL(url, "http://x");
+      if (pathname !== "/api/sessions/chat") return { ok: true, json: async () => ({}) };
+      const data = q.has("before") ? { items: [{ ...SAMPLE.items[0], id: "old", text: "Earlier question" }] }
+        : !q.has("rev") ? base
+        : advance && q.get("reuse") === "base" ? { ...base, page: "next", rev: "more", shared: { start: 1, count: 1 },
+          items: [{ ...SAMPLE.items[0], id: "next", text: "Newest question" }] }
+        : { unchanged: true, rev: q.get("rev") };
+      return { ok: true, json: async () => data };
+    }));
+    const { container } = render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" pollMs={30}
+      onClose={() => {}} onOpenTerminal={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Load earlier messages" }));
+    await screen.findByText("Earlier question");
+    const draft = screen.getByRole("textbox", { name: "Message demo" });
+    fireEvent.change(draft, { target: { value: "Still typing" } });
+    advance = true;
+    await screen.findByText("Newest question");
+    expect([...container.querySelectorAll(".chat-feed [data-chat-id]")].map((el) => el.getAttribute("data-chat-id")))
+      .toEqual(["old", "u1", "a1", "next"]);
+    expect(draft).toHaveValue("Still typing");
+  });
+
+  it("keeps the current view handler when the parent refreshes without rebuilding the agent pane", () => {
+    const old = vi.fn(), fresh = vi.fn();
+    const initial = { ...SAMPLE, items: [{ id: "check", kind: "user" as const, at: 1, text: "Check", origin: "checkback" as const }, SAMPLE.items[5]] };
+    const chat = (onOpenView: () => void) => <ChatView session="s_demo" sessionLabel="demo" placement="tab"
+      initial={initial} onClose={() => {}} onOpenTerminal={() => {}} onOpenView={onOpenView} />;
+    const { container, rerender } = render(chat(old));
+    fireEvent.click(screen.getByRole("radio", { name: "Side by side" }));
+    const prompts = vi.spyOn(timeline, "promptParts");
+    try {
+      rerender(chat(fresh));
+      fireEvent.change(screen.getByRole("textbox", { name: "Message demo" }), { target: { value: "Draft" } });
+      expect(prompts).not.toHaveBeenCalled();
+      fireEvent.click(container.querySelector(".chat-pane .chat-view-chip")!);
+      expect(fresh).toHaveBeenCalledWith("s_demo", "report.md");
+      expect(old).not.toHaveBeenCalled();
+    } finally { prompts.mockRestore(); }
+  });
+
+  it("tracks the prompt above the reader without measuring every later message on scroll", () => {
+    const items = Array.from({ length: 128 }, (_, i) => ({ id: "p" + i, kind: "user" as const, at: 1, text: "Prompt " + i }));
+    const { container } = render(<ChatView session="s_demo" sessionLabel="demo" placement="tab"
+      initial={{ ...SAMPLE, items }} onClose={() => {}} onOpenTerminal={() => {}} />);
+    const feed = container.querySelector(".chat-feed")!;
+    Object.defineProperties(feed, { scrollHeight: { value: 12800 }, clientHeight: { value: 400 } });
+    const rows = [...feed.querySelectorAll(".origin-you")];
+    let probes = 0, gap = 0;
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => {
+        probes++;
+        return new DOMRect(0, i * 100 + gap - feed.scrollTop, 100, 40);
+      };
+    });
+    feed.scrollTop = 360;
+    fireEvent.scroll(feed);
+    expect(container.querySelector(".chat-question")).toHaveTextContent("Prompt 3");
+    probes = 0;
+    gap = 100; // content above changed height
+    fireEvent.scroll(feed);
+    expect(container.querySelector(".chat-question")).toHaveTextContent("Prompt 2");
+    expect(probes).toBeLessThan(32);
+    fireEvent.click(container.querySelector(".chat-question")!);
+    expect(feed.scrollTop).toBe(286);
   });
 
   it("stays paused a few pixels above the bottom as replies arrive and resumes on request", async () => {

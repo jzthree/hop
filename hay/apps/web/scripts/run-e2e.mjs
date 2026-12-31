@@ -358,6 +358,9 @@ const checkChat = async (browser) => {
   await seesSection();
   await page.getByRole("radio", { name: "My chat" }).click();
   await seesSection();
+  // Resizing with scrollback must keep a terminal that was following at
+  // the bottom, even when the narrower layout has room for more rows.
+  await page.evaluate(() => new Promise((done) => window.__hay.terminal.write("Background line\r\n".repeat(80), done)));
   for (const width of [900, 390, 1280]) {
     await page.setViewportSize({ width, height: 720 });
     await page.locator(width >= 1100 ? ".chat-view.in-session" : ".chat-view.sheet").waitFor();
@@ -366,9 +369,25 @@ const checkChat = async (browser) => {
   }
   const mode = (name) => page.getByRole("group", { name: "Session mode" }).getByRole("button", { name, exact: true });
   assert.equal(await mode("Chat").getAttribute("aria-pressed"), "true");
+  // The browser terminal keeps parsing behind Chat, including through the
+  // resizes above. Its next paint should be the current screen on return.
+  const hidden = await page.evaluate(async () => {
+    const { terminal, getBufferText } = window.__hay;
+    const tick = () => new Promise((done) => requestAnimationFrame(done));
+    await tick(); await tick();
+    window.__hay.paints = 0;
+    window.__hay.paintListener = terminal.onRender(() => { window.__hay.paints++; });
+    await new Promise((done) => terminal.write("\r\nUpdate under Chat", done));
+    await tick(); await tick();
+    const buf = terminal.buffer.active;
+    return { parsed: getBufferText().includes("Update under Chat"), following: buf.viewportY === buf.baseY, paints: window.__hay.paints };
+  });
+  assert.deepEqual(hidden, { parsed: true, following: true, paints: 0 });
   await mode("Terminal").click();
   assert.equal(await mode("Terminal").getAttribute("aria-pressed"), "true");
   await page.waitForFunction(() => window.__hay.terminal.textarea === document.activeElement);
+  await page.waitForFunction(() => window.__hay.paints > 0);
+  await page.evaluate(() => window.__hay.paintListener.dispose());
   await page.setViewportSize({ width: 900, height: 720 });
   await mode("Chat").click();
   await page.locator(".chat-view.sheet").waitFor();

@@ -8655,7 +8655,6 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-pane .chat-aside-row .chat-time { margin-left: auto; }
 .chat-pane .chat-aside-row .chat-row-preview { order: 1; flex: 1 0 calc(100% - 22px); padding-left: 22px; }
 .chat-pane .chat-aside-row .chat-row-preview:empty { display: none; }
-.chat-pane .chat-msg.user.aside + :is(.chat-activity, .chat-msg.assistant) { margin-top: -8px; }
 /* Scrolled on its own, the column says where in the chat it is. */
 .chat-place {
   flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left;
@@ -8813,10 +8812,11 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-msg.user.brief .chat-msg-meta { flex: none; flex-wrap: nowrap; }
 .chat-msg.user.brief .chat-user-bubble { min-width: 0; font-weight: 600; font-size: calc(var(--chat-size) * 1.1); line-height: 1.4; }
 .chat-msg.user.aside { padding-block: 0; }
-.chat-msg.user.aside::before { content: none; }
+/* As in one's own chat, what is asked is in a box and the answer is not. */
+.chat-msg.user.aside::before { inset: 0; }
 .chat-feed > * + .chat-msg.user.aside { margin-top: 4px; }
 .chat-aside-row {
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px 4px 0;
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px;
   border: 0; border-radius: 6px; background: none; color: var(--chat-muted); text-align: left; cursor: pointer;
   font: 400 var(--chat-secondary)/1.35 var(--font-sans);
 }
@@ -8827,28 +8827,29 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-aside-row .chat-prompt-tag { flex: 0 1 auto; max-width: 24%; }
 .chat-aside-row .chat-row-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-aside-row .chat-time { font-size: 12.5px; }
-.chat-msg.user.aside .chat-user-bubble { margin: 0 0 6px 22px; padding-left: 12px; border-left: 2px solid var(--line); }
-.chat-msg.assistant.aside { position: relative; padding-left: 22px; }
+.chat-msg.user.aside .chat-user-bubble { margin: 0 12px 9px 30px; }
+.chat-msg.assistant.aside { position: relative; padding-left: 30px; }
 /* An aside is one group: its line, the work, a short reply. The line above
    has the time, so the reply needs no heading of its own. */
 .chat-msg.assistant.aside .chat-msg-meta { position: absolute; top: 0; right: 0; z-index: 2; padding: 0; background: var(--panel); border-radius: 6px; }
 .chat-msg.assistant.aside .chat-msg-meta > :not(.chat-copy, .chat-sections) { display: none; }
 /* The hidden copy button must not cover the end of the line. */
 .chat-msg.assistant.aside:not(:hover, :focus-within) .chat-msg-meta:not(.with-sections) { background: none; }
-.chat-msg.user.aside + :is(.chat-activity, .chat-msg.assistant) { margin-top: -12px; }
-.chat-msg.user.aside + .chat-activity { margin-left: 22px; }
+.chat-msg.user.aside + :is(.chat-activity, .chat-msg.assistant) { margin-top: -5px; }
+/* The answer carries its agent's mark, where the message has its arrow. */
+.chat-msg.assistant.aside::before { content: ""; position: absolute; left: 11px; top: 0.45em; width: 7px; height: 7px; border-radius: 2px; background: var(--chat-agent); }
+.chat-msg.user.aside + .chat-activity { margin-left: 8px; }
 .chat-msg.user.aside + .chat-activity.folded + .chat-msg.assistant { margin-top: 0; }
-.chat-msg.assistant.aside .chat-assistant-body { color: color-mix(in srgb, var(--ink) 78%, var(--ink-muted)); }
 /* With everything in order, a stretch of agent chat is one block: set in,
    smaller, and held together by a line down its side. */
 .chat-feed { --set-in: 30px; }
 .chat-feed > .theirs { position: relative; margin-left: var(--set-in); font-size: var(--chat-secondary); }
-.chat-feed > .chat-activity.theirs.theirs { margin-left: calc(var(--set-in) + 22px); }
+.chat-feed > .chat-activity.theirs.theirs { margin-left: calc(var(--set-in) + 8px); }
 .chat-feed > .theirs::after {
   content: ""; position: absolute; left: calc(var(--rail, 0px) - var(--set-in) / 2); top: 0; bottom: 0; width: 3px;
   background: color-mix(in srgb, var(--ink) 16%, var(--panel)); pointer-events: none;
 }
-.chat-feed > .chat-activity.theirs { --rail: -22px; }
+.chat-feed > .chat-activity.theirs { --rail: -8px; }
 .chat-feed > .theirs + .theirs::after { top: -20px; }
 .chat-feed > :not(.theirs) + .theirs { margin-top: 12px; }
 .chat-feed > .theirs + :not(.theirs, .origin-you) { margin-top: 16px; }

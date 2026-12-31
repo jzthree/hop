@@ -9030,6 +9030,9 @@ a.session-badge:hover { text-decoration: underline; }
 }
 .chat-activity-row:hover, .chat-tool-head:hover { color: var(--ink); }
 .chat-activity.open .chat-activity-row:hover, .chat-tool-head:hover { background: var(--chat-hover); }
+/* Rows arrived under a mouse at rest (utils/hoverStays.ts). */
+.chat-view[data-rows-moved] :is(.chat-tool-head, .chat-activity-row, .chat-run-head):hover:not([data-under-mouse]) { background: none; color: var(--ink-muted); }
+.chat-view[data-rows-moved] [data-under-mouse] { background: var(--chat-hover); color: var(--ink); }
 .chat-activity-summary, .chat-tool-label {
   flex: 1 1 auto;
   min-width: 0;

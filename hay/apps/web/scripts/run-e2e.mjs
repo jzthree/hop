@@ -173,6 +173,41 @@ const checkBeside = async (browser) => {
 
 // Words not sent yet stay in the box while the session's id is learned, while
 // hop restarts and leaves it off the list, and when it is renamed.
+// A step that arrives under a mouse at rest: the row it is on is the lit one.
+const checkHover = async (browser) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "hover-test", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  const step = (n) => ({ id: "t" + n, kind: "tool", at: n, name: "read", category: "read", label: "Read file " + n, output: "x", status: "done" });
+  let items = [{ id: "q", kind: "user", at: 0, text: "Read them" }, ...[1, 2, 3, 4].map(step)], rev = "1";
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== "/api/sessions/chat") return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
+    return route.fulfill({ json: url.searchParams.get("rev") === rev ? { ok: true, rev, unchanged: true }
+      : { ok: true, rev, agent: "claude", phase: "working", transcriptFound: true, totalItems: items.length, items, older: null, hasMore: false } });
+  });
+  await page.goto(baseUrl + "/s/hover-test/");
+  await page.locator(".chat-activity-row").click();
+  const box = await page.locator('[data-chat-id="t3"] .chat-tool-head').boundingBox();
+  await page.mouse.move(box.x + 200, box.y + box.height / 2);
+  const lit = () => page.evaluate(([x, y]) => {
+    const rows = [...document.querySelectorAll(".chat-tool-head")];
+    const under = document.elementFromPoint(x, y).closest(".chat-tool-head");
+    const on = rows.filter((r) => !/, 0\)$/.test(getComputedStyle(r).backgroundColor));
+    return { right: on.length === 1 && on[0] === under, name: under?.innerText.split("\n")[0] };
+  }, [box.x + 200, box.y + box.height / 2]);
+  assert.deepEqual(await lit(), { right: true, name: "Read file 3" });
+  items = [...items.slice(0, 2), { ...step(9), at: 1 }, ...items.slice(2)]; rev = "2";
+  await page.locator('[data-chat-id="t9"]').waitFor();
+  await page.waitForTimeout(150);
+  assert.deepEqual(await lit(), { right: true, name: "Read file 2" });
+  await page.mouse.move(box.x + 210, box.y + box.height * 1.5);
+  assert.equal(await page.locator("[data-rows-moved], [data-under-mouse]").count(), 0);
+  await page.close();
+};
+
 // The subagents above the message box, and one's conversation over the chat.
 const checkSubagents = async (browser) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -388,7 +423,7 @@ const runE2E = async () => {
   const browser = await chromium.launch();
   try {
     await checkChat(browser);
-    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser), checkDraft(browser), checkSubagents(browser)]);
+    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser), checkDraft(browser), checkSubagents(browser), checkHover(browser)]);
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();

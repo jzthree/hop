@@ -18,6 +18,7 @@ import { ChatFind, chatTime, revealMessage, timeJump, type ChatHit, type ChatJum
 import { ChatChanges, changesIn } from "./ChatChanges";
 import { ChatQuote } from "./ChatQuote";
 import { ChatWorking } from "./ChatWorking";
+import { useHoverStays } from "../utils/hoverStays";
 import { ChatAgents, OpenAgent, type Subagent } from "./ChatAgents";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
@@ -1892,6 +1893,7 @@ export const ChatView = ({
     return render;
   }, [today, theirs, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
+  useHoverStays(viewRef, rows);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 
   const holds = canChooseDelivery && delivery === "done";

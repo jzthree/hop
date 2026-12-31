@@ -1,3 +1,4 @@
+import { splitReply } from "./chatReplyTo";
 // The Answers page's words and order: which tab a turn belongs on, who it
 // says started it, the one-line previews of the list, and search. Pure, so
 // it is tested without the page.
@@ -71,7 +72,8 @@ export const promptText = (text: string): string => String(text || "")
 
 /** One line of a text for the list: hop's sender line and wrappers dropped, whitespace folded. */
 export const preview = (text: string, max = 160): string => {
-  const t = String(text || "")
+  // What it answers is not the question.
+  const t = splitReply(String(text || "").replace(/^\s*<pasted_content[^>]*>\n?/, "")).body
     .replace(/<\/?pasted_content[^>]*>/g, " ")
     .replace(/^\s*\[hop(?: message from [^\]]*| check-back)?\]\s*/, "")
     .replace(/[*_`#>]+/g, "")

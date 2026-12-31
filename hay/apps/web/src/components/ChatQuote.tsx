@@ -1,16 +1,10 @@
 import { useEffect, useState, type RefObject } from "react";
-
-const MAX_QUOTE = 1200;
-/** Words as a Markdown quote, ready to be answered. */
-export const asQuote = (text: string) => {
-  const said = text.replace(/\r/g, "").replace(/\n{2,}/g, "\n").trim();
-  return (said.length > MAX_QUOTE ? said.slice(0, MAX_QUOTE).trimEnd() + "…" : said).split("\n").map((l) => "> " + l.replace(/\t/g, " | ")).join("\n");
-};
+import { asQuote } from "../utils/chatReplyTo";
 
 // Select part of a message and answer just that. Looked at when a selection
 // ends, never while it grows or the page scrolls.
-export const ChatQuote = ({ feed, onQuote }: { feed: RefObject<HTMLDivElement | null>; onQuote: (quote: string) => void }) => {
-  const [at, setAt] = useState<{ text: string; top: number; left: number } | null>(null);
+export const ChatQuote = ({ feed, onQuote }: { feed: RefObject<HTMLDivElement | null>; onQuote: (quote: string, picked: string, id: string | null) => void }) => {
+  const [at, setAt] = useState<{ text: string; id: string | null; top: number; left: number } | null>(null);
   useEffect(() => {
     const el = feed.current;
     if (!el) return;
@@ -21,7 +15,9 @@ export const ChatQuote = ({ feed, onQuote }: { feed: RefObject<HTMLDivElement | 
       const box = inside ? sel!.getRangeAt(0).getBoundingClientRect() : null;
       if (!box || !(box.width || box.height)) { setAt(null); return; }
       const view = el.getBoundingClientRect();
-      setAt({ text, top: Math.min(view.bottom - 44, Math.max(view.top + 6, box.bottom + 6)), left: Math.min(view.right - 90, Math.max(view.left + 8, box.left)) });
+      const message = (node: Node | null) => (node instanceof Element ? node : node?.parentElement)?.closest("[data-chat-id]")?.getAttribute("data-chat-id") ?? null;
+      const id = message(sel!.anchorNode);
+      setAt({ text, id: id === message(sel!.focusNode) ? id : null, top: Math.min(view.bottom - 44, Math.max(view.top + 6, box.bottom + 6)), left: Math.min(view.right - 90, Math.max(view.left + 8, box.left)) });
     }, 0);
     const clear = () => setAt(null);
     el.addEventListener("pointerup", look);
@@ -35,6 +31,6 @@ export const ChatQuote = ({ feed, onQuote }: { feed: RefObject<HTMLDivElement | 
   }, [feed]);
   return at && (
     <button type="button" className="chat-quote-btn" style={{ top: at.top, left: at.left }} onPointerDown={(e) => e.preventDefault()}
-            onClick={() => { onQuote(asQuote(at.text)); document.getSelection()?.removeAllRanges(); setAt(null); }}>Reply to this</button>
+            onClick={() => { onQuote(asQuote(at.text), at.text, at.id); document.getSelection()?.removeAllRanges(); setAt(null); }}>Reply to this</button>
   );
 };

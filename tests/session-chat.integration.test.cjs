@@ -158,6 +158,16 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.equal((await requestJson(state.port, secret, 'GET', pageUrl + '&before=stale', null, userHeaders)).status, 409);
         assert.equal((await requestJson(state.port, secret, 'GET', historyUrl, null, { 'X-Hop-Actor': 'agent' })).status, 403);
 
+        // hop message: the one its person's answer quotes, read by the session's agent.
+        const quoted = populated.data.items[1];
+        const ref = `${quoted.pos.toString(36)}.${quoted.at.toString(36)}`;
+        const cli = (...args) => new Promise((resolve) => require('node:child_process').execFile(process.execPath, [HOP_BIN, 'message', ...args],
+            { env: { ...env, HOP_SESSION: internalName }, timeout: 30000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: stdout + stderr })));
+        const [whole1, other] = await Promise.all([cli(ref), cli('1.1')]);
+        assert.equal(whole1.code, 0, whole1.out);
+        assert.match(whole1.out, /before · Your person[^\n]*\nHello from chat test[\s\S]*this message · You[^\n]*\nHi! Ready to help\./);
+        assert.deepEqual([other.code, /not in this session's current conversation/.test(other.out)], [1, true]);
+
         // Words anywhere in the conversation, and the page they are on.
         const search = async (params) => (await requestJson(state.port, secret, 'GET', `/api/sessions/chat?name=${encodeURIComponent(internalName)}&${params}`, null, userHeaders)).data;
         const { hits } = await search('find=' + encodeURIComponent('ready to HELP'));

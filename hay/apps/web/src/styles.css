@@ -9006,6 +9006,12 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-msg:not(:hover) .chat-copy:not(.on, :focus-visible, [aria-label^="Cop"][aria-label$="ied"], [aria-label$="failed"]),
   .chat-msg:not(:hover) .prose-code .prose-copy:not(:focus-visible) { opacity: 0; }
 }
+/* An agent's reply to another has no heading for its buttons, and they would
+   lie on its words: on a touch screen they come with a tap. */
+@media (hover: none) {
+  .chat-msg.assistant.aside:not([data-tapped]) .chat-msg-meta > .chat-copy:not(.on) { display: none; }
+  .chat-msg.assistant.aside[data-tapped] .chat-msg-meta.chat-msg-meta { background: var(--panel); }
+}
 .chat-table > .chat-copy { margin: 0; min-width: 94px; }
 .chat-table > .prose-table.pinned + .chat-copy { margin-left: auto; }
 
@@ -9431,6 +9437,28 @@ a.session-badge:hover { text-decoration: underline; }
 
 .chat-composer.dropping { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
 .chat-composer-extra { flex: 1 0 100%; min-width: 0; padding: 0 4px 6px; }
+/* Which earlier message this one answers. */
+.chat-reply-to { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.chat-reply-to > :first-child {
+  display: flex; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 0; min-height: 28px; padding: 3px 9px; border: 0; border-radius: 6px;
+  background: var(--chat-hover); color: var(--chat-muted); font: 400 13px/1.3 var(--font-sans); text-align: left;
+}
+.chat-reply-to > button:first-child { cursor: pointer; }
+.chat-reply-to > button:first-child:hover { color: var(--ink); }
+.chat-reply-to svg { flex: none; width: 14px; height: 14px; }
+.chat-reply-to :is(b, time) { flex: none; white-space: nowrap; }
+.chat-reply-to b { max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 550; }
+.chat-reply-to span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-reply-to .chat-queue-btn { flex: none; }
+.chat-reply-off { flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--chat-muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.chat-reply-off:hover { color: var(--ink); background: var(--chat-hover); }
+.chat-composer-extra .chat-reply-to { flex-wrap: wrap; }
+.chat-composer-extra .chat-reply-to > :first-child { flex: 1 1 240px; }
+.chat-composer-extra .chat-reply-to + * { margin-top: 6px; }
+.chat-msg.user .chat-msg-meta > .chat-reply { order: 1; }
+.chat-msg.user.brief .chat-msg-meta > .chat-reply { order: -1; }
+.chat-msg > .chat-reply-to { margin-bottom: 4px; }
+.chat-msg.user.aside .chat-user-bubble > .chat-reply { float: right; margin: -2px -4px 0 6px; }
 .chat-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chat-files.sent { margin-top: 8px; }
 .chat-files.sent:first-child { margin-top: 0; }

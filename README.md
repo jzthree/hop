@@ -533,6 +533,12 @@ inbox`, and take several at once with `hop inbox --ack <id> …`. Those count
 as delivered and are not typed. Your own messages always go into the
 conversation.
 
+**Reply** on any message in Chat (or select some words in it) answers that
+message. A line above the box shows which one, and its agent gets your words
+under a short quote: whose message, when, and how it starts. `hop message
+<id>`, named in the quote, gives the agent the rest. A message from another
+session's agent can also be answered there.
+
 **Messages** in the sidebar or phone menu shows one conversation per pair
 of sessions. **All** combines **This machine** and **Between machines**.
 The latter includes partner conversations and messages to or from your

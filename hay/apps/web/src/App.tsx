@@ -6817,6 +6817,7 @@ const App = () => {
                       setViewsOpen({ session: s, item, page: chatTabNow && !viewsSide });
                     }}
                     onSent={() => { void fetchSessions({ showLoading: false }); }}
+                    sessionNamed={(name) => { const x = sessions.find((y) => y.displayName === name || y.name === name || y.internalName === name); return x && (x.internalName || x.name); }}
                     needYou={needYou.length} onNextNeedingYou={nextNeedingYou}
                     onRead={() => {
                       if (!info?.answersUnread) return;

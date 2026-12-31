@@ -15749,6 +15749,22 @@ function callerSessionOrExplain(what) {
     return null;
 }
 
+// The session whose agent is running this command, or the one it names. An
+// agent in another session's terminal is refused: `only` says what is its own.
+async function ownSession(state, named, what, only) {
+    const here = callerSession();
+    let session = here.ok ? here.session : null;
+    if (named) {
+        const list = await fetchSessionList(state).catch(() => null);
+        const hit = (list?.sessions || []).find((x) => x.internalName === named || x.displayName === named || x.name === named);
+        if (!hit) { log(`No session "${named}".`, RED); process.exit(1); }
+        if (here.ok && here.via === 'ancestry' && hit.internalName !== here.session) { log(`This terminal is not session "${named}": a session ${only}. Drop --session.`, RED); process.exit(1); }
+        session = hit.internalName;
+    }
+    if (!session) { callerSessionOrExplain(what); process.exit(1); }
+    return session;
+}
+
 /** Ask the pty-keeper to end every terminal and exit (`hop stop --all`). */
 function stopPtyKeeper(timeoutMs = 3000) {
     const sock = process.env.HOP_PTY_KEEPER_SOCK || path.join(HOME_DIR, 'pty-keeper.sock');
@@ -23298,6 +23314,23 @@ happens until someone clicks it.
             });
             return;
         }
+        // hop message: one message of a session's own conversation, for its agent.
+        // Only by the id its person's answer quotes: this lists nothing.
+        if (parsedUrl.pathname === '/api/sessions/message' && req.method === 'GET') {
+            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+            const name = typeof parsedUrl.query.name === 'string' ? parsedUrl.query.name : '';
+            const session = name ? resolveSessionInternalName(name, name) : null;
+            if (!session) return reply(404, { error: 'No such session' });
+            try {
+                const entry = (await listAllSessionEntriesRuntimeFirst()).entries.find((e) => e.internalName === session) || null;
+                const cfg = getEffectiveSessionConfig(session);
+                const probe = entry || (cfg ? { internalName: session, cwd: cfg.cwd, foregroundProcess: null, agent: null } : null);
+                const file = probe ? resolveSessionTranscriptPathForSearch(session, probe, { whole: true }) : null;
+                const around = Number(parsedUrl.query.around);
+                const found = sessionChat.messageAt(file, parsedUrl.query.id, { agent: entry?.agent || undefined, around: Number.isFinite(around) ? Math.max(0, Math.min(10, Math.floor(around))) : 1 });
+                return found ? reply(200, found) : reply(404, { error: 'That message is not in this session\'s current conversation. What your person quoted is all there is.' });
+            } catch (e) { return reply(500, { error: 'Could not read that message' }); }
+        }
         // A queued message: send it now / change it / try a failed one again.
         const queueOp = parsedUrl.pathname.match(/^\/api\/queue\/(now|edit|retry)$/);
         if (queueOp && req.method === 'POST') {
@@ -26594,7 +26627,7 @@ const KNOWN_COMMANDS = [
     'machine', 'client', 'start', 'restart', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
     'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
-    'mail', 'registration', 'canonical', 'desktop', 'partner', 'share', 'unshare'
+    'mail', 'registration', 'canonical', 'desktop', 'partner', 'share', 'unshare', 'message', 'inbox'
 ];
 
 // Suggest the closest known command for typos (small edit distances only).
@@ -26737,6 +26770,7 @@ const HELP_SECTIONS = [
         `hop send <session> "msg"   Message another session's agent: now if it is free, else when its turn ends`,
         `hop who [--all]            The sessions there are to message, and whether each is free or busy`,
         `hop inbox                  What other agents have waiting for this session; --ack <id> … takes them without ending your turn`,
+        `hop message <id>           An earlier message your person's answer quotes, in full, with what was said around it`,
         `hop checkback ...          Type a message into a session later: --in 30m, --at 15:00, --every 2h, --when-idle, --when-file, --when-cmd`,
         `hop agent-skill install   Install Hop orchestration instructions for Claude, Codex and Antigravity`,
         `hop agent-skill status|remove   Check or remove the skills`,
@@ -28497,17 +28531,8 @@ async function main() {
         const valueOf = (name) => { const i = argv.indexOf(name); return i !== -1 ? argv[i + 1] || null : null; };
         const state = isServerRunning();
         if (!state) { log('Hop is not running.', YELLOW); process.exit(1); }
-        const named = valueOf('--session'), here = callerSession();
-        let session = here.ok ? here.session : null;
-        if (named) {
-            const list = await fetchSessionList(state).catch(() => null);
-            const hit = (list?.sessions || []).find((x) => x.internalName === named || x.displayName === named || x.name === named);
-            if (!hit) { log(`No session "${named}".`, RED); process.exit(1); }
-            // Another session's messages are for the agent there.
-            if (here.ok && here.via === 'ancestry' && hit.internalName !== here.session) { log(`This terminal is not session "${named}": a session takes only its own messages. Drop --session.`, RED); process.exit(1); }
-            session = hit.internalName;
-        }
-        if (!session) { callerSessionOrExplain('hop inbox'); process.exit(1); }
+        const named = valueOf('--session');
+        const session = await ownSession(state, named, 'hop inbox', 'takes only its own messages');
         const again = named ? ` --session ${messages.shellName(named)}` : '';
         const at = argv.indexOf('--ack');
         if (at !== -1) {
@@ -28527,6 +28552,33 @@ async function main() {
         if (!d.messages.length) log('No messages from other agents are waiting.', DIM);
         else log(`${d.messages.length} of ${d.waiting} waiting. Once you have read them: hop inbox${again} --ack ${d.messages.map((m) => m.id).join(' ')}`, DIM);
         if (d.fromPerson) log(`${d.fromPerson} from your person ${d.fromPerson === 1 ? 'is' : 'are'} waiting too: typed when your turn ends, so end it soon.`, YELLOW);
+        process.exit(0);
+    }
+
+    // hop message <id> — an earlier message of this session's conversation, whole.
+    // Chat names one when its person answers it.
+    if (process.argv[2] === 'message') {
+        const argv = process.argv.slice(3);
+        const valueOf = (name) => { const i = argv.indexOf(name); return i !== -1 ? argv[i + 1] || null : null; };
+        const id = argv.find((a) => /^[0-9a-z]+\.[0-9a-z]+$/.test(a));
+        if (!id || argv.includes('--help') || argv.includes('-h')) {
+            log('Usage: hop message <id> [--around 1]   The earlier message your person is answering, in full, with what was said just before and after it', YELLOW);
+            log('The id is in the quote that opens their message.', DIM);
+            process.exit(id || argv.includes('--help') || argv.includes('-h') ? 0 : 1);
+        }
+        const state = isServerRunning();
+        if (!state) { log('Hop is not running.', YELLOW); process.exit(1); }
+        const session = await ownSession(state, valueOf('--session'), 'hop message', 'reads only its own conversation');
+        const d = (await callLocalApi(state, `/api/sessions/message?${new URLSearchParams({ name: session, id, around: valueOf('--around') || '1' })}`, 'GET'))?.data || {};
+        if (!Array.isArray(d.message)) { log(d.error || 'Could not read that message', RED); process.exit(1); }
+        const show = (m, part, max) => {
+            const who = m.kind === 'assistant' ? 'You' : m.by ? `From ${m.by}` : m.origin && m.origin !== 'you' ? 'Automatic' : 'Your person';
+            const text = m.text.length > max ? `${m.text.slice(0, max)}…` : m.text;
+            console.log(`--- ${part} · ${who} · ${new Date(m.at).toLocaleString()}\n${text}\n`);
+        };
+        for (const m of d.before) show(m, 'before', 1500);
+        for (const m of d.message) show(m, 'this message', Infinity);
+        for (const m of d.after) show(m, 'after', 1500);
         process.exit(0);
     }
 

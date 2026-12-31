@@ -3,6 +3,7 @@ import { parseInline, parseMarkdown, type MdBlock, type MdInline } from "../util
 import { chatParts, dataText } from "../utils/chatData";
 import { findRanges } from "../utils/frameFind";
 import { personalPrompt, promptParts } from "../utils/chatTimeline";
+import { splitReply } from "../utils/chatReplyTo";
 import type { ChatItem } from "./ChatView";
 
 type Message = Extract<ChatItem, { kind: "user" | "assistant" }>;
@@ -55,7 +56,7 @@ const indexMessages = (items: ChatItem[]) => {
     if (item.kind === "user") personal = personalPrompt(item);
     let entry = searchText.get(item);
     if (!entry) {
-      const text = chatParts(item.kind === "user" ? item.text : item.markdown, item.kind === "assistant")
+      const text = chatParts(item.kind === "user" ? splitReply(item.text).body : item.markdown, item.kind === "assistant")
         .map((part) => typeof part !== "string" ? dataText(part) : item.kind === "user" ? part : blockText(parseMarkdown(part)))
         .join(" ").replace(/\s+/g, " ").trim();
       entry = { text, lower: text.toLowerCase() };

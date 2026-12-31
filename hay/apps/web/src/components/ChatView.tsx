@@ -18,6 +18,7 @@ import { ChatMarks } from "./ChatMarks";
 import { ChatFind, chatTime, revealMessage, timeJump, type ChatHit, type ChatJump, type ChatStar } from "./ChatFind";
 import { ChatChanges, changesIn } from "./ChatChanges";
 import { ChatQuote } from "./ChatQuote";
+import { headForAuthor, joinReply, quotedAgent, placeOf, quotedName, replyHead, splitReply, type ReplyTo, type Spoken } from "../utils/chatReplyTo";
 import { ChatWorking } from "./ChatWorking";
 import { useHoverStays } from "../utils/hoverStays";
 import { ChatAgents, OpenAgent, type Subagent } from "./ChatAgents";
@@ -35,7 +36,7 @@ import { isQueueChord } from "../utils/fullscreenChord";
 export type ChatViewLink = { session: string; name: string; href: string };
 
 export type ChatItem =
-  | { id: string; kind: "user"; at: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string; report?: boolean }
+  | { id: string; kind: "user"; at: number; pos?: number; text: string; origin?: "you" | "agent" | "checkback" | "loop"; by?: string; report?: boolean }
   | { id: string; kind: "thinking"; at: number; text: string; durationMs?: number }
   | { id: string; kind: "assistant"; at: number; pos?: number; markdown: string; progress?: boolean; views?: ChatViewLink[] }
   | {
@@ -115,6 +116,8 @@ type Props = {
   onResizeSide?: (w: number | null) => void;
   onOpenView?: (session: string, name: string) => void;
   onSent?: () => void;
+  /** The session another agent's name stands for, to answer it there. */
+  sessionNamed?: (name: string) => string | undefined;
   /** Other sessions with a question or an unread answer for the person. */
   needYou?: number;
   onNextNeedingYou?: () => void;
@@ -192,6 +195,28 @@ const ChatCopy = ({ text, table = false }: { text: string | (() => string); tabl
       <ChatIcon name={note === "Copied" ? "check" : "copy"} />
       {note || (table ? "Copy table" : "")}
     </button>
+  );
+};
+
+const ReplyButton = ({ onReply }: { onReply: () => void }) => (
+  <button type="button" className="chat-copy chat-reply" title="Reply to this message" aria-label="Reply to this message" onClick={onReply}>
+    <ChatIcon name="up" />
+  </button>
+);
+
+/** Which message an answer is about: its author, when, and how it starts. */
+const ReplyChip = ({ to, agent, onGo, children }: { to: ReplyTo; agent: string; onGo?: (ref: string) => void; children?: ReactNode }) => {
+  const said = <>
+    <ChatIcon name="up" />
+    <b>{chatText(quotedName(to, agent))}</b>
+    {to.when && <time>{chatTime(new Date(to.when.replace(" ", "T")).getTime())}</time>}
+    <span>{excerpt(chatText(to.words))}</span>
+  </>;
+  return (
+    <div className="chat-reply-to">
+      {onGo && to.ref ? <button type="button" title="Go to this message" onClick={() => onGo(to.ref)}>{said}</button> : <div title={to.words}>{said}</div>}
+      {children}
+    </div>
   );
 };
 
@@ -620,7 +645,7 @@ function sameRow<T extends object>(a: T, b: T) {
   });
 }
 
-const ReplyMessage = memo(({ stretch = false, item, today, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, work = NO_WORK, reveal, starred, onStar }: {
+const ReplyMessage = memo(({ stretch = false, item, today, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, work = NO_WORK, reveal, starred, onStar, onReply }: {
   today?: string;
   stretch?: boolean;
   /** The steps that led to this answer. Its heading opens them. */
@@ -629,6 +654,7 @@ const ReplyMessage = memo(({ stretch = false, item, today, agent = "Agent", asid
   reveal?: string;
   starred?: boolean;
   onStar?: (item: Reply) => void;
+  onReply?: (item: Spoken) => void;
   item: Reply;
   /** The edits behind this answer. */
   changes?: ReturnType<typeof changesIn>;
@@ -663,6 +689,7 @@ const ReplyMessage = memo(({ stretch = false, item, today, agent = "Agent", asid
           <span>{worked}</span><ChatIcon name="right" />
           {trail.errors > 0 && <span className="chat-errors">{trail.errors} failed</span>}
         </button>}
+        {onReply && <ReplyButton onReply={() => onReply(item)} />}
         <ChatCopy text={item.markdown} />
         {onStar && !item.progress && <button type="button" className={"chat-copy chat-star" + (starred ? " on" : "")} aria-pressed={!!starred}
           title={starred ? "Starred: in Chapters. Press to remove" : "Star, to find it again in Chapters"} aria-label="Star" onClick={() => onStar(item)}><ChatIcon name="star" /></button>}
@@ -824,17 +851,23 @@ const SentFile = ({ path, url }: { path: string; url: string | null }) => {
     : <span className="chat-file" title={path}><ChatIcon name="file" /><span>{fileName(path)}</span></span>;
 };
 
-const UserMessage = memo(({ stretch, item, today, session, readOnly, expanded, onToggle }: {
+const UserMessage = memo(({ stretch, item, today, session, readOnly, expanded, agent, onToggle, onReply, onGoTo }: {
   today: string;
   item: Extract<ChatItem, { kind: "user" }>;
   session: string;
   readOnly: boolean;
   expanded: boolean;
   stretch: boolean;
+  agent: string;
   onToggle: (id: string) => void;
+  onReply?: (item: Spoken) => void;
+  onGoTo?: (ref: string) => void;
 }) => {
   const { author, tags, text: whole } = promptParts(item, readOnly);
-  const { text, paths } = useMemo(() => splitFiles(whole), [whole]);
+  const { text, paths, to } = useMemo(() => {
+    const { to, body } = splitReply(whole);
+    return { ...splitFiles(body), to };
+  }, [whole]);
   const isLong = text.length > LONG_USER_CHARS || text.split("\n").length > LONG_USER_LINES;
   const own = personalPrompt(item);
   const preview = useMemo(() => own ? "" : oneLinePreview(chatText(text), 320), [own, text]);
@@ -848,17 +881,19 @@ const UserMessage = memo(({ stretch, item, today, session, readOnly, expanded, o
         <span className="chat-row-preview">{expanded ? "" : preview}</span>
         {item.at > 0 && <span className="chat-time">{chatTime(item.at, today)}</span>}
       </button>
-      {expanded && text && <div className="chat-user-bubble"><div className="chat-user-text prose"><ChatContent source={text} markdown={item.report} /></div></div>}
+      {expanded && text && <div className="chat-user-bubble">{onReply && <ReplyButton onReply={() => onReply(item)} />}<div className="chat-user-text prose"><ChatContent source={text} markdown={item.report} /></div></div>}
     </article>
   );
   const brief = text.length <= 220 && text.split("\n").length <= 3;
   return (
-    <article className={"chat-msg user origin-you" + (brief ? " brief" : "")} data-chat-id={item.id}>
+    <article className={"chat-msg user origin-you" + (brief && !to ? " brief" : "")} data-chat-id={item.id}>
       <div className="chat-msg-meta">
         <span className="chat-origin-tag">{author}</span>
         {tags.map((tag, i) => <span key={i} className="chat-prompt-tag" title={tag}>{tag}</span>)}
+        {onReply && <ReplyButton onReply={() => onReply(item)} />}
         {item.at > 0 && <span className="chat-time">{chatTime(item.at, today)}</span>}
       </div>
+      {to && <ReplyChip to={to} agent={agent} onGo={onGoTo} />}
       <div className={"chat-user-bubble" + (isLong && !expanded ? " clamped" : "")}>
         {text && <div className="chat-user-text prose"><ChatContent source={text} /></div>}
         {paths.length > 0 && <SentFiles session={session} paths={paths} />}
@@ -906,7 +941,6 @@ const AgentChatRow = ({ run, live, open, beside, onToggle, onOpenView, children 
   );
 };
 
-type Spoken = NonNullable<RunPlace["before"]>;
 /** What the person's chat said just before a stretch of agent chat. */
 const PlaceMark = ({ item, agent, readOnly, onGo }: {
   item: Spoken; agent: string; readOnly: boolean; onGo: (item: Spoken) => void;
@@ -914,7 +948,7 @@ const PlaceMark = ({ item, agent, readOnly, onGo }: {
   const [author, text] = useMemo(() => {
     if (item.kind === "assistant") return [agent, excerpt(chatText(item.markdown))];
     const parts = promptParts(item, readOnly);
-    return [parts.author, excerpt(chatText(parts.text))];
+    return [parts.author, excerpt(chatText(splitReply(parts.text).body))];
   }, [item, agent, readOnly]);
   return (
     <button type="button" className="chat-place" onClick={() => onGo(item)} title="Go to this message in the chat">
@@ -998,6 +1032,7 @@ export const ChatView = ({
   onResizeSide,
   onOpenView: showView,
   onSent,
+  sessionNamed,
   needYou = 0,
   onNextNeedingYou,
   onRead,
@@ -1051,7 +1086,10 @@ export const ChatView = ({
   const [chapter, setChapter] = useState("");
   const [destination, setDestination] = useState<ChatJump | null>(null);
   const finder = useRef<HTMLDivElement>(null);
-  const [draft, setDraft, beginSend] = useChatDraft(readFrom ? null : session);
+  const [whole, setWhole, beginSend] = useChatDraft(readFrom ? null : session);
+  // The box holds the person's own words. What they answer is shown above it.
+  const { to: replyingTo, head: replyQuote, body: draft } = useMemo(() => splitReply(whole), [whole]);
+  const setDraft = (text: string) => setWhole(joinReply(replyQuote, text));
   const recalled = useRef<string | null>(null);
   const { files, add: addFiles, remove: removeFiles, restore: restoreFiles } = useChatFiles(readFrom ? null : session);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -1213,8 +1251,9 @@ export const ChatView = ({
   }, [serverQueued, localQueued]);
 
   const queueRows = useMemo(() => queuedList.map((q) => {
-    const preview = chatText(q.message);
-    return { ...q, preview, structured: preview !== q.message, by: q.from && q.from !== "you" ? chatText(q.from) : "" };
+    const { head, body } = splitReply(q.message);
+    const preview = chatText(body);
+    return { ...q, quote: head, body, preview, structured: preview !== body, by: q.from && q.from !== "you" ? chatText(q.from) : "" };
   }), [queuedList]);
   const queuedTotal = Math.max(queuedList.length, snap?.queuedCount ?? queuedCountProp ?? 0);
 
@@ -1473,14 +1512,15 @@ export const ChatView = ({
     if (!Array.isArray(d.items)) throw new Error();
     return { ...d, items: settled(d.items) };
   };
-  const goToHit = async (hit: { id: string; cursor: string }, query: string) => {
+  const goToHit = async (hit: { id?: string; pos?: number; cursor: string }, query: string) => {
     setFinding(false);
-    const here = items.find((it) => it.id === hit.id);
+    const isIt = (it: ChatItem) => hit.id ? it.id === hit.id : (it.kind === "user" || it.kind === "assistant") && it.pos === hit.pos;
+    const here = items.find(isIt);
     if (here && (here.kind === "user" || here.kind === "assistant")) { goToMessage({ item: here, query }); return; }
     try {
       const at = hit.cursor.split(":").slice(0, 2).join(":");
       const [back, on] = await Promise.all([page({ before: hit.cursor, limit: "160" }), page({ after: at })]);
-      const item = back.items.find((it) => it.id === hit.id);
+      const item = back.items.find(isIt);
       if (!item || (item.kind !== "user" && item.kind !== "assistant")) throw new Error();
       const ids = new Set(back.items.map((it) => it.id));
       leavingPast.current = false;
@@ -1635,7 +1675,8 @@ export const ChatView = ({
   const submit = async (as?: Delivery) => {
     if (!canSend) return;
     const sent = files.filter((f) => f.path);
-    const text = withFiles(draft.trim(), sent);
+    // A slash command only runs from the start of the message.
+    const text = withFiles(/^\/[\w:-]+(?:\s|$)/.test(draft.trim()) ? draft.trim() : joinReply(replyQuote, draft.trim()), sent);
     const chosen = as ?? delivery;
     const mode = chosen === "done" && snap?.agent ? "queue" as const : canChooseDelivery ? DELIVERY[chosen].mode : undefined;
     const held = canChooseDelivery ? chosen === "done" : as === "done";
@@ -1676,6 +1717,38 @@ export const ChatView = ({
     }
     onSent?.();
     if (!initial) window.setTimeout(() => { if (viewRef.current && !viewRef.current.inert) void load(true); }, 350);
+  };
+
+  const replyTo = useChatAction((item: Spoken, picked?: string) => {
+    setWhole(joinReply(replyHead(item, picked), draft));
+    const input = inputRef.current;
+    input?.focus({ preventScroll: true });
+    window.setTimeout(() => input?.setSelectionRange(input.value.length, input.value.length), 0);
+  });
+  const quoteIn = (quote: string, picked: string, id: string | null) => {
+    const item = id && items.find((it) => it.id === id);
+    if (item && (item.kind === "user" || item.kind === "assistant")) { replyTo(item, picked); return; }
+    setDraft([draft.trimEnd(), quote].filter(Boolean).join("\n\n") + "\n\n");
+    inputRef.current?.focus();
+  };
+  // Another agent's message can be answered where that agent works.
+  const quotedFrom = replyingTo ? quotedAgent(replyingTo) : "";
+  const found = quotedFrom ? sessionNamed?.(quotedFrom) : undefined;
+  const author = found && found !== session ? found : undefined;
+  const sendToAuthor = async () => {
+    if (!author || !canSend) return;
+    const sent = files.filter((f) => f.path);
+    const text = withFiles(joinReply(headForAuthor(replyQuote, sessionLabel), draft.trim()), sent);
+    setSending(true);
+    setSendNote(null);
+    const finishSend = beginSend();
+    removeFiles(files.map((f) => f.id));
+    const r = await sendToSession(author, text, "you", undefined, true);
+    finishSend(!!r.status);
+    setSending(false);
+    if (!r.status) restoreFiles(sent);
+    setSendNote(r.status === "sent" ? `Sent to ${quotedFrom}` : r.status ? `${quotedFrom} is busy. It gets this when its turn ends` : r.error || "Could not send message");
+    onSent?.();
   };
 
   // Started again with the conversation it had. hop may take a minute over
@@ -1747,7 +1820,7 @@ export const ChatView = ({
     // Empty-box history only. Never take the arrow keys from someone
     // editing a draft, selecting text or composing with an IME.
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.nativeEvent.isComposing &&
-        !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && (!draft || recalled.current) &&
+        !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && (!whole || recalled.current) &&
         e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
       const history = items.filter((item) => item.kind === "user" && personalPrompt(item) &&
         item.text && chatText(item.text) === item.text);
@@ -1757,7 +1830,7 @@ export const ChatView = ({
         e.preventDefault();
         const item = history[next];
         recalled.current = item?.id ?? null;
-        setDraft(item?.kind === "user" ? item.text : "");
+        setWhole(item?.kind === "user" ? item.text : "");
         return;
       }
     }
@@ -1859,15 +1932,24 @@ export const ChatView = ({
     fetch("/api/sessions/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: session, on, item: star }) })
       .then((r) => { if (!r.ok) throw new Error(); }).catch(() => { set(!on); setSendNote("The star could not be saved"); });
   }, [starIds, session]);
-  const goToStar = async (star: ChatStar) => {
-    if (star.pos === undefined || items.some((it) => it.id === star.id)) { await goToHit({ id: star.id, cursor: "" }, ""); return; }
+  const goToPlace = async (pos: number, id?: string) => {
     try {
-      const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, at: String(star.pos), limit: "1" })}`, { cache: "no-store" });
+      const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, at: String(pos), limit: "1" })}`, { cache: "no-store" });
       const { cursor } = await res.json() as { cursor?: string };
       if (!cursor) throw new Error();
-      await goToHit({ id: star.id, cursor }, "");
+      await goToHit({ id, pos, cursor }, "");
     } catch { setFinding(false); setSendNote("That part of the conversation couldn't be opened"); }
   };
+  const goToStar = async (star: ChatStar) => {
+    if (star.pos === undefined || items.some((it) => it.id === star.id)) await goToHit({ id: star.id, cursor: "" }, "");
+    else await goToPlace(star.pos, star.id);
+  };
+  const goToQuoted = useChatAction((ref: string) => {
+    const at = placeOf(ref);
+    const here = at && items.find((it) => (it.kind === "user" || it.kind === "assistant") && it.pos === at.pos);
+    if (here) void goToHit({ id: here.id, cursor: "" }, "");
+    else if (at) void goToPlace(at.pos);
+  });
   const today = new Date().toDateString(); // "Today" has to change at midnight.
   const renderEntries = useMemo(() => {
     const lastOwn = grouped.reduce((at, e, i) =>
@@ -1914,7 +1996,7 @@ export const ChatView = ({
           const jump = !nested && !other && timeJump(was, it.at);
           return [jump && <div key={"at:" + it.id} className="chat-when">{jump}</div>, <UserMessage key={it.id} today={today} stretch={!nested && quiet} item={it} session={session} readOnly={!!readFrom}
             expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
-            onToggle={togglePrompt} />];
+            agent={agentBadge || "Agent"} onToggle={togglePrompt} onReply={readFrom ? undefined : replyTo} onGoTo={readFrom ? undefined : goToQuoted} />];
         }
         const before = list[idx - 1];
         const work = !quiet && before?.kind === "activity" ? before.items : undefined;
@@ -1925,12 +2007,12 @@ export const ChatView = ({
           awaiting={!readFrom && !nested && idx > lastOwn}
           work={work} reveal={work?.some((w) => w.id === reveal) ? reveal : undefined}
           changes={ends && edits.length ? edits : undefined}
-          starred={starIds.has(it.id)} onStar={readFrom ? undefined : toggleStar}
+          starred={starIds.has(it.id)} onStar={readFrom ? undefined : toggleStar} onReply={readFrom ? undefined : replyTo}
           onOpenView={onOpenView} onSectionJump={onSectionJump} />;
       });
     };
     return render;
-  }, [today, theirs, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, onSectionJump, starIds, toggleStar]);
+  }, [today, theirs, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, onSectionJump, starIds, toggleStar, replyTo, goToQuoted]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   useHoverStays(viewRef, rows);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
@@ -2089,12 +2171,8 @@ export const ChatView = ({
           </button>
         </div>
       )}
-      {!readFrom && <ChatQuote feed={feedRef} onQuote={(quote) => {
-        setDraft([draft.trimEnd(), quote].filter(Boolean).join("\n\n") + "\n\n");
-        const input = inputRef.current;
-        input?.focus();
-        window.setTimeout(() => input?.setSelectionRange(input.value.length, input.value.length), 0);
-      }} />}
+      {!readFrom && <ChatQuote feed={feedRef} onQuote={quoteIn} />}
+      {!readFrom && mode === "side" && <ChatQuote feed={paneRef} onQuote={quoteIn} />}
       {!readFrom && <footer className="chat-composer-wrap">
         {pausedAt !== null && (
           <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">
@@ -2139,7 +2217,7 @@ export const ChatView = ({
                             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                               e.preventDefault();
                               if (editingQueueDraft.trim()) {
-                                void runQueueOp("edit", q.id, editingQueueDraft.trim()).then(() => setEditingQueueId(null));
+                                void runQueueOp("edit", q.id, joinReply(q.quote, editingQueueDraft.trim())).then(() => setEditingQueueId(null));
                               }
                             }
                           }}
@@ -2147,7 +2225,7 @@ export const ChatView = ({
                         <div className="chat-queue-acts">
                           <button type="button" className="chat-queue-btn primary"
                                   disabled={!editingQueueDraft.trim() || queueBusyId === q.id}
-                                  onClick={() => void runQueueOp("edit", q.id, editingQueueDraft.trim()).then(() => setEditingQueueId(null))}>
+                                  onClick={() => void runQueueOp("edit", q.id, joinReply(q.quote, editingQueueDraft.trim())).then(() => setEditingQueueId(null))}>
                             Save
                           </button>
                           <button type="button" className="chat-queue-btn" onClick={() => setEditingQueueId(null)}>Cancel</button>
@@ -2173,7 +2251,7 @@ export const ChatView = ({
                           )}
                           {q.paused !== "mixed" && (
                             <button type="button" className="chat-queue-btn" disabled={queueBusyId === q.id || q.sending}
-                                    onClick={() => { setEditingQueueDraft(q.structured ? "" : q.message); setEditingQueueId(q.id); }}>
+                                    onClick={() => { setEditingQueueDraft(q.structured ? "" : q.body); setEditingQueueId(q.id); }}>
                               {q.structured ? "Replace" : "Edit"}
                             </button>
                           )}
@@ -2197,7 +2275,7 @@ export const ChatView = ({
               {waiting.map((q, i) => (
                 <div key={i} className="chat-queue-row">
                   {q.from !== "you" && <span className="chat-queue-from" title={q.from}>From {q.from}</span>}
-                  <span className="chat-queue-text" title={q.text}>{chatText(q.text)}</span>
+                  <span className="chat-queue-text" title={q.text}>{chatText(splitReply(q.text).body)}</span>
                   {i === 0 && <>
                     <span className="chat-queue-when">Read at the next step</span>
                     <div className="chat-queue-acts">
@@ -2235,7 +2313,12 @@ export const ChatView = ({
              onDragOver={(e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
              onDrop={(e) => { setDropping(false); if (takeFiles(e.dataTransfer)) { e.preventDefault(); e.stopPropagation(); } }}>
-          {(files.length > 0 || heard !== null) && <div className="chat-composer-extra">
+          {(files.length > 0 || heard !== null || replyingTo) && <div className="chat-composer-extra">
+            {replyingTo && <ReplyChip to={replyingTo} agent={agentBadge || "Agent"} onGo={goToQuoted}>
+              {author && <button type="button" className="chat-queue-btn" disabled={!canSend} title={canSend ? `Send this to ${quotedFrom}, not ${sessionLabel}` : "Write your reply first"}
+                                 onClick={() => void sendToAuthor()}>Send to {quotedFrom} instead</button>}
+              <button type="button" className="chat-reply-off" aria-label="Don’t reply to a message" title="Don’t reply to this message" onClick={() => { setWhole(draft); inputRef.current?.focus({ preventScroll: true }); }}>×</button>
+            </ReplyChip>}
             {files.length > 0 && <div className="chat-files">
               {files.map((f) => {
                 const url = f.path ? imageUrl(session, f.path) : null;

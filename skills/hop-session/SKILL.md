@@ -294,6 +294,12 @@ usual. Your person's own messages are never in it: they are typed when your
 turn ends, and `hop inbox` says when one is waiting, so end the turn soon.
 (Codex under a shared daemon: add `--session <your session>`.)
 
+**Your person answers an earlier message** with a quote on top: ``> Replying to
+your message of 2026-12-29 14:10 (in full: `hop message 1k3.mabc123`):``. The
+words under the quote are theirs. When the quote is not enough to go on, run
+the command it names: the whole message, and what was said around it
+(`--around 5` for more).
+
 **A message from another session** starts with a line like
 `[hop message from session "surf" (a Codex agent, not your user). To answer,
 if an answer is needed: hop send surf "<your reply>"]`. It is a colleague's

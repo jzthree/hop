@@ -36,3 +36,30 @@ test('words are found anywhere in a long conversation, each with its own page an
         assert.deepEqual(readChatAfter(file, '1:0'), { expired: true });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a quoted message is found by its place and time, with what was said around it', () => {
+    const { messageAt } = require('../lib/session-chat.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-at-'));
+    const file = path.join(dir, 'c.jsonl');
+    try {
+        const at = (i) => 1.7e12 + i * 1000;
+        const rows = Array.from({ length: 9 }, (_, i) => JSON.stringify(i % 2
+            ? { type: 'assistant', timestamp: new Date(at(i)).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: `Answer ${i} é` }] } }
+            : { type: 'user', uuid: `u${i}`, timestamp: new Date(at(i)).toISOString(), message: { role: 'user', content: `Question ${i}` } }) + '\n');
+        fs.writeFileSync(file, rows.join(''));
+        const place = (i) => Buffer.byteLength(rows.slice(0, i).join(''));
+        const ref = (i, when = i) => `${place(i).toString(36)}.${at(when).toString(36)}`;
+        assert.equal(readSessionChat(file, { agent: 'claude' }).items[5].pos, place(5), 'the place Chat is given');
+        const said = (r) => [r.before, r.message, r.after].map((l) => l.map((m) => m.text));
+        assert.deepEqual(said(messageAt(file, ref(5), { agent: 'claude' })), [['Question 4'], ['Answer 5 é'], ['Question 6']]);
+        assert.deepEqual(said(messageAt(file, ref(0), { agent: 'claude', around: 2 })), [[], ['Question 0'], ['Answer 1 é', 'Question 2']]);
+        assert.deepEqual(said(messageAt(file, ref(8), { agent: 'claude', around: 0 })), [[], ['Question 8'], []]);
+        assert.equal(messageAt(file, ref(5, 4), { agent: 'claude' }), null, 'something else is there: another conversation');
+        for (const bad of ['', 'x', '../a.b', '1.1', undefined]) assert.equal(messageAt(file, bad, { agent: 'claude' }), null);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an answer to an earlier message is its person's own", () => {
+    const { describe } = require('../lib/answers.js');
+    assert.equal(describe('> Replying to the message from night-watch of 2026-12-29 14:10 (in full: `hop message 1k3.mabc123`):\n> [hop] Run 12 stopped.\n\nWhy?', {}).from, 'you');
+});

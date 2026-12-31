@@ -1251,10 +1251,12 @@ export const ChatView = ({
 
   const items = useMemo(() => {
     const base = (snap?.items ?? []).map(displayItem);
-    return optimistic.length
-      ? [...base, ...optimistic.map((o): ChatItem => ({ id: o.id, kind: "user", at: o.at, text: o.text, origin: "you" }))]
+    // Still in the agent's own queue: shown there, not yet part of the conversation.
+    const sent = optimistic.filter((o) => !snap?.waiting?.some((q) => q.text.trim() === o.text.trim()));
+    return sent.length
+      ? [...base, ...sent.map((o): ChatItem => ({ id: o.id, kind: "user", at: o.at, text: o.text, origin: "you" }))]
       : base;
-  }, [snap?.items, optimistic]);
+  }, [snap?.items, snap?.waiting, optimistic]);
 
   const entries = useMemo(() => mode === "all" ? items : conversation(items), [items, mode]);
   // With everything in order, agent chat is what My chat would fold away.

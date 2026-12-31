@@ -698,6 +698,25 @@ describe("Sending", () => {
       expect.objectContaining({ body: JSON.stringify({ name: "s_demo" }) })));
   });
 
+  it("shows a message once while it waits in Claude's own queue", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "sent" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    working({ waiting: [{ at: 1, text: "Also check the pond", from: "you" }] });
+    const box = screen.getByRole("textbox", { name: "Message demo" });
+    const send = async (text: string) => {
+      fetchMock.mockClear();
+      fireEvent.change(box, { target: { value: text } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/sessions/send", expect.anything()));
+    };
+    await send("Also check the pond");
+    await send("And the shed");
+    // The one Claude does not hold yet is in the conversation at once.
+    expect(await screen.findByText("And the shed", { selector: ".chat-feed *" })).toBeInTheDocument();
+    expect(screen.getAllByText("Also check the pond")).toHaveLength(1);
+    expect(screen.getByText("Read at the next step")).toBeInTheDocument();
+  });
+
   it("takes a pasted picture, sends its path and shows it again", async () => {
     const path = "/home/me/.hop2/uploads/s_demo/image.png";
     const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve({

@@ -311,3 +311,22 @@ it("a subagent's report folds as agent chat, and what is said after it still ans
   ];
   expect(conversation(items).map((x) => x.kind === "run" ? x.items.map((i) => i.id).join("") : x.id)).toEqual(["q", "a", "r", "b", "mc"]);
 });
+
+it.each([
+  ["Noted, both runs are live. No action needed.", false],
+  ["No further action or approval is required.", false],
+  ["I don't need your approval for this one.", false],
+  ["Noted the garden's self-correction. Standing by.", false],
+  ["Not started yet, approval needed.", true],
+  ["No blockers, but action needed: pick a date.", true],
+  ["No action needed on the pond. Decision needed on the shed.", true],
+  ["I need your approval to plant these.", true],
+  ["**Scientific correction** to the earlier note.", true],
+  ["Both are ready. Shall I plant them?", true]
+])("an answer to another agent, %j, comes into my chat: %s", (markdown, mine) => {
+  const items: ChatItem[] = [
+    { id: "q", kind: "user", at: 1, text: "Go", origin: "you" }, { id: "a", kind: "assistant", at: 2, markdown: "Going." },
+    { id: "m", kind: "user", at: 3, text: "[hop message from garden] Done", origin: "agent" }, { id: "r", kind: "assistant", at: 4, markdown }
+  ];
+  expect(conversation(items).some((x) => x.kind !== "run" && x.id === "r")).toBe(mine);
+});

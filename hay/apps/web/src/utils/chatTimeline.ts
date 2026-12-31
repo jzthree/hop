@@ -36,10 +36,16 @@ const check = (item: Prompt) => item.origin === "loop" || item.origin === "check
 type Answer = Extract<ChatItem, { kind: "assistant" }>;
 export type AgentRun = { kind: "run"; id: string; items: ChatItem[] };
 
-export const addressed = (item: Answer) =>
-  (item.markdown.includes("?") && !!replyParts(item.markdown).ask) ||
-  /\b(?:you asked|as requested|your (?:original |earlier )?(?:question|request)|following up on your|(?:need|require|waiting for) your (?:input|decision|approval|permission|confirmation)|please (?:approve|choose|confirm)|(?:decision|approval|action) (?:needed|required))\b/i.test(item.markdown) ||
-  /\b(?:correction|i was wrong|retract(?:ing)?|changes? (?:my|the|our) (?:recommendation|conclusion))\b/i.test(item.markdown);
+// "No action needed" is the opposite of asking for some.
+const unneeded = /\b(?:no|without) (?:(?:further|other|more|additional|immediate|new|user|human|decision|approval|action|input|or|and) )*(?:decision|approval|action)s? (?:is |are )?(?:needed|required)\b|\b(?:no longer|not|don['’]t|doesn['’]t) (?:need|require|waiting for) your\b/gi;
+export const addressed = ({ markdown }: Answer) => {
+  if (markdown.includes("?") && replyParts(markdown).ask) return true;
+  const said = markdown.replace(unneeded, "");
+  return /\b(?:you asked|as requested|your (?:original |earlier )?(?:question|request)|following up on your|(?:need|require|waiting for) your (?:input|decision|approval|permission|confirmation)|please (?:approve|choose|confirm)|(?:decision|approval|action) (?:needed|required))\b/i.test(said) ||
+    // Its own correction opens a line; a "self-correction" it was told of doesn't.
+    /^[\s*_#>]*(?:\w+ ){0,2}correction\b/im.test(said) ||
+    /\b(?:i was wrong|retract(?:ing)?|changes? (?:my|the|our) (?:recommendation|conclusion))\b/i.test(said);
+};
 
 // The transcript has origins on prompts, but no reply-to IDs. Keep the
 // first answer after a personal prompt even if a timer interrupts the turn.

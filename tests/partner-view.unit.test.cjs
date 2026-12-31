@@ -146,3 +146,12 @@ test('a page sent a few bytes at a time is not asked for without end', async () 
     await assert.rejects(reader.page('ada', 'orbit', 'a.html'), /something else than the page/);
     assert.equal(n, 1);
 });
+
+test("what fits the watcher's window reaches the session it may view, and no other", async () => {
+    const sat = [];
+    const { reader } = hop({ sit: async (...a) => { sat.push(a); } });
+    await reader.read('ada', 'orbit', 'screen', { fit: { cols: 120, rows: 40, open: true } });
+    await reader.read('ada', 'orbit', 'screen');
+    await assert.rejects(reader.read('ada', 'other', 'screen', { fit: { cols: 120, rows: 40 } }), /not open for you/);
+    assert.deepEqual(sat, [['ada', 's_1', { cols: 120, rows: 40, open: true }]]);
+});

@@ -48,6 +48,21 @@ test('unshared: what waits is dropped; removed: nothing of it stays open; a part
 
         share();
         assert.equal((await ask('/view', { session: 'orbit', what: 'views' })).status, 200);
+        // Its window sizes the terminal as one of this hop's own does, until someone types here.
+        const look = async (fit) => (await ask('/view', { session: 'orbit', what: 'screen', ...(fit ? { fit } : {}) })).body;
+        const sized = async (cols, fit) => { for (let i = 0; i < 40; i++) { const d = await look(i ? undefined : fit); if (d.cols === cols) return d; await delay(200); } return look(); };
+        assert.deepEqual([(await sized(123, { cols: 123, rows: 37, open: true })).cols, (await look()).rows], [123, 37]);
+        assert.equal((await sized(101, { cols: 101, rows: 37 })).cols, 101, 'its window made narrower');
+        const WebSocket = require('ws');
+        const typist = new WebSocket(`ws://127.0.0.1:${st.port}/ws?room=${id}&name=me&cols=90&rows=30`, { headers: { authorization: `Bearer ${st.sessionSecret}`, 'x-hop-via': 'cli', 'x-hop-actor': 'user' } });
+        await new Promise((ok, no) => { typist.on('open', ok); typist.on('error', no); });
+        typist.send(JSON.stringify({ type: 'resize', cols: 90, rows: 30, passive: true }));
+        typist.send(JSON.stringify({ type: 'input', data: 'x' }));
+        assert.equal((await sized(90)).cols, 90, 'typing takes the size');
+        await look({ cols: 140, rows: 37, open: true });
+        await delay(1500);
+        assert.equal((await look()).cols, 90, 'and keeps it');
+        typist.close();
         await api('POST', '/api/partners/pause', { name: 'bea', paused: true });
         assert.equal((await ask('/view', { session: 'orbit', what: 'views' })).status, 403);
         share();

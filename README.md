@@ -162,6 +162,7 @@ hop workspace delete dev
 On Mac, select terminal text and press ⌘C or choose **Edit → Copy**. This works in the main terminal, split panes, and live tiles. A selection in Chat, Views, or a text field takes priority. Ctrl+C still goes to the terminal.
 
 A terminal shared by someone else keeps the background its colors were chosen for. If they work in a dark theme and you in a light one, only that terminal is dark.
+Its size follows your window as your own sessions do: opening or clicking it takes the size unless someone typed there in the last minute, and typing always takes it back. Both hops need this version.
 
 ### Read and reply in Chat
 

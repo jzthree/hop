@@ -86,8 +86,23 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
     const removeScroll = !preview && attachScrollFlywheel(host.current, () => termRef.current, {
       linesPerNotch: 4, lineHeightPx: () => (term.options.fontSize || fontSize) * 1.3
     });
-    // Preserve the terminal geometry on the other hop. At phone widths
-    // allow panning instead of shrinking the text down to a few pixels.
+    // The session's size follows this window as it does for a session of
+    // one's own: what fits here is told to their hop, which decides (whoever
+    // types there has the size). Opening it and clicking in it ask for it.
+    const room = { cols: 0, rows: 0 };
+    let asks = true;
+    const measure = () => {
+      const b = box.current, el = host.current?.querySelector<HTMLElement>(".xterm-screen");
+      if (preview || !b || !el || !el.offsetWidth || !b.clientWidth) return false;
+      const grown = fontSize / (term.options.fontSize || fontSize);
+      const cols = Math.min(500, Math.floor((b.clientWidth - 24) / (el.offsetWidth / term.cols * grown)));
+      const rows = Math.min(200, Math.floor((b.clientHeight - 12) / (el.offsetHeight / term.rows * grown)));
+      if (cols < 20 || rows < 5 || (room.cols === cols && room.rows === rows)) return false;
+      Object.assign(room, { cols, rows });
+      return true;
+    };
+    // While theirs is another size, the text shrinks to show it whole. At
+    // phone widths allow panning instead of a few pixels a letter.
     const fit = () => {
       const b = box.current, el = host.current?.querySelector<HTMLElement>(".xterm-screen");
       if (!b || !el || !el.offsetWidth || !b.clientWidth) return;
@@ -102,8 +117,20 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
       const next = Math.min(fontSize, Math.max(11, Math.floor(now * scale * 2) / 2));
       if (next !== now) term.options.fontSize = next;
     };
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    let asking: AbortController | null = null;
+    let settled = 0;
+    const askAgain = (clicked = false) => {
+      window.clearTimeout(settled);
+      settled = window.setTimeout(() => { if (measure() || clicked) asking?.abort(); }, 150);
+    };
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { fit(); if (!preview) askAgain(); });
     ro?.observe(box.current);
+    const click = () => {
+      if (!room.cols || (room.cols === term.cols && room.rows === term.rows)) return;
+      asks = true; askAgain(true);
+    };
+    const shown = box.current;
+    if (!preview) shown.addEventListener("pointerup", click);
 
     const stop = new AbortController();
     let looked = 0;
@@ -122,8 +149,13 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
         if (document.hidden) { await sleep(1000); continue; }
         try {
           const at = since === null ? "" : `&since=${since}&cols=${term.cols}&rows=${term.rows}`;
-          const d = await get(lookUrl(id, "screen") + at, stop.signal) as Screen;
+          measure();
+          const taking = asks && document.hasFocus();
+          const mine = room.cols ? `&fitCols=${room.cols}&fitRows=${room.rows}${taking ? "&open=1" : ""}${document.hasFocus() ? "" : "&passive=1"}` : "";
+          const one = asking = new AbortController();
+          const d = await get(lookUrl(id, "screen") + at + mine, one.signal) as Screen;
           if (stop.signal.aborted) return;
+          if (mine && taking) asks = false;
           if (d.off) { setNote("It is not running now"); since = null; await sleep(2000); continue; }
           setNote(null);
           if (d.reset) { term.resize(d.cols!, d.rows!); term.write("\x1bc"); }
@@ -132,13 +164,14 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
           await sleep(preview ? 5000 : 250);
         } catch (e) {
           if (stop.signal.aborted) return;
+          if (asking?.signal.aborted) continue; // to say what fits now
           setNote((e as Error).message || "Their hop did not answer"); since = null;
           await sleep(5000);
         }
       }
     })();
     return () => {
-      stop.abort(); ro?.disconnect(); window.clearTimeout(looked);
+      stop.abort(); asking?.abort(); window.clearTimeout(settled); shown.removeEventListener("pointerup", click); ro?.disconnect(); window.clearTimeout(looked);
       if (removeScroll) removeScroll();
       if (removeCopy) removeCopy();
       term.dispose(); termRef.current = null;

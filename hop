@@ -942,7 +942,19 @@ const partnerLink = require('./lib/partner-link').createPartnerLink({
 // What a partner may see of a session opened to it (lib/partner-view.js).
 const partnerView = require('./lib/partner-view');
 const roomOf = async (id, rest) => { try { return (await callExternalHayHostApi(`/rooms/${encodeURIComponent(id)}/${rest}`))?.data || null; } catch (e) { return null; } };
+const partnerSeats = require('./lib/partner-seats').createSeats({
+    attach: async (id, partner, { cols, rows }) => {
+        // Attaching to a session that is not running would start a shell there.
+        const { entry } = await sessionEntryAndPhase(id);
+        if (!entry || entry.live !== true) return null;
+        const e = await attachTerminalApiClient(id, getSessionDisplayName(id) || id, { actor: 'system', label: `${partner} (viewing)`, cols, rows, typeOnly: true });
+        if (e.adapter.ready && !await Promise.race([e.adapter.ready, sleepMs(4000)])) { closeTerminalApiEntry(e.id); return null; }
+        return { send: (m) => { e.lastTouchedAt = Date.now(); e.adapter.emit(JSON.stringify(m)); }, close: () => closeTerminalApiEntry(e.id) };
+    }
+});
+setInterval(() => { if (partnerSeats.size()) partnerSeats.sweep((partner, id) => !!partnerViewSources.find(partner, id)); }, 5000).unref();
 const partnerViewSources = {
+    sit: (partner, id, fit) => partnerSeats.sit(partner, id, fit),
     find: (partner, name) => partners.sharedFor(partner).filter((x) => x.view && partners.open(x.internalName, partner)).map((x) => x.internalName).find((n) => n === name || getSessionDisplayName(n) === name) || null,
     screen: (id) => roomOf(id, 'serialized'),
     output: (id, since) => roomOf(id, `output?since=${Math.floor(since)}`),
@@ -22709,7 +22721,7 @@ happens until someone clicks it.
                 if (parsedUrl.pathname === '/api/partners/look') {
                     const n = (v) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
                     return sendBody(req, res, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify(await partnerReader.read(partner, session, String(q.what || ''),
-                        q.what === 'screen' ? { since: n(q.since), cols: n(q.cols), rows: n(q.rows) } : { rev: q.rev ? String(q.rev).slice(0, 40) : undefined, limit: n(q.limit) })));
+                        q.what === 'screen' ? { since: n(q.since), cols: n(q.cols), rows: n(q.rows), ...(n(q.fitCols) && n(q.fitRows) ? { fit: { cols: n(q.fitCols), rows: n(q.fitRows), ...(q.open === '1' ? { open: true } : {}), ...(q.passive === '1' ? { passive: true } : {}) } } : {}) } : { rev: q.rev ? String(q.rev).slice(0, 40) : undefined, limit: n(q.limit) })));
                 }
                 // Another person's page: drawn walled off from this hop. Drawing
                 // is work for this one, so a very large one is only downloaded.

@@ -19,6 +19,26 @@ final class Opener: NSObject, WKUIDelegate {
 }
 
 let opener = WebWindowController(url: origin.appendingPathComponent("opener.html"), origin: origin, frameName: "HarnessMain") { _ in }
+// The size and place it is left in are kept under its name, also once shown
+// (a window controller puts its own name, an empty one, over the window's).
+let probe = "HarnessFrame\(getpid())"
+let framed = WebWindowController(url: URL(string: "about:blank")!, origin: origin, frameName: probe) { _ in }
+framed.window?.alphaValue = 0
+framed.showWindow(nil)
+framed.window?.setFrame(NSRect(x: 60, y: 80, width: 900, height: 600), display: false)
+let kept = framed.window?.frameAutosaveName ?? ""
+framed.window?.saveFrame(usingName: kept)
+framed.windowFrameAutosaveName = ""
+framed.window?.setFrameAutosaveName("")
+framed.window?.orderOut(nil)
+let again = WebWindowController(url: URL(string: "about:blank")!, origin: origin, frameName: probe) { _ in }
+let size = again.window?.frame.size ?? .zero
+again.windowFrameAutosaveName = ""
+again.window?.setFrameAutosaveName("")
+NSWindow.removeFrame(usingName: probe)
+if kept != probe || size != NSSize(width: 900, height: 600) { print("FAIL: a window keeps its size (\(kept), \(size))"); exit(1) }
+print("ok: a window keeps its size")
+
 let ui = Opener()
 opener.webView.uiDelegate = ui
 

@@ -40,9 +40,13 @@ final class WebWindowController: NSWindowController, NSWindowDelegate, WKNavigat
         window.appearance = HopTheme.appearance
         window.contentView = webView
         window.center()
-        window.setFrameAutosaveName(frameName)
         self.onClose = onClose
         super.init(window: window)
+        // Named on the controller: showing the window puts the controller's
+        // name over the window's own, and an empty one keeps no frame.
+        shouldCascadeWindows = false
+        windowFrameAutosaveName = frameName
+        window.setFrameAutosaveName(frameName)
         window.delegate = self
         webView.navigationDelegate = self
         webView.uiDelegate = self

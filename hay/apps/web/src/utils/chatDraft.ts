@@ -46,6 +46,17 @@ export const carryDraft = async (session: string, to: "chat" | "terminal") => {
   if (active) active.typing = [back, active.typing].filter(Boolean).join("\n");
   store(key, [back, stored(key)].filter(Boolean).join("\n"));
 };
+/** Bring in what was written while the session was known by another name. */
+export const adoptDraft = (names: (string | null | undefined)[], session: string) => {
+  const key = keyOf(session);
+  for (const from of new Set(names.filter((n) => n && n !== session).map((n) => keyOf(n!)))) {
+    const text = stored(from);
+    if (!text || pending.has(from) || pending.has(key)) continue;
+    const here = stored(key);
+    store(key, !here || here === text ? text : text + "\n" + here);
+    store(from, "");
+  }
+};
 const subscribe = (notify: () => void) => {
   listeners.add(notify);
   return () => { listeners.delete(notify); };

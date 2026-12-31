@@ -75,20 +75,21 @@ function underSharedCodexDaemon() {
   const args = codexProcessArgs();
   return args !== null && /\sapp-server(\s|$)/.test(args);
 }
+const ps = (what, pid) => execFileSync("ps", ["-o", what, "-p", String(pid)], { encoding: "utf8", timeout: 30000 }).trim();
 /** The command line of the first codex process above this hook, or null. */
 function codexProcessArgs() {
   let pid = process.ppid;
   for (let i = 0; i < 8 && pid > 1; i++) {
     let row = "";
-    let args = "";
     try {
-      row = execFileSync("ps", ["-o", "ppid=,comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 }).trim();
-      args = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 }).trim();
+      // Nobody waits on this hook, and no answer would file the turn under the
+      // wrong session: give a busy machine time.
+      row = ps("ppid=,comm=", pid);
     } catch { return null; }
     const m = /^(\d+)\s+(.*)$/.exec(row);
     if (!m) return null;
     // The executable itself, not any command line that mentions it.
-    if (path.basename(m[2]) === "codex") return args;
+    if (path.basename(m[2]) === "codex") { try { return ps("args=", pid); } catch { return null; } }
     pid = Number(m[1]);
   }
   return null;

@@ -3135,6 +3135,9 @@ test('the hub and session know the public view host before the first click', asy
       const config = page.data.match(/window\.__HOP_SESSION__ = (\{.*?\});/);
       assert.ok(config, url);
       assert.deepEqual(JSON.parse(config[1]).viewHosts, data.viewHosts);
+      if (url === '/') continue;
+      const row = (await req('GET', '/api/sessions')).data.sessions.find((s) => s.displayName === 'viewhostprobe');
+      assert.equal(JSON.parse(config[1]).key, row.internalName, "the page is told the session's id, as the list names it");
     }
   } finally {
     if (before === null) await fs.rm(file, { force: true });

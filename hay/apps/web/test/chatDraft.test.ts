@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { carryDraft } from "../src/utils/chatDraft";
+import { adoptDraft, carryDraft } from "../src/utils/chatDraft";
 
 const key = "hop_chat_draft:s_demo";
 const answer = (body: object, ok = true) => {
@@ -24,6 +24,16 @@ describe("The unsent message, between Terminal and Chat", () => {
     await carryDraft("s_demo", "terminal");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: "s_demo", op: "put", text: "half a thought" });
     expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("is found again when it was filed under the session's name", () => {
+    sessionStorage.setItem("hop_chat_draft:garden", "half a thought");
+    sessionStorage.setItem(key, "and more");
+    adoptDraft(["garden", "s_demo", null], "s_demo");
+    expect(sessionStorage.getItem(key)).toBe("half a thought\nand more");
+    expect(sessionStorage.getItem("hop_chat_draft:garden")).toBeNull();
+    adoptDraft(["garden"], "s_demo");
+    expect(sessionStorage.getItem(key)).toBe("half a thought\nand more");
   });
 
   it("stays when it can't be moved", async () => {

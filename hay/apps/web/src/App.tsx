@@ -17,7 +17,7 @@ import { attachScrollFlywheel, batchWheelInput } from "./utils/scrollFlywheel";
 import { collectTerminalMatches, selectTerminalMatch } from "./utils/terminalSearch";
 import { createVoiceHold, speechRecognitionCtor } from "./utils/voiceHold";
 import { HopMark } from "./components/HopMark";
-import { carryDraft } from "./utils/chatDraft";
+import { adoptDraft, carryDraft } from "./utils/chatDraft";
 import { tabTitle } from "./utils/tabTitle";
 import { remoteAppOwnsScreen } from "./utils/echoGuard";
 import { cellAtPoint } from "./utils/urlAtCell";
@@ -472,7 +472,7 @@ const unparkSession = (key: string): Promise<void> =>
 
 // Check if embedded in Hop
 const getHopSession = () =>
-  (window as unknown as { __HOP_SESSION__?: { room?: string; wsUrl?: string; name?: string; viewHosts?: string[] } }).__HOP_SESSION__;
+  (window as unknown as { __HOP_SESSION__?: { room?: string; key?: string; wsUrl?: string; name?: string; viewHosts?: string[] } }).__HOP_SESSION__;
 addOwnHosts(getHopSession()?.viewHosts);
 // Any injected config means hop served this page (session pages carry a room;
 // the landing/hub page carries none). Standalone hay has no injection at all.
@@ -5093,16 +5093,30 @@ const App = () => {
     : viewsPage ? (viewsOpen?.session ?? null)
     : wallUnder ? wallFocus
     : status === "ended" ? null : session!.room;
-  // One session, whichever identifier names it.
+  // One session, whichever identifier names it. Remembered, because the list
+  // arrives after the page, can miss a session while hop restarts, and drops
+  // a name once it is changed: the chat being written in must not change then.
+  const knownKeys = useRef<Map<string, string> | null>(null);
+  if (!knownKeys.current) {
+    const { room, key } = getHopSession() ?? {};
+    knownKeys.current = new Map(room && key ? [[room.toLowerCase(), key]] : []);
+  }
   const sessionKeyOf = (id: string | null | undefined) => {
     if (!id) return null;
     const lc = id.toLowerCase();
     const hit = sessions.find((x) => [x.internalName, x.name, x.displayName].some((n) => (n || "").toLowerCase() === lc));
-    return hit ? (hit.internalName || hit.name) : id;
+    if (!hit) return knownKeys.current!.get(lc) ?? id;
+    const key = hit.internalName || hit.name;
+    knownKeys.current!.set(lc, key);
+    return key;
   };
   // The room can still be the name from the URL; lists key by internalName.
   const currentKey = session ? sessionKeyOf(session.room) : null;
   const currentInfo = currentKey ? sessions.find((x) => (x.internalName || x.name) === currentKey) : undefined;
+  // Words written before the session's id was known are filed under its name.
+  useEffect(() => {
+    if (currentKey) adoptDraft([session?.room, currentInfo?.name, currentInfo?.displayName], currentKey);
+  }, [currentKey, session?.room, currentInfo?.name, currentInfo?.displayName]);
   // Tab, column and narrow sheet share one session-keyed reader. Resizing
   // should not discard a draft, filter or the conversation being read.
   const chatSide = sideFeedNow?.kind === "chat" ? sideFeedNow : null;

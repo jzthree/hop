@@ -10219,7 +10219,7 @@ async function codexThreadHolders(ids, { timeoutMs = 4000 } = {}) {
         }
     }
     if (!pids.size) return holders;
-    const ps = await execFileText('/bin/ps', ['-o', 'pid=,command=', '-p', [...new Set(pids.values())].join(',')]);
+    const ps = await execFileText('/bin/ps', ['-o', 'pid=,command=', '-p', [...new Set(pids.values())].join(',')], timeoutMs);
     const cmdOf = new Map();
     for (const line of String(ps || '').split('\n')) {
         const m = /^\s*(\d+)\s+(.*)$/.exec(line);
@@ -24200,6 +24200,8 @@ happens until someone clicks it.
             // falls back to its own default otherwise.
             const hopSessionConfig = {
                 room: displayName,
+                // The id it keeps when it is renamed: what the page files its drafts under.
+                key: resolveSessionInternalName(displayName, displayName) || undefined,
                 wsUrl: '/ws',
                 viewHosts: viewHosts()
             };

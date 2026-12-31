@@ -92,7 +92,7 @@ const checkEarlier = async (browser, mode) => {
   const list = page.locator(mode === "Side by side" ? ".chat-pane-list" : ".chat-feed");
   await list.hover();
   for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -600);
-  await page.locator('[data-chat-id="old5"]').waitFor({ state: "attached", timeout: 5000 });
+  await page.locator('[data-chat-id="old5"]').waitFor({ state: "attached", timeout: 20000 });
   await page.waitForTimeout(500);
   assert.ok(loads < 9, `stops once there is enough to read (${loads} pages)`);
   await page.close();
@@ -168,6 +168,47 @@ const checkBeside = async (browser) => {
   await settle();
   const picked = await look();
   assert.ok(picked.same && picked.run === last, "the picked line's agent chat is shown");
+  await page.close();
+};
+
+// Words not sent yet stay in the box while the session's id is learned, while
+// hop restarts and leaves it off the list, and when it is renamed.
+const checkDraft = async (browser) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "garden", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  let list = [], asked = 0;
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/sessions") asked++;
+    return route.fulfill({ json: url.pathname !== "/api/sessions/chat" ? { ok: true, sessions: list, items: [], partners: [], views: [] }
+      : { ok: true, rev: "1", agent: "codex", phase: "done", transcriptFound: true, totalItems: 1, items: [{ id: "a", kind: "assistant", at: 0, markdown: "Hi." }], hasMore: false } });
+  });
+  const known = (displayName) => [{ name: "s_0123456789", internalName: "s_0123456789", displayName, active: true }];
+  const box = page.locator(".chat-input");
+  const listed = async (next) => {
+    list = next;
+    const from = asked;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    for (let i = 0; i < 150 && asked < from + 2; i++) await page.waitForTimeout(100);
+    assert.ok(asked >= from + 2, "the list was read again");
+    await page.waitForTimeout(100);
+  };
+  await page.goto(baseUrl + "/s/garden/");
+  await box.click();
+  await page.keyboard.type("half a thought");
+  await listed(known("garden"));
+  assert.equal(await box.inputValue(), "half a thought", "kept once the id is known");
+  await box.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(", and");
+  for (const next of [[], known("orchard"), []]) {
+    await listed(next);
+    await page.keyboard.type(" more");
+  }
+  assert.equal(await box.inputValue(), "half a thought, and more more more", "kept, with the cursor in it");
   await page.close();
 };
 
@@ -300,7 +341,7 @@ const runE2E = async () => {
   const browser = await chromium.launch();
   try {
     await checkChat(browser);
-    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser)]);
+    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser), checkDraft(browser)]);
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();

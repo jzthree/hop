@@ -2,7 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 
 type Mark = { kind: "you" | "star" | "ask"; at: number; says: string };
 const PICK = ":scope > .chat-msg.origin-you, .chat-star.on, .chat-for-you, .chat-ask-banner";
-const LABEL = { you: "You", star: "Starred", ask: "Question for you" };
+const LABEL = { you: "", star: "Starred", ask: "Question for you" };
+// Its own words, with a space where one paragraph ends and the next begins.
+const wordsOf = (el: Element | null) => {
+  let text = "";
+  for (const part of el?.children.length ? Array.from(el.children) : el ? [el] : []) {
+    text += " " + (part.textContent ?? "");
+    if (text.length > 400) break;
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > 400 ? text.slice(0, 399) + "…" : text;
+};
 const rowOf = (el: Element) => el.matches(".chat-star") ? el.closest(".chat-msg")! : el;
 
 /** Where the person's messages, stars and open questions are in the loaded
@@ -28,7 +38,7 @@ export const ChatMarks = ({ feed, content, ask }: { feed: RefObject<HTMLElement 
       const next = found.map((el, i): Mark => {
         const kind = el.matches(".chat-star") ? "star" : el.matches(".origin-you") ? "you" : "ask";
         return { kind, at: Math.round((rows.current[i].getBoundingClientRect().top - start) / whole * 1000) / 10,
-          says: kind === "you" ? el.querySelector(".chat-user-text")?.textContent?.trim().slice(0, 160) || LABEL.you : LABEL[kind] };
+          says: wordsOf(kind === "ask" ? el : rows.current[i].querySelector(".chat-user-text, .chat-assistant-body")) };
       });
       setMarks((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
     };
@@ -55,8 +65,10 @@ export const ChatMarks = ({ feed, content, ask }: { feed: RefObject<HTMLElement 
   // Chapters offers the same places to the keyboard and to a screen reader.
   return (
     <div className="chat-marks" ref={box} aria-hidden="true">
-      {marks.map((m, i) => <button key={i} type="button" tabIndex={-1} className={m.kind} title={m.says}
-        style={{ top: m.at + "%" }} onClick={() => go(i)} />)}
+      {marks.map((m, i) => <button key={i} type="button" tabIndex={-1} className={m.kind}
+        style={{ top: m.at + "%" }} onClick={() => go(i)}>
+        <span className={m.at < 12 ? "down" : m.at > 88 ? "up" : undefined}>{LABEL[m.kind] && <b>{LABEL[m.kind]}</b>}<span>{m.says}</span></span>
+      </button>)}
     </div>
   );
 };

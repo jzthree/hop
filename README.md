@@ -174,7 +174,7 @@ Switch between **Terminal** and **Chat** in the session header. The session stay
 - Scroll toward the top to load older messages in place. **Load earlier messages** also works from the keyboard and inside Chapters or Find. **Latest** or **New activity** takes you back to the live conversation.
 - Each answer has one heading, such as **Claude worked 2m**. Select **worked 2m** to see the earlier progress updates, tools and step counts behind it, or **Working…** while they are still arriving. Elapsed time starts at the first recorded activity. In agent chat the work has its own **Worked for** line.
 - The time appears where the conversation jumps: on another day, or after an hour or more. Point at a message, or tap it, to see when it was sent.
-- Marks along the right edge show where your messages, starred answers and open questions are in the loaded chat. Point at one to see what it is and select it to go there. Phones leave them out.
+- Marks along the right edge show where your messages, starred answers and open questions are in the loaded chat. Point at one to read the message and select it to go there. Phones leave them out.
 - Edits show their diffs with the work. Changes made through shell commands may have no recorded diff.
 - Open **Find** (⌘F or Ctrl+F with Chat focused) to jump to a recent prompt or search the loaded messages. Use **Only mine** to focus on your prompts and their replies when other sessions have also sent messages. Choose a match with ↑, ↓ and Enter. Matches inside agent chat or a folded update open where they are.
 - Long replies open at the beginning. If a reply has three or more headings, use the sections menu beside the agent name to jump within it.

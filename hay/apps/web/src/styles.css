@@ -8768,7 +8768,17 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-marks button::after { content: ""; position: absolute; right: 2px; top: 3px; width: 8px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 55%, var(--panel)); }
 .chat-marks .star::after { background: var(--warn); }
 .chat-marks .ask::after { width: 11px; background: var(--accent); }
-.chat-marks button:hover { background: none; }
+.chat-marks button:hover { background: none; z-index: 1; }
+.chat-marks button > span {
+  display: none; position: absolute; right: 17px; top: 50%; transform: translateY(-50%); width: max-content; max-width: min(380px, 70cqi);
+  padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 4px 16px rgba(15, 15, 15, 0.12);
+  color: var(--ink); font: 400 13px/1.45 var(--font-sans); text-align: left; white-space: normal; overflow-wrap: anywhere; pointer-events: none;
+}
+.chat-marks button:hover > span { display: block; }
+.chat-marks button > .down { top: 0; transform: none; }
+.chat-marks button > .up { top: auto; bottom: 0; transform: none; }
+.chat-marks b { display: block; margin-bottom: 2px; color: var(--chat-muted); font-weight: 500; font-size: 12px; }
+.chat-marks button > span > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
 .chat-marks button:hover::after { width: 11px; height: 5px; top: 2px; }
 .with-sections .chat-time { flex-shrink: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-user-bubble {

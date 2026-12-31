@@ -715,8 +715,8 @@ describe("Reading a conversation", () => {
         { id: "z", kind: "assistant", at: 0, markdown: "Two are left.\n\nShall I run both?" }] });
       const marks = () => [...container.querySelectorAll<HTMLElement>(".chat-marks button")];
       await waitFor(() => expect(marks()).toHaveLength(4));
-      expect(marks().map((m) => [m.className, m.title, m.style.top])).toEqual([
-        ["you", "Compare startup times", "5%"], ["star", "Starred", "35%"], ["you", "Which next?", "75%"], ["ask", "Question for you", "90%"]]);
+      expect(marks().map((m) => [m.className, m.textContent, m.style.top])).toEqual([
+        ["you", "Compare startup times", "5%"], ["star", "StarredA separate result.", "35%"], ["you", "Which next?", "75%"], ["ask", "Question for youShall I run both?", "90%"]]);
       fireEvent.click(marks()[2]);
       expect(container.querySelector(".chat-feed")!.scrollTop).toBe(1460);
     } finally { vi.restoreAllMocks(); }

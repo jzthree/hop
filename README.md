@@ -426,6 +426,15 @@ and survive daemon restarts; the wall shows ⏰ on a session that has one
 waiting. Agents get the same over MCP (`hop_checkback`, `hop_list_checkbacks`,
 `hop_cancel_checkback`) and are told to use it on themselves.
 
+When many check-backs ask the same remote host, `~/.hop2/host-holds.json` can
+keep them off it while it is in trouble: `{"cluster": {"file":
+"~/ops/cluster-stalled"}}` means that while that file exists, no `--when-cmd`
+command that only asks `ssh cluster` starts. The check-backs stay pending
+(`--list` says the host is on hold) and go on when the file is gone. Named
+hosts are always asked one command at a time (`"atOnce": 2` for more). A
+command that also has a deadline, another host or an alternative (`||`, `;`),
+or is a script, runs as always.
+
 ### Send it when the agent is done (the queue)
 
 A message for an agent that is busy is held by hop, not typed into its input

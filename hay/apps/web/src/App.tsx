@@ -1,3 +1,4 @@
+import { darkTerminalTheme, lightTerminalTheme } from "./utils/terminalThemes";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties, type FormEvent, type ReactElement } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -172,66 +173,6 @@ const createShareLink = (room: string) => {
   url.searchParams.set("room", room);
   url.searchParams.delete("name");
   return url.toString();
-};
-
-const darkTerminalTheme = {
-  // The page's own dark (styles.css --bg / --terminal-bg): a session reads as
-  // one surface, as it does in the light theme, instead of a blue-black box
-  // set into a grey page. Apps are told this background (OSC 11) and adapt.
-  background: "#131218",
-  foreground: "#e9e7ef",
-  cursor: "#a78bfa",
-  cursorAccent: "#131218",
-  selectionBackground: "#3d3566",
-  selectionForeground: "#f4f2fa",
-  // ANSI palette: the VS Code Dark+ terminal colors. The previous set was
-  // Tailwind pastels (red #f87171, green #4ade80 …) — pretty, but visibly
-  // washed out next to a normal terminal, which is what made Claude Code
-  // look duller in hop than in iTerm. These are saturated like a real
-  // terminal while staying readable on the dark background.
-  black: "#131218",
-  red: "#cd3131",
-  green: "#0dbc79",
-  yellow: "#e5e510",
-  blue: "#2472c8",
-  magenta: "#bc3fbc",
-  cyan: "#11a8cd",
-  white: "#e5e5e5",
-  brightBlack: "#6b7280",
-  brightRed: "#f14c4c",
-  brightGreen: "#23d18b",
-  brightYellow: "#f5f543",
-  brightBlue: "#3b8eea",
-  brightMagenta: "#d670d6",
-  brightCyan: "#29b8db",
-  brightWhite: "#ffffff"
-};
-
-// Light theme modeled on iTerm2's "Light Background" profile
-const lightTerminalTheme = {
-  background: "#ffffff",
-  foreground: "#000000",
-  cursor: "#000000",
-  cursorAccent: "#ffffff",
-  selectionBackground: "#b5d5ff",
-  selectionForeground: "#000000",
-  selectionInactiveBackground: "#d0d0d0",
-  black: "#000000",
-  red: "#c91b00",
-  green: "#00a600",
-  yellow: "#c7c400",
-  blue: "#0225c7",
-  magenta: "#c930c7",
-  cyan: "#00a6b2",
-  white: "#c7c7c7",
-  brightBlack: "#676767",
-  brightRed: "#ff6d67",
-  brightGreen: "#5ff967",
-  brightYellow: "#fefb67",
-  brightBlue: "#6871ff",
-  brightMagenta: "#ff76ff",
-  brightCyan: "#5ffdff",
-  brightWhite: "#feffff"
 };
 
 // Contrast floor, applied ONLY on the light theme. xterm rewrites every

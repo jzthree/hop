@@ -161,6 +161,8 @@ hop workspace delete dev
 
 On Mac, select terminal text and press ⌘C or choose **Edit → Copy**. This works in the main terminal, split panes, and live tiles. A selection in Chat, Views, or a text field takes priority. Ctrl+C still goes to the terminal.
 
+A terminal shared by someone else keeps the background its colors were chosen for. If they work in a dark theme and you in a light one, only that terminal is dark.
+
 ### Read and reply in Chat
 
 Switch between **Terminal** and **Chat** in the session header. The session stays connected. Both modes use the same text size. Change it in Settings or use ⌘+ and ⌘− on Mac. Chat keeps your reading position and filter while you switch modes or move the conversation into a side column.

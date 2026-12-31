@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { attachScrollFlywheel } from "../utils/scrollFlywheel";
 import { installTerminalCopy } from "../utils/terminalCopy";
+import { darkTerminalTheme, lightTerminalTheme, madeFor } from "../utils/terminalThemes";
 import { Prose } from "../utils/prose";
 import { readPartnerKey } from "../utils/partnerRoster";
 import { relativeTime } from "../utils/switcherModel";
@@ -58,11 +59,15 @@ export const PartnerPreview = ({ id, active, canView, covered, theme }: {
   );
 };
 
-export const PartnerScreen = ({ id, theme, preview = false, fontSize = FONT }: { id: string; theme?: ITheme; preview?: boolean; fontSize?: number }) => {
+export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FONT }: { id: string; theme?: ITheme; preview?: boolean; fontSize?: number }) => {
   const box = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const [note, setNote] = useState<string | null>("Loading its terminal…");
+  // Its colours were chosen for its owner's background. This terminal takes
+  // that one, whatever the theme around it.
+  const [made, setMade] = useState<"dark" | "light" | null>(null);
+  const theme: ITheme | undefined = made === "dark" ? darkTerminalTheme : made === "light" ? lightTerminalTheme : mine;
 
   useEffect(() => {
     if (!host.current || !box.current) return;
@@ -101,6 +106,15 @@ export const PartnerScreen = ({ id, theme, preview = false, fontSize = FONT }: {
     ro?.observe(box.current);
 
     const stop = new AbortController();
+    let looked = 0;
+    const look = () => {
+      if (stop.signal.aborted || looked) return;
+      looked = window.setTimeout(() => {
+        looked = 0;
+        const now = madeFor(term.buffer.active, term.rows);
+        if (now) setMade(now);
+      }, 300);
+    };
     let since: number | null = null;
     const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
     void (async () => {
@@ -113,7 +127,7 @@ export const PartnerScreen = ({ id, theme, preview = false, fontSize = FONT }: {
           if (d.off) { setNote("It is not running now"); since = null; await sleep(2000); continue; }
           setNote(null);
           if (d.reset) { term.resize(d.cols!, d.rows!); term.write("\x1bc"); }
-          if (d.data) term.write(d.data, d.reset ? fit : undefined);
+          if (d.data) term.write(d.data, () => { if (d.reset) fit(); look(); });
           since = d.offset ?? null;
           await sleep(preview ? 5000 : 250);
         } catch (e) {
@@ -124,7 +138,7 @@ export const PartnerScreen = ({ id, theme, preview = false, fontSize = FONT }: {
       }
     })();
     return () => {
-      stop.abort(); ro?.disconnect();
+      stop.abort(); ro?.disconnect(); window.clearTimeout(looked);
       if (removeScroll) removeScroll();
       if (removeCopy) removeCopy();
       term.dispose(); termRef.current = null;

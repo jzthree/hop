@@ -54,6 +54,13 @@ test('a quoted message is found by its place and time, with what was said around
         assert.deepEqual(said(messageAt(file, ref(5), { agent: 'claude' })), [['Question 4'], ['Answer 5 é'], ['Question 6']]);
         assert.deepEqual(said(messageAt(file, ref(0), { agent: 'claude', around: 2 })), [[], ['Question 0'], ['Answer 1 é', 'Question 2']]);
         assert.deepEqual(said(messageAt(file, ref(8), { agent: 'claude', around: 0 })), [[], ['Question 8'], []]);
+        // Far apart: long tool output lies between a question and its answer.
+        const step = (id) => JSON.stringify({ type: 'user', timestamp: new Date(at(1)).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x'.repeat(400_000) }] } }) + '\n';
+        const steps = Array.from({ length: 30 }, (_, i) => step(`t${i}`)).join('');
+        const far = path.join(dir, 'far.jsonl');
+        fs.writeFileSync(far, rows[0] + steps + rows[1] + steps + rows[2]);
+        const farRef = `${Buffer.byteLength(rows[0] + steps).toString(36)}.${at(1).toString(36)}`;
+        assert.deepEqual(said(messageAt(far, farRef, { agent: 'claude' })), [['Question 0'], ['Answer 1 é'], ['Question 2']]);
         assert.equal(messageAt(file, ref(5, 4), { agent: 'claude' }), null, 'something else is there: another conversation');
         for (const bad of ['', 'x', '../a.b', '1.1', undefined]) assert.equal(messageAt(file, bad, { agent: 'claude' }), null);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }

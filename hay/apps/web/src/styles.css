@@ -3360,6 +3360,10 @@ button.primary {
   min-width: 0;
   min-height: 0;
 }
+/* xterm pauses drawing when its screen leaves the viewport. Visibility
+   alone still paints under Chat. Keep the layout and buffer live so the
+   terminal can fit on resize and redraw immediately when uncovered. */
+.pane-root[inert] .pause-when-covered { transform: translateX(calc(-100vw - 100%)); }
 .pane-root > * { flex: 1; min-width: 0; min-height: 0; }
 
 .pane-split {
@@ -8639,6 +8643,8 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-pane > header .chat-fold-btn { margin: 0; font: 400 13px/1.4 var(--font-sans); }
 .chat-pane-list {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative;
+  /* paneLink already restores the reader's position after a prepend. */
+  overflow-anchor: none;
   contain: layout;
   font: 400 var(--chat-secondary)/1.5 var(--font-sans); color: var(--ink); overflow-wrap: anywhere;
 }

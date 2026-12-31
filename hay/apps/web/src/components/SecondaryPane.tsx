@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { installTerminalLinks } from "../utils/terminalLinks";
+import { pauseCoveredTerminal } from "../utils/terminalPaint";
 import { codexDraftSelection, installTerminalCopy } from "../utils/terminalCopy";
 import type { OpenView } from "../utils/viewLinks";
 import { attachScrollFlywheel, batchWheelInput } from "../utils/scrollFlywheel";
@@ -106,6 +107,7 @@ export const SecondaryPane = ({
     term.loadAddon(fitAddon);
     enableMathHover(term, getMathTip());
     term.open(hostRef.current);
+    pauseCoveredTerminal(term);
     const uninstallLinks = installTerminalLinks(term, onOpenView);
     const uninstallCopy = installTerminalCopy(
       term,

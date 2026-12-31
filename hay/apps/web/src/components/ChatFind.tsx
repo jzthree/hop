@@ -15,10 +15,10 @@ export type ChatHit = { id: string; kind: "user" | "assistant"; at: number; befo
 const time = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
 const dateTime = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export const chatTime = (at: number) => {
+export const chatTime = (at: number, today = new Date().toDateString()) => {
   const date = new Date(at);
   if (!at || !Number.isFinite(date.getTime())) return "";
-  return (date.toDateString() === new Date().toDateString() ? time : dateTime).format(date);
+  return (date.toDateString() === today ? time : dateTime).format(date);
 };
 
 /** Named only where the conversation jumps: another day, or an hour or more later. */
@@ -47,15 +47,21 @@ const blockText = (blocks: MdBlock[]): string => blocks.map((b) => {
   }
 }).join(" ");
 
+const searchText = new WeakMap<Message, { text: string; lower: string }>();
 const indexMessages = (items: ChatItem[]) => {
   const messages = items.filter((it): it is Message => it.kind === "user" || it.kind === "assistant");
   let personal = false;
   const indexed = messages.map((item) => {
     if (item.kind === "user") personal = personalPrompt(item);
-    const text = chatParts(item.kind === "user" ? item.text : item.markdown, item.kind === "assistant")
-      .map((part) => typeof part !== "string" ? dataText(part) : item.kind === "user" ? part : blockText(parseMarkdown(part)))
-      .join(" ").replace(/\s+/g, " ").trim();
-    return { item, text, lower: text.toLowerCase(), personal, preview: "" };
+    let entry = searchText.get(item);
+    if (!entry) {
+      const text = chatParts(item.kind === "user" ? item.text : item.markdown, item.kind === "assistant")
+        .map((part) => typeof part !== "string" ? dataText(part) : item.kind === "user" ? part : blockText(parseMarkdown(part)))
+        .join(" ").replace(/\s+/g, " ").trim();
+      entry = { text, lower: text.toLowerCase() };
+      searchText.set(item, entry);
+    }
+    return { item, ...entry, personal, preview: "" };
   });
   let reply = "";
   for (const entry of indexed.reverse()) {

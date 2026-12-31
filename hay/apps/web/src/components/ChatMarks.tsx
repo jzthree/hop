@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 type Mark = { kind: "you" | "star" | "ask"; at: number; says: string };
 const PICK = ":scope > .chat-msg.origin-you, .chat-star.on, .chat-for-you, .chat-ask-banner";
@@ -17,7 +17,7 @@ const rowOf = (el: Element) => el.matches(".chat-star") ? el.closest(".chat-msg"
 
 /** Where the person's messages, stars and open questions are in the loaded
     chat, along its edge. Measured when the chat changes, never on scroll. */
-export const ChatMarks = ({ feed, content, ask }: { feed: RefObject<HTMLElement | null>; content: unknown; ask: boolean }) => {
+export const ChatMarks = memo(({ feed, content, ask }: { feed: RefObject<HTMLElement | null>; content: unknown; ask: boolean }) => {
   const box = useRef<HTMLDivElement>(null);
   const rows = useRef<Element[]>([]);
   const [marks, setMarks] = useState<Mark[]>([]);
@@ -29,18 +29,20 @@ export const ChatMarks = ({ feed, content, ask }: { feed: RefObject<HTMLElement 
     let frame = 0;
     const measure = () => {
       if (!edge.offsetParent || !f.clientHeight) return; // Not shown on phones.
-      edge.style.top = f.offsetTop + "px";
-      edge.style.left = f.offsetLeft + f.offsetWidth - edge.offsetWidth + "px";
-      edge.style.height = f.clientHeight + "px";
+      const top = f.offsetTop, left = f.offsetLeft + f.offsetWidth - edge.offsetWidth, height = f.clientHeight;
       const whole = f.scrollHeight, start = f.getBoundingClientRect().top - f.scrollTop;
-      const found = whole > f.clientHeight + 2 ? Array.from(f.querySelectorAll(PICK)) : [];
+      const found = whole > height + 2 ? Array.from(f.querySelectorAll(PICK)) : [];
       rows.current = found.map(rowOf);
       const next = found.map((el, i): Mark => {
         const kind = el.matches(".chat-star") ? "star" : el.matches(".origin-you") ? "you" : "ask";
         return { kind, at: Math.round((rows.current[i].getBoundingClientRect().top - start) / whole * 1000) / 10,
           says: wordsOf(kind === "ask" ? el : rows.current[i].querySelector(".chat-user-text, .chat-assistant-body")) };
       });
-      setMarks((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+      edge.style.top = top + "px";
+      edge.style.left = left + "px";
+      edge.style.height = height + "px";
+      setMarks((prev) => prev.length === next.length && next.every((m, i) =>
+        m.kind === prev[i].kind && m.at === prev[i].at && m.says === prev[i].says) ? prev : next);
     };
     later.current = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
     const again = () => later.current();
@@ -71,4 +73,4 @@ export const ChatMarks = ({ feed, content, ask }: { feed: RefObject<HTMLElement 
       </button>)}
     </div>
   );
-};
+});

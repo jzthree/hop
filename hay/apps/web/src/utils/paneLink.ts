@@ -62,10 +62,12 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
       } else {
         const picked = s.hold ? lines.findIndex((r) => r.dataset.runId === s.hold!.run) : -1;
         if (picked >= 0 && picked < count) now = picked;
-        if (!s.hold && s.atEnd && rest <= 2) l.scrollTop = l.scrollHeight;
-        else {
+        if (!s.hold && s.atEnd && rest <= 2) {
+          if (l.scrollHeight - height - l.scrollTop > 0.5) l.scrollTop = l.scrollHeight;
+        } else {
           const box = stretches[now].getBoundingClientRect();
-          l.scrollTop += box.top - lt - levelWith(topOf(lines[now]) - lt, box.height, height);
+          const delta = box.top - lt - levelWith(topOf(lines[now]) - lt, box.height, height);
+          if (Math.abs(delta) >= 0.5) l.scrollTop += delta;
         }
         s.top = l.scrollTop;
       }
@@ -92,7 +94,8 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
         d = `M${x} ${from}C${x / 2} ${from} ${x / 2} ${to} 0 ${to}`;
       }
     }
-    svg.firstElementChild!.setAttribute("d", d);
+    const path = svg.firstElementChild!;
+    if (path.getAttribute("d") !== d) path.setAttribute("d", d);
   }, [feed, list, wire]);
 
   const layout = useCallback(() => {
@@ -148,8 +151,9 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
         s.hold = { at: s.at };
         s.moved = false;
         if (up) scrolledUp.current?.();
+        // A scroll we issued in sync() already updated the marker and wire.
+        sync();
       }
-      sync();
     };
     const kinds = ["wheel", "touchmove", "keydown", "pointerdown", "click"];
     for (const k of kinds) view.addEventListener(k, move, { passive: true });

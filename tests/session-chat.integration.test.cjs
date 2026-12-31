@@ -170,16 +170,29 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.deepEqual([first.items.length, first.later], [2, null]);
 
         // A starred message: in the snapshot, found again by its place, gone when unstarred.
+        const base = await search('limit=5&reuse=1');
+        assert.ok(base.page);
+        const poll = (last) => search('limit=5&' + new URLSearchParams({ rev: last.rev, reuse: last.page }));
         const starred = latest.data.items[0];
         const star = (on, headers = userHeaders) => requestJson(state.port, secret, 'POST', '/api/sessions/star', { name: internalName, on, item: { ...starred, text: 'Hi! Ready' } }, headers);
         assert.equal((await star(true, { 'X-Hop-Actor': 'agent' })).status, 403);
         assert.equal((await star(true)).status, 200);
+        const changed = await poll(base);
+        assert.deepEqual(changed.shared, { start: 0, count: 2 });
+        assert.deepEqual(changed.items, []);
+        assert.equal(changed.stars[0].id, starred.id);
         const kept = (await search('limit=5')).stars;
         assert.deepEqual(kept.map((x) => [x.id, x.text]), [[starred.id, 'Hi! Ready']]);
         const place = await search('at=' + kept[0].pos);
         assert.equal((await search('before=' + encodeURIComponent(place.cursor))).items.at(-1).id, starred.id);
         await star(false);
         assert.equal((await search('limit=5')).stars, undefined);
+        await fs.appendFile(transcriptFile, JSON.stringify({ type: 'user', uuid: 'u2', message: { role: 'user', content: 'One more' } }) + '\n');
+        const more = await poll(changed);
+        assert.deepEqual(more.shared, { start: 0, count: 2 });
+        assert.deepEqual(more.items.map((it) => it.text), ['One more']);
+        assert.equal(more.stars, undefined);
+        assert.deepEqual((await search('limit=5')).items, [...base.items, ...more.items]);
 
         // Claude's conversation is filed here and only the shell runs: it ended.
         // Chat says so, and what is written is held, never run by the shell.

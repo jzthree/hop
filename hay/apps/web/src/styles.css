@@ -8377,8 +8377,11 @@ a.session-badge:hover { text-decoration: underline; }
   --chat-muted: var(--ink-muted);
   --chat-hover: color-mix(in srgb, var(--ink) 6%, transparent);
   container: chat / size;
-  display: flex;
-  flex-direction: column;
+  /* Give the feed the remaining height. WebKit otherwise measures the full
+     conversation again when the composer measures a draft. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   overflow: hidden;
   background: var(--panel);
   color: var(--ink);
@@ -8566,7 +8569,6 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-picked { box-shadow: -4px 0 var(--accent); }
 
 .chat-feed {
-  flex: 1 1 auto;
   isolation: isolate;
   min-height: 0;
   overflow: hidden auto;
@@ -8618,8 +8620,7 @@ a.session-badge:hover { text-decoration: underline; }
 
 /* Only split the reader when requested, leaving one shared header. */
 .chat-view:has(> .chat-pane) {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .chat-head { grid-area: 1 / 1 / 2 / -1; }
 .chat-feed { grid-area: 3 / 1; }
@@ -8638,6 +8639,7 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-pane > header .chat-fold-btn { margin: 0; font: 400 13px/1.4 var(--font-sans); }
 .chat-pane-list {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative;
+  contain: layout;
   font: 400 var(--chat-secondary)/1.5 var(--font-sans); color: var(--ink); overflow-wrap: anywhere;
 }
 .chat-pane-list > :is(p, .chat-more-btn) { margin: 12px 16px; color: var(--chat-muted); }

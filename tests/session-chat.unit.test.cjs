@@ -278,6 +278,81 @@ test('readSessionChat caches by rev and returns unchanged when file has not move
     }
 });
 
+test('live pages reuse only the matching window and stop before a tool that finished in place', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-page-'));
+    const file = path.join(dir, 'rollout-demo.jsonl');
+    const append = (payload) => fs.appendFileSync(file, JSON.stringify({ type: 'response_item', payload }) + '\n');
+    const prompt = (text) => append({ type: 'message', role: 'user', content: [{ text }] });
+    const read = (reuse, limit = 3) => chat.readSessionChat(file, { agent: 'codex', reuse, limit });
+    try {
+        for (const word of ['one', 'two', 'three']) prompt(word);
+        const a = read('1');
+        assert.ok(a.page);
+        assert.equal(a.shared, undefined);
+        append({ type: 'function_call', name: 'exec_command', call_id: 'step', arguments: '{"cmd":"echo ok"}' });
+        const b = read(a.page);
+        assert.deepEqual(b.shared, { start: 1, count: 2 });
+        assert.equal(b.items.length, 1);
+        assert.equal(b.items[0].status, 'running');
+        const before = read();
+        assert.equal(before.page, undefined);
+        assert.deepEqual([...a.items.slice(1), ...b.items], before.items);
+        append({ type: 'function_call_output', call_id: 'step', output: 'ok' });
+        const c = read(b.page);
+        assert.deepEqual(c.shared, { start: 0, count: 2 });
+        assert.equal(c.items[0].id, b.items[0].id);
+        assert.equal(c.items[0].status, 'done');
+        assert.equal(b.items[0].status, 'running');
+        assert.deepEqual([...before.items.slice(0, 2), ...c.items], read().items);
+        assert.deepEqual(read(c.page).shared, { start: 0, count: 3 });
+        assert.equal(read(c.page).items.length, 0);
+        assert.equal(read(a.page).items.length, 3);
+        assert.equal(read(c.page, 2).items.length, 2);
+        assert.equal(chat.readSessionChat(file, { before: c.older, reuse: c.page, limit: 3 }).items[0].text, 'one');
+        chat.clearCache();
+        assert.equal(read(c.page).items.length, 3);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('warm chat reads match a fresh parse through partial lines, rewrites, and a sliding byte boundary', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-append-'));
+    const file = path.join(dir, 'transcript.jsonl');
+    const line = (i, text) => JSON.stringify({ step_index: i, type: 'USER_INPUT', content: text }) + '\r\n';
+    const maxBytes = 250;
+    let page;
+    const check = () => {
+        const data = chat.readSessionChat(file, { agent: 'antigravity', maxBytes, reuse: page?.page || '1' });
+        const { start, count } = data.shared || { start: 0, count: 0 };
+        const items = [...(count ? page.items.slice(start, start + count) : []), ...data.items];
+        const bytes = fs.readFileSync(file);
+        const offset = bytes.length > maxBytes ? bytes.indexOf(10, bytes.length - maxBytes - 1) + 1 : 0;
+        const cold = chat.parseTranscriptLines(bytes.subarray(offset).toString().split('\n'), { agent: 'antigravity', start: offset });
+        assert.deepEqual(items, cold.items);
+        page = { ...data, items };
+    };
+    try {
+        const split = Buffer.from(line(1, 'a split 文 character'));
+        const cut = split.indexOf('文') + 1;
+        fs.writeFileSync(file, line(0, 'first'));
+        fs.appendFileSync(file, split.subarray(0, cut));
+        check();
+        fs.appendFileSync(file, split.subarray(cut));
+        check();
+        fs.writeFileSync(file, line(0, 'other') + split.toString() + line(2, 'no newline yet').trim());
+        check();
+        assert.equal(page.items[0].text, 'other');
+        fs.appendFileSync(file, ' invalid\n');
+        check();
+        for (let i = 3; i < 22; i++) { fs.appendFileSync(file, line(i, '試験 ' + i)); check(); }
+        fs.writeFileSync(file, line(0, 'replaced'));
+        check();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('Chat keeps generated message IDs stable as the byte window advances', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-window-'));
     const file = path.join(dir, 'rollout-demo.jsonl');

@@ -8,8 +8,8 @@ import WebKit
 // you left it. It does not take the keyboard — what you were typing keeps
 // going where it was — and while you are in it (it has the keyboard, or the
 // pointer is over it) a newer view waits its turn instead of replacing what
-// you are reading. It is a window like any other: it comes to the front when
-// it opens, and left behind something else it stays behind. Not over another
+// you are reading. It comes to the front when a view arrives, and like any
+// other window goes behind what you click next. Not over another
 // app's full screen (a talk). Off with hop ▸ Pop Up New Views. This Mac's
 // hop only, as the menu bar's usage.
 //
@@ -157,8 +157,13 @@ final class ViewWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDe
     func select(_ item: ViewItem) { while let c = queue.current, c.key != item.key, queue.index > 0 { queue.step(-1) } }
 
     func arrive(_ new: [ViewItem]) {
-        queue.add(new, reading: reading)
+        let inIt = reading
+        queue.add(new, reading: inIt)
         show()
+        // Left open behind a large window, it would take in new views unseen.
+        // One kept open is a place of work and stays where it was put, as does
+        // one in the Dock.
+        if session == nil, !inIt, let w = window, w.isVisible { w.orderFrontRegardless() }
     }
 
     func show(at frame: NSRect? = nil) {

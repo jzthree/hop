@@ -28,8 +28,9 @@ terminals, as an app of its own instead of a browser tab.
   open hop, refresh, or hide it (also hop ▸ Show Usage in Menu Bar). With
   Open at Login it is there from the start, as pellet was.
 - **New views come to you.** When an agent hands over a view, it opens at
-  once in one small window, without taking the keyboard. It is an ordinary
-  window: put something over it and it stays behind. More of them wait
+  once in one small window, without taking the keyboard. It comes to
+  the front as each one arrives, and goes behind whatever you click next.
+  One you kept open stays where you put it. More of them wait
   behind ‹ ›, and the one you are reading stays put. "Open in hop" goes to
   its session with the view open; Esc closes. Window ▸ Latest Views (⌥⌘V, or
   the Dock icon's menu) brings it back where you left it, with the latest

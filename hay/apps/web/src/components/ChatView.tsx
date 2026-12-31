@@ -13,7 +13,8 @@ import { SessionModeSwitch } from "./SessionMode";
 import { sendToSession } from "../utils/quickReply";
 import { SideHandle, SideToggle } from "./SideColumn";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
-import { ChatFind, chatTime, revealMessage, type ChatHit, type ChatJump, type ChatStar } from "./ChatFind";
+import { ChatMarks } from "./ChatMarks";
+import { ChatFind, chatTime, revealMessage, timeJump, type ChatHit, type ChatJump, type ChatStar } from "./ChatFind";
 import { ChatChanges, changesIn } from "./ChatChanges";
 import { ChatQuote } from "./ChatQuote";
 import { ChatWorking } from "./ChatWorking";
@@ -374,7 +375,7 @@ const entryFor = (entries: GroupedEntry[], id: string) => entries.find((e) =>
 const rowFor = (feed: HTMLElement, entry?: GroupedEntry) => {
   if (!entry) return;
   const id = entry.kind === "message" ? entry.item.id : entry.id;
-  return Array.from(feed.children).find((r) => r.getAttribute("data-chat-id") === id || r.getAttribute("data-run-id") === id);
+  return Array.from(feed.children).find((r) => ["data-chat-id", "data-run-id", "data-work-id"].some((a) => r.getAttribute(a) === id));
 };
 
 /** Merge adjacent thinking items inside an activity trail so live reasoning grows in one box. */
@@ -584,7 +585,11 @@ const ToolRow = ({
   );
 };
 
-const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, starred, onStar }: {
+const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, work = NO_WORK, reveal, starred, onStar }: {
+  /** The steps that led to this answer. Its heading opens them. */
+  work?: WorkItem[];
+  /** A search hit inside the work: open it to show it. */
+  reveal?: string;
   starred?: boolean;
   onStar?: (item: Reply) => void;
   item: Reply;
@@ -600,6 +605,10 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
 }) => {
   const row = useRef<HTMLElement>(null);
   const parts = useMemo(() => replyParts(item.markdown), [item.markdown]);
+  const trail = useTrail(work, false, reveal);
+  const worked = work.length ? foldedActivity(work, item.at).replace("Worked for", "worked").replace("Work details", "work details")
+    .replace(/(\dh.*) \d+s$/, "$1") : "";
+  const earlierViews = trail.open ? [] : trail.views.filter((v) => !item.views?.some((own) => own.href === v.href));
   const [sections, setSections] = useState<HTMLElement[]>([]);
   useLayoutEffect(() => {
     // Use actual Markdown headings, including their rendered link and code
@@ -609,13 +618,18 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
   }, [item.markdown, item.progress]);
 
   return (
-    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "")} data-chat-id={item.id}>
+    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "")} data-chat-id={item.id} data-work-id={work[0]?.id}>
       <div className={"chat-msg-meta" + (sections.length ? " with-sections" : "")}>
         <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
-        {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
+        {worked && <button type="button" className="chat-worked" aria-expanded={trail.open} onClick={() => trail.setOpen(!trail.open)}
+                           title={trail.open ? "Hide the work" : "Show the work"} aria-label={trail.errors ? `${worked}, ${trail.errors} failed` : undefined}>
+          <span>{worked}</span><ChatIcon name="right" />
+          {trail.errors > 0 && <span className="chat-errors">{trail.errors} failed</span>}
+        </button>}
         <ChatCopy text={item.markdown} />
         {onStar && !item.progress && <button type="button" className={"chat-copy chat-star" + (starred ? " on" : "")} aria-pressed={!!starred}
           title={starred ? "Starred: in Chapters. Press to remove" : "Star, to find it again in Chapters"} aria-label="Star" onClick={() => onStar(item)}><ChatIcon name="star" /></button>}
+        {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
         {sections.length > 0 && (
           <label className="chat-sections">
             {sections.length} sections <ChatIcon name="right" />
@@ -631,6 +645,11 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
           </label>
         )}
       </div>
+      {trail.open && <div className="chat-work">
+        <p>{trail.summary.label}{trail.summary.stepCount > 1 && ` · ${trail.summary.stepCount} steps`}
+          {trail.errors > 0 && <span className="chat-errors">{trail.errors} failed</span>}</p>
+        <WorkSteps items={work} isLive={false} allSteps onAllSteps={() => {}} onOpenView={onOpenView} />
+      </div>}
       <div className={"prose chat-assistant-body" + (!item.progress && !aside && opensBriefly(item.markdown) ? " leads" : "")}>
         {awaiting && parts.ask ? <>
           {parts.before && <ChatContent source={parts.before} markdown />}
@@ -644,24 +663,17 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
           {item.views.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} full />)}
         </div>
       )}
+      {earlierViews.length > 0 && (
+        <div className="chat-views-strip compact">
+          {earlierViews.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} />)}
+        </div>
+      )}
     </article>
   );
 };
 
-const ActivityCluster = ({
-  items,
-  replyAt,
-  isLive,
-  reveal,
-  onOpenView
-}: {
-  items: WorkItem[];
-  replyAt?: number;
-  isLive: boolean;
-  /** A search hit inside: open the trail to show it. */
-  reveal?: string;
-  onOpenView?: (s: string, n: string) => void;
-}) => {
+const NO_WORK: WorkItem[] = [];
+const useTrail = (items: WorkItem[], isLive: boolean, reveal?: string) => {
   const [open, setOpen] = useState(false);
   const [allSteps, setAllSteps] = useState(false);
   const [revealed, setRevealed] = useState<string>();
@@ -669,24 +681,66 @@ const ActivityCluster = ({
     setRevealed(reveal);
     if (reveal) { setOpen(true); setAllSteps(true); }
   }
-  const wasLiveRef = useRef(isLive);
+  const summary = useMemo(() => summarizeActivity(items, isLive), [items, isLive]);
+  // Hoist any hop view deliverables published inside tools so they stay 1 click away even when folded.
+  const views = useMemo(() => viewLinks(items), [items]);
+  const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
+  return { open, setOpen, allSteps, setAllSteps, summary, views, errors };
+};
 
+const WorkSteps = ({ items, isLive, allSteps, onAllSteps, onOpenView }: {
+  items: WorkItem[]; isLive: boolean; allSteps: boolean; onAllSteps: () => void; onOpenView: Props["onOpenView"];
+}) => {
+  const merged = useMemo(() => mergeWorkItems(items), [items]);
+  const solo = merged.length === 1;
+  const soloThinking = solo && merged[0].kind === "thinking";
+  const earlierSteps = isLive && !allSteps && merged.length > 6 ? merged.length - 5 : 0;
+  return (
+    <div className={"chat-activity-body" + (soloThinking ? " solo-think" : "")}>
+      {earlierSteps > 0 && <button type="button" className="chat-fold-btn chat-earlier-steps" onClick={onAllSteps}>
+        Show {earlierSteps} earlier steps
+      </button>}
+      {merged.slice(earlierSteps).map((step) => {
+        const isLast = step === merged[merged.length - 1];
+        if (step.kind === "assistant") {
+          return <ReplyMessage key={step.id} item={step} onOpenView={onOpenView} />;
+        }
+        if (step.kind === "thinking") {
+          return <ThinkingStep key={step.id} item={step} live={isLive && isLast} solo={soloThinking} />;
+        }
+        return (
+          <ToolRow
+            key={step.id}
+            tool={step}
+            solo={solo && !isLive}
+            quiet={isLive}
+            live={isLive && (step.status === "running" || (isLast && !!step.output))}
+            onOpenView={onOpenView}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
+const ActivityCluster = ({ items, replyAt, isLive, reveal, onOpenView }: {
+  items: WorkItem[];
+  replyAt?: number;
+  isLive: boolean;
+  /** A search hit inside: open the trail to show it. */
+  reveal?: string;
+  onOpenView: Props["onOpenView"];
+}) => {
+  const { open, setOpen, allSteps, setAllSteps, summary, views, errors } = useTrail(items, isLive, reveal);
+  const wasLiveRef = useRef(isLive);
   useEffect(() => {
     if (wasLiveRef.current && !isLive) setOpen(false);
     wasLiveRef.current = isLive;
-  }, [isLive]);
+  }, [isLive, setOpen]);
 
-  const merged = useMemo(() => mergeWorkItems(items), [items]);
-  const summary = useMemo(() => summarizeActivity(items, isLive), [items, isLive]);
-  const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
   const status = isLive ? "running" : errors ? "error" : "done";
   const label = open ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
-  const soloThinking = merged.length === 1 && merged[0].kind === "thinking";
-  const earlierSteps = isLive && !allSteps && merged.length > 6 ? merged.length - 5 : 0;
-  const soloTool = merged.length === 1 && merged[0].kind === "tool" ? merged[0] : null;
-
-  // Hoist any hop view deliverables published inside tools so they stay 1 click away even when folded.
-  const hoistedViews = useMemo(() => viewLinks(items), [items]);
+  const soloTool = items.length === 1 && items[0].kind === "tool" ? items[0] : null;
 
   return (
     <div className={"chat-activity st-" + status + (open ? " open" : " folded") + (isLive ? " live" : "")} data-chat-id={items[0]?.id}>
@@ -707,38 +761,11 @@ const ActivityCluster = ({
         {open && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
       </button>
 
-      {open && (
-        <div className={"chat-activity-body" + (soloThinking ? " solo-think" : "")}>
-          {earlierSteps > 0 && <button type="button" className="chat-fold-btn chat-earlier-steps" onClick={() => setAllSteps(true)}>
-            Show {earlierSteps} earlier steps
-          </button>}
-          {merged.slice(earlierSteps).map((step) => {
-            const isLast = step === merged[merged.length - 1];
-            if (step.kind === "assistant") {
-              return <ReplyMessage key={step.id} item={step} onOpenView={onOpenView} />;
-            }
-            if (step.kind === "thinking") {
-              return <ThinkingStep key={step.id} item={step} live={isLive && isLast} solo={soloThinking} />;
-            }
-            return (
-              <ToolRow
-                key={step.id}
-                tool={step}
-                solo={!!soloTool && !isLive}
-                quiet={isLive}
-                live={isLive && (step.status === "running" || (isLast && !!step.output))}
-                onOpenView={onOpenView}
-              />
-            );
-          })}
-        </div>
-      )}
+      {open && <WorkSteps items={items} isLive={isLive} allSteps={allSteps} onAllSteps={() => setAllSteps(true)} onOpenView={onOpenView} />}
 
-      {!open && hoistedViews.length > 0 && (
+      {!open && views.length > 0 && (
         <div className="chat-views-strip compact">
-          {hoistedViews.map((v) => (
-            <ViewButton key={v.href} view={v} onOpen={onOpenView} />
-          ))}
+          {views.map((v) => <ViewButton key={v.href} view={v} onOpen={onOpenView} />)}
         </div>
       )}
     </div>
@@ -804,6 +831,12 @@ const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
   );
 };
 
+// A touch screen has no pointer to rest on a message: a tap shows its time.
+const showTime = (e: { target: EventTarget; currentTarget: HTMLElement }) => {
+  e.currentTarget.querySelector("[data-tapped]")?.removeAttribute("data-tapped");
+  (e.target as Element).closest(".chat-msg")?.setAttribute("data-tapped", "");
+};
+
 const FailedSteps = ({ count }: { count: number }) => count > 0
   ? <span className="chat-errors">{count} step{count === 1 ? "" : "s"} failed</span> : null;
 
@@ -833,9 +866,9 @@ const AgentChatRow = ({ run, live, open, beside, onToggle, onOpenView, children 
 };
 
 type Spoken = NonNullable<RunPlace["before"]>;
-/** What the person's chat says on either side of a stretch of agent chat. */
-const PlaceMark = ({ item, after = false, agent, readOnly, onGo }: {
-  item: Spoken; after?: boolean; agent: string; readOnly: boolean; onGo: (item: Spoken) => void;
+/** What the person's chat said just before a stretch of agent chat. */
+const PlaceMark = ({ item, agent, readOnly, onGo }: {
+  item: Spoken; agent: string; readOnly: boolean; onGo: (item: Spoken) => void;
 }) => {
   const [author, text] = useMemo(() => {
     if (item.kind === "assistant") return [agent, excerpt(chatText(item.markdown))];
@@ -843,11 +876,8 @@ const PlaceMark = ({ item, after = false, agent, readOnly, onGo }: {
     return [parts.author, excerpt(chatText(parts.text))];
   }, [item, agent, readOnly]);
   return (
-    <button type="button" className={"chat-place" + (after ? " after" : "")} onClick={() => onGo(item)}
-            title="Go to this message in the chat">
-      <span className="chat-place-side">{after ? "After" : "Before"}</span>
-      <span className="chat-place-text"><b>{author}</b> {text}</span>
-      {item.at > 0 && <span className="chat-time">{chatTime(item.at)}</span>}
+    <button type="button" className="chat-place" onClick={() => onGo(item)} title="Go to this message in the chat">
+      After <b>{author}:</b> {text}
     </button>
   );
 };
@@ -876,6 +906,13 @@ const AgentPane = ({ places, feed, list, show, content, atEnd, agent, readOnly, 
   const scrolledUp = useRef<(() => void) | null>(null);
   const link = usePaneLink({ scrolledUp, feed, list, flow, wire, content, first: places[0]?.run.items[0].id ?? "", atEnd });
   useImperativeHandle(show, () => link.show, [link.show]);
+  // Scrolling the column on its own changes only its header.
+  const before = link.apart !== null && places.find((p) => p.run.id === link.apart)?.before;
+  const stretches = useMemo(() => places.map(({ run }, i) => (
+    <section key={run.id} data-run-id={run.id}>
+      <div className="chat-pane-run">{renderRun(run, i === places.length - 1)}</div>
+    </section>
+  )), [places, renderRun]);
   const older = onEarlier && (() => { link.stay(); onEarlier(); });
   const reachTop = useEarlierOnReach(list, older, earlier, places);
   useEffect(() => { scrolledUp.current = reachTop; });
@@ -884,8 +921,9 @@ const AgentPane = ({ places, feed, list, show, content, atEnd, agent, readOnly, 
            style={width ? { "--pane-w": width + "px" } as CSSProperties : undefined}>
       <SideHandle label="Resize agent chat" onResize={resize} />
       <svg className="chat-pane-wire" ref={wire} aria-hidden="true"><path /></svg>
-      <header><strong>Agent chat</strong>
-        {link.apart && <button type="button" className="chat-fold-btn" onClick={() => link.show()}
+      <header>
+        {before ? <PlaceMark item={before} agent={agent} readOnly={readOnly} onGo={onGo} /> : <strong>Agent chat</strong>}
+        {link.apart !== null && <button type="button" className="chat-fold-btn" onClick={() => link.show()}
                                title="Line agent chat up with where you are in your chat">Follow my chat</button>}
       </header>
       <div className="chat-pane-list" ref={list} tabIndex={0}>
@@ -893,15 +931,7 @@ const AgentPane = ({ places, feed, list, show, content, atEnd, agent, readOnly, 
           {earlier === "loading" ? "Loading earlier messages…" : earlier === "failed" ? "Couldn’t load earlier messages. Retry" : "Load earlier messages"}
         </button>}
         {!places.length && <p>No agent chat{onEarlier ? " in the loaded messages" : " yet"}.</p>}
-        <div className="chat-pane-flow" ref={flow}>
-          {places.map(({ run, before, after }, i) => (
-            <section key={run.id} data-run-id={run.id}>
-              {before && <PlaceMark item={before} agent={agent} readOnly={readOnly} onGo={onGo} />}
-              <div className="chat-pane-run">{renderRun(run, i === places.length - 1)}</div>
-              {after && <PlaceMark item={after} after agent={agent} readOnly={readOnly} onGo={onGo} />}
-            </section>
-          ))}
-        </div>
+        <div className="chat-pane-flow" ref={flow}>{stretches}</div>
       </div>
     </aside>
   );
@@ -1763,13 +1793,16 @@ export const ChatView = ({
       await goToHit({ id: star.id, cursor }, "");
     } catch { setFinding(false); setSendNote("That part of the conversation couldn't be opened"); }
   };
+  const today = new Date().toDateString(); // "Today" has to change at midnight.
   const renderEntries = useMemo(() => {
     const lastOwn = grouped.reduce((at, e, i) =>
       e.kind === "message" && e.item.kind === "user" && personalPrompt(e.item) ? i : at, -1);
     const render = (list: GroupedEntry[], live: boolean, nested = false): ReactNode => {
       let aside = false;
       let edits: ReturnType<typeof changesIn> = [];
-      return list.map((entry, idx) => {
+      // When the last thing on the page was said. Folded agent chat doesn't count.
+      let said = 0;
+      return list.flatMap((entry, idx) => {
         const liveHere = live && idx === list.length - 1;
         if (entry.kind === "run") {
           const beside = mode === "side";
@@ -1780,15 +1813,22 @@ export const ChatView = ({
             {open && render(groupItems(entry.items, false, null), liveHere, true)}
           </AgentChatRow>;
         }
+        // Answers to other agents are quieter.
+        const quiet = aside && (nested || mode === "all");
         if (entry.kind === "activity") {
           const next = list[idx + 1];
           edits = [...edits, ...changesIn(entry.items)];
+          said = Math.max(said, entry.items[entry.items.length - 1].at);
+          // Work with an answer is opened from that answer's heading.
+          if (next?.kind === "message" && next.item.kind === "assistant" && !quiet) return [];
           return <ActivityCluster key={entry.id} items={entry.items}
             replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
             reveal={entry.items.some((it) => it.id === reveal) ? reveal : undefined}
             isLive={liveHere} onOpenView={onOpenView} />;
         }
         const it = entry.item;
+        const was = said;
+        said = Math.max(said, it.at);
         if (it.kind === "user") {
           const theirs = !personalPrompt(it);
           edits = [];
@@ -1796,24 +1836,26 @@ export const ChatView = ({
           // Another agent's words are open until folded: only thinking and
           // tool steps start folded.
           const shut = theirs && "shut:" + it.id;
-          return <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
+          const jump = !nested && !theirs && timeJump(was, it.at);
+          return [jump && <div key={"at:" + it.id} className="chat-when">{jump}</div>, <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
             expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
-            onToggle={() => togglePrompt(shut || it.id)} />;
+            onToggle={() => togglePrompt(shut || it.id)} />];
         }
-        // Answers to other agents are quieter.
-        const quiet = aside && (nested || mode === "all");
+        const before = list[idx - 1];
+        const work = !quiet && before?.kind === "activity" ? before.items : undefined;
         // The answer that ends the work carries what the work changed.
         const after = list[idx + 1];
         const ends = !it.progress && !live && (!after || after.kind === "run" || (after.kind === "message" && after.item.kind === "user"));
         return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet}
           awaiting={!readFrom && !nested && idx > lastOwn}
+          work={work} reveal={work?.some((w) => w.id === reveal) ? reveal : undefined}
           changes={ends && edits.length ? edits : undefined}
           starred={starIds.has(it.id)} onStar={readFrom ? undefined : toggleStar}
           onOpenView={onOpenView} onSectionJump={updatePosition} />;
       });
     };
     return render;
-  }, [grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
+  }, [today, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 
@@ -1909,7 +1951,7 @@ export const ChatView = ({
         onGo={(item) => goToMessage({ item, query: "" })} onEarlier={loadEarlier} earlier={earlier}
         renderRun={(run, last) => renderEntries(groupItems(run.items, false, null), last && runLive, true)} />}
 
-      <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll}>
+      <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll} onClick={showTime}>
         {loadEarlier && (
           <div className="chat-more-row">
             <button type="button" className="chat-more-btn" onClick={loadEarlier} disabled={earlier === "loading"}>
@@ -1957,6 +1999,8 @@ export const ChatView = ({
                       readOnly={!!readFrom} onOpenTerminal={onOpenTerminal} onAnswered={() => void load(true)} />
         )}
       </div>
+
+      <ChatMarks feed={feedRef} content={rows} ask={!!ask} />
 
       {readFrom && pausedAt !== null && (
         <div className="chat-read-foot">

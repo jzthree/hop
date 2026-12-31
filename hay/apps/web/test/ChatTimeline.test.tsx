@@ -58,7 +58,7 @@ describe("All, My chat and Side by side", () => {
     fireEvent.click(run);
     expect(screen.getByText("Still waiting.")).toBeVisible();
     // Thinking and tools fold inside it exactly as they do in one's own chat.
-    expect(button(/Worked for/)).toHaveAttribute("aria-expanded", "false");
+    expect(button(/^worked /i)).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Read report")).toBeNull();
     fireEvent.click(run);
     expect(screen.queryByText("Still waiting.")).toBeNull();
@@ -66,11 +66,11 @@ describe("All, My chat and Side by side", () => {
     expect(screen.queryByText(/^Agent chat/)).toBeNull();
     expect(screen.getByText("Inspect the logs")).toBeVisible();
     expect(screen.getByText("Still waiting.")).toBeVisible();
-    expect(button(/Worked for/)).toHaveAttribute("aria-expanded", "false");
+    expect(button(/^worked /i)).toHaveAttribute("aria-expanded", "false");
     expect(draft).toHaveValue("New instructions");
   });
 
-  it("puts agent chat beside the conversation, between what came before it and after it", () => {
+  it("puts agent chat beside the conversation, and says where it is once scrolled on its own", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -82,11 +82,7 @@ describe("All, My chat and Side by side", () => {
     const pane = within(screen.getByRole("complementary", { name: "Agent chat" }));
     const runs = container.querySelectorAll<HTMLElement>(".chat-pane section");
     expect(runs).toHaveLength(2);
-    const marks = (el: HTMLElement) => [...el.querySelectorAll(".chat-place")].map((m) => m.textContent!.replace(/\d+:.*$/, ""));
-    expect(marks(runs[0])[0]).toMatch(/^BeforeCodex I’ll watch the builds\./);
-    expect(marks(runs[0])[1]).toMatch(/^AfterYou Carry on/);
-    expect(marks(runs[1])).toHaveLength(1);
-    expect(marks(runs[1])[0]).toMatch(/^BeforeCodex On it\./);
+    expect(container.querySelector(".chat-place")).toBeNull();
     expect(pane.getByText("Still waiting.")).toBeVisible();
     expect(pane.queryByText("Read report")).toBeNull();
     // The conversation keeps its one line, which points at the pane.
@@ -96,8 +92,13 @@ describe("All, My chat and Side by side", () => {
     expect(line).toHaveAttribute("aria-current", "true");
     expect(runs[0]).toHaveClass("beside");
     expect(feed().queryByText("Still waiting.")).toBeNull();
-    fireEvent.click(pane.getByRole("button", { name: /After.*Carry on/ }));
-    expect(container.querySelector(".chat-feed .chat-picked")).toHaveTextContent("Carry on");
+    const list = container.querySelector(".chat-pane-list")!;
+    list.scrollTop = 40;
+    fireEvent.scroll(list);
+    fireEvent.click(pane.getByRole("button", { name: /^After (Codex: I’ll watch the builds\.|Codex: On it\.)/ }));
+    expect(container.querySelector(".chat-feed .chat-picked")).toHaveTextContent(/watch the builds|On it/);
+    fireEvent.click(pane.getByRole("button", { name: "Follow my chat" }));
+    expect(container.querySelector(".chat-place")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -214,7 +215,7 @@ describe("All, My chat and Side by side", () => {
     render(chat(items)).unmount();
     render(chat(items));
     expect(screen.queryByText("Working…")).toBeNull();
-    expect(button(/Work details|Worked for/)).toBeVisible();
+    expect(button(/work details|^worked /i)).toBeVisible();
   });
 
   it("says when agents are still chatting", () => {

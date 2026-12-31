@@ -8635,6 +8635,7 @@ a.session-badge:hover { text-decoration: underline; }
 }
 .chat-pane ~ .chat-composer-wrap .chat-shortcuts { display: none; }
 .chat-pane > header strong { font-weight: 600; margin-right: auto; }
+.chat-pane > header .chat-fold-btn { margin: 0; font: 400 13px/1.4 var(--font-sans); }
 .chat-pane-list {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative;
   font: 400 var(--chat-secondary)/1.5 var(--font-sans); color: var(--ink); overflow-wrap: anywhere;
@@ -8646,7 +8647,6 @@ a.session-badge:hover { text-decoration: underline; }
 /* The stretch beside the line being read, joined to it like a comment. */
 .chat-pane-flow > section { box-shadow: inset 2px 0 transparent; }
 .chat-pane-flow > section.beside { box-shadow: inset 2px 0 var(--chat-agent); }
-.chat-pane-flow > section.beside > .chat-place { box-shadow: inherit; }
 .chat-pane-wire { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .chat-pane-wire path { fill: none; stroke: var(--chat-agent); stroke-width: 1.5; }
 /* A column is too narrow for the sender and the words on one line. */
@@ -8656,17 +8656,13 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-pane .chat-aside-row .chat-row-preview { order: 1; flex: 1 0 calc(100% - 22px); padding-left: 22px; }
 .chat-pane .chat-aside-row .chat-row-preview:empty { display: none; }
 .chat-pane .chat-msg.user.aside + :is(.chat-activity, .chat-msg.assistant) { margin-top: -8px; }
-/* Both ends of the stretch being read stay in view, however long it is. */
+/* Scrolled on its own, the column says where in the chat it is. */
 .chat-place {
-  position: sticky; top: 0; z-index: 4; display: flex; align-items: baseline; gap: 10px;
-  width: 100%; min-height: 32px; padding: 6px 16px; border-radius: 0; text-align: left;
-  background: var(--bg); color: var(--chat-muted); font: 400 12.5px/1.5 var(--font-sans);
+  flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: left;
+  margin-right: 12px; padding: 6px 0; background: none; color: var(--chat-muted); font: 400 13px/1.4 var(--font-sans);
 }
-.chat-place.after { top: auto; bottom: 0; }
-.chat-place:hover, .beside > .chat-place { color: var(--ink); }
-.chat-place-side { flex: none; width: 42px; font-weight: 550; }
-.chat-place-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-place-text b { font-weight: 550; color: var(--ink); }
+.chat-place:hover { color: var(--ink); }
+.chat-place b { font-weight: 550; color: var(--ink); }
 @container chat (max-width: 780px) {
   .chat-since-jump { flex-wrap: wrap; gap: 1px 8px; }
   .chat-since-text { flex-basis: 100%; order: 1; }
@@ -8748,6 +8744,32 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-sections:hover { color: var(--ink); background: var(--chat-hover); }
 .chat-sections:focus-within { outline: 2px solid var(--accent); }
 .chat-time { flex: none; font-variant-numeric: tabular-nums; }
+/* The time is named where it jumps. Point at a message, or tap it, for its own. */
+.chat-feed > .chat-msg:not(:hover, :focus-within, [data-tapped]) > .chat-msg-meta > .chat-time { opacity: 0; }
+/* Beside the words there is no room to keep for it, so it stands above the box. */
+.chat-msg.user.brief > .chat-msg-meta > .chat-time { position: absolute; bottom: calc(100% + 11px); right: 0; white-space: nowrap; }
+.chat-when { align-self: center; margin: 2px 0 -20px; color: var(--chat-muted); font: 500 12px/1.3 var(--font-sans); }
+.chat-worked {
+  display: inline-flex; align-items: center; gap: 2px; min-width: 0; min-height: 28px; margin-block: -6px; padding: 0;
+  background: none; color: var(--chat-muted); font: inherit; white-space: nowrap;
+}
+.chat-worked > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.chat-worked:hover { color: var(--ink); }
+.chat-worked svg { width: 14px; height: 14px; fill: currentColor; transition: transform 120ms ease; }
+.chat-worked[aria-expanded="true"] svg { transform: rotate(90deg); }
+.chat-worked .chat-errors { margin-left: 6px; }
+.chat-work { margin-bottom: 6px; }
+.chat-work > p { margin: 4px 0 2px 22px; color: var(--chat-muted); font: 400 var(--chat-secondary)/1.35 var(--font-sans); }
+.chat-work > p .chat-errors { margin-left: 8px; }
+/* Bold leads; a name in code style only changes its letters. */
+.chat-view .prose :not(pre) > code { padding: 0; border-radius: 0; background: none; font-size: 0.9em; color: color-mix(in srgb, currentColor 88%, transparent); }
+.chat-marks { position: absolute; z-index: 1; width: 13px; pointer-events: none; }
+.chat-marks button { position: absolute; right: 0; width: 13px; height: 10px; margin-top: -3px; padding: 0; border-radius: 0; background: none; pointer-events: auto; }
+.chat-marks button::after { content: ""; position: absolute; right: 2px; top: 3px; width: 8px; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 55%, var(--panel)); }
+.chat-marks .star::after { background: var(--warn); }
+.chat-marks .ask::after { width: 11px; background: var(--accent); }
+.chat-marks button:hover { background: none; }
+.chat-marks button:hover::after { width: 11px; height: 5px; top: 2px; }
 .with-sections .chat-time { flex-shrink: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-user-bubble {
   color: var(--ink);
@@ -9444,6 +9466,9 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-run-body { padding-left: 8px; }
 }
 @container chat (max-width: 620px) {
+  .chat-marks { display: none; }
+  .chat-msg.assistant > .with-sections { gap: 5px; }
+  .chat-msg.assistant > .with-sections > .chat-time { position: absolute; bottom: 100%; right: 0; }
   .chat-feed { --chat-inset: 14px; padding-bottom: 18px; }
   .chat-feed, .chat-composer-wrap { --chat-bleed: 8px; }
   .chat-table .prose-table :is(th,td) { padding: 6px 8px; }
@@ -9467,7 +9492,8 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-send-btn { padding-inline: 10px; }
 }
 @media (pointer: coarse) {
-  .chat-shortcuts { display: none; }
+  .chat-shortcuts, .chat-marks { display: none; }
+  .chat-worked { min-height: 34px; margin-block: -9px; }
   .chat-input, .chat-queue-edit textarea, .chat-find-field input { font-size: max(16px, var(--chat-size)); }
   .chat-queue-btn, .chat-queue-head, .chat-copy, .chat-tool-head, .chat-activity-row { min-height: 34px; }
   .chat-copy, .chat-queue-btn { min-width: 34px; }

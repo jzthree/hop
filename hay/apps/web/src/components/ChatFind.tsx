@@ -21,6 +21,17 @@ export const chatTime = (at: number) => {
   return (date.toDateString() === new Date().toDateString() ? time : dateTime).format(date);
 };
 
+/** Named only where the conversation jumps: another day, or an hour or more later. */
+export const timeJump = (from: number, at: number) => {
+  const date = new Date(at), now = new Date();
+  if (!at || !Number.isFinite(date.getTime())) return "";
+  const day = date.toDateString();
+  if (from && at - from < 3600_000 && new Date(from).toDateString() === day) return "";
+  if (day === now.toDateString()) return "Today, " + time.format(date);
+  now.setDate(now.getDate() - 1);
+  return day === now.toDateString() ? "Yesterday, " + time.format(date) : dateTime.format(date);
+};
+
 // Use visible words for both the preview and the match. Keep code literal.
 const words = (nodes: MdInline[]): string => nodes.map((node) =>
   "v" in node ? node.v : "c" in node ? words(node.c) : node.t === "img" ? node.alt : " ").join("");

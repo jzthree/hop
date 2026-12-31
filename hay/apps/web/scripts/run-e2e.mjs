@@ -278,12 +278,17 @@ const checkChat = async (browser) => {
   assert.equal(await page.locator(".chat-assistant-body pre code").evaluate(el => getComputedStyle(el).fontSize), "13px");
   await page.setViewportSize({ width: 390, height: 720 });
   await page.getByRole("radio", { name: "Side by side" }).waitFor({ state: "detached" });
-  const edit = page.locator('.chat-activity[data-chat-id="edit"] > .chat-activity-row');
+  const edit = page.locator('[data-work-id="edit"] .chat-worked');
   await edit.click();
   await page.getByText("+new name").waitFor();
   assert.equal(await page.locator(".chat-diff-body").evaluate(el =>
     getComputedStyle(el).fontSize === "13px" && el.scrollWidth <= el.clientWidth + 1), true);
+  // The heading, its work and the time fit a phone's width, and the button stays put.
+  const y = () => edit.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  assert.equal(await page.locator(".chat-feed").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  const opened = await y();
   await edit.click();
+  assert.equal(await y(), opened, "the heading stays where it was pressed");
   assert.equal(await page.locator(".chat-diff-body").count(), 0);
   await edit.click();
   await page.getByText("+new name").waitFor();

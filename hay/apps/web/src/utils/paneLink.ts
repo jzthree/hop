@@ -35,8 +35,8 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
   /** Agent chat is the newest thing said, so its end is what to show. */
   atEnd: boolean;
 }) => {
-  // The reader scrolled the pane on its own.
-  const [apart, setApart] = useState(false);
+  // The stretch in view once the reader scrolls the pane on its own.
+  const [apart, setApart] = useState<string | null>(null);
   const state = useRef({
     lines: [] as HTMLElement[], stretches: [] as HTMLElement[], marked: [] as Element[],
     // Set while the pane shows something other than the line being read: a
@@ -70,7 +70,7 @@ export const usePaneLink = ({ feed, list, flow, wire, scrolledUp, content, first
         s.top = l.scrollTop;
       }
     }
-    setApart(!!s.hold && !s.hold.run);
+    setApart(s.hold && !s.hold.run ? stretches[now]?.dataset.runId ?? "" : null);
 
     const pair = count ? [lines[now], stretches[now]] : [];
     if (s.marked[0] !== pair[0] || s.marked[1] !== pair[1]) {

@@ -156,21 +156,15 @@ export const runBrief = (items: ChatItem[]) => {
 };
 
 type Spoken = Extract<ChatItem, { kind: "user" | "assistant" }>;
-export type RunPlace = { run: AgentRun; before?: Spoken; after?: Spoken };
+export type RunPlace = { run: AgentRun; before?: Spoken };
 // Agent chat on its own needs its place in the conversation: what was said
-// just before each run and just after it.
+// just before each run.
 export const placeRuns = (entries: (ChatItem | AgentRun)[]): RunPlace[] => {
   const out: RunPlace[] = [];
-  let last: Spoken | undefined, open: RunPlace | undefined;
+  let last: Spoken | undefined;
   for (const entry of entries) {
-    if (entry.kind === "run") {
-      open = { run: entry, before: last };
-      out.push(open);
-      last = undefined;
-    } else if (entry.kind === "user" || entry.kind === "assistant") {
-      if (open && !open.after) open.after = entry;
-      last = entry;
-    }
+    if (entry.kind === "run") out.push({ run: entry, before: last });
+    else if (entry.kind === "user" || entry.kind === "assistant") last = entry;
   }
   return out;
 };

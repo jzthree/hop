@@ -18,7 +18,7 @@ export const stepNow = (items: ChatItem[]): { label: string; since: number } => 
 
 // The clock writes its own few characters, once a second and only in a
 // visible page: the conversation above it is never drawn again for it.
-const Clock = ({ since }: { since: number }) => {
+export const Clock = ({ since }: { since: number }) => {
   const text = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const tick = () => {

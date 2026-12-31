@@ -27,6 +27,7 @@ const recentlyClosed = require('./lib/recently-closed');
 const messageLog = require('./lib/message-log');
 const answers = require('./lib/answers');
 const sessionChat = require('./lib/session-chat');
+const subagents = require('./lib/subagents');
 const dialogLib = require('./lib/dialog.js');
 const sendNowKeys = require('./lib/send-now');
 const rolloutFile = require('./lib/codex-rollout');
@@ -21116,6 +21117,43 @@ happens until someone clicks it.
                 res.writeHead(500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'Chat load failed' }));
             }
+            return;
+        }
+
+        // The agents a session's own agent sent out: the list, and one's
+        // conversation as Chat reads one (?id= its id, or the call that started it).
+        if ((parsedUrl.pathname === '/api/sessions/subagents' || parsedUrl.pathname === '/api/sessions/subagent') && req.method === 'GET') {
+            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+            if (resolveActor(req) === 'agent') return reply(403, { error: 'Chat view is for your person to read.' });
+            const q = parsedUrl.query;
+            const rawName = typeof q.name === 'string' ? q.name.trim() : '';
+            const remote = machines.parseRemote(rawName);
+            try {
+                if (remote) {
+                    const qs = new URLSearchParams({ name: remote.name });
+                    for (const k of ['id', 'limit', 'rev', 'before']) if (typeof q[k] === 'string') qs.set(k, q[k]);
+                    const r = await machines.rpc(remote.machine, 'GET', `${parsedUrl.pathname}?${qs}`);
+                    return reply(r.status || 502, r.body ?? { error: 'Remote chat failed' });
+                }
+                const resolved = resolveSessionInternalName(rawName, rawName);
+                const entry = resolved ? (await listAllSessionEntriesRuntimeFirst()).entries.find((e) => e.internalName === resolved) : null;
+                if (!entry) return reply(404, { error: 'Session not found' });
+                const file = resolveSessionTranscriptPathForSearch(resolved, entry, { whole: true });
+                const agent = sessionChat.detectAgentFromTranscript(file, [], entry.agent);
+                if (parsedUrl.pathname === '/api/sessions/subagents') return reply(200, { ok: true, agents: subagents.listSubagents(file, agent) });
+                const sub = typeof q.id === 'string' ? subagents.findSubagent(file, agent, q.id) : null;
+                if (!sub) return reply(404, { error: 'This subagent’s conversation is no longer here' });
+                const before = typeof q.before === 'string' ? q.before : null;
+                const page = sessionChat.readSessionChat(sub.file, { agent, from: sub.from, before, limit: Number(q.limit) || 200 });
+                if (page.expired) return reply(409, { error: 'This conversation changed. Refresh to load its history.' });
+                // Its prompts are its parent's words, not the person's.
+                const items = page.items.map((it) => (it.kind === 'user' && it.origin === 'you' ? { ...it, origin: 'agent', by: getSessionDisplayName(resolved) || 'the main agent' } : it));
+                if (before) return reply(200, { ok: true, items, older: page.older, hasMore: page.hasMore });
+                const rev = `${page.rev}|${sub.state}`;
+                if (q.rev === rev) return reply(200, { ok: true, rev, unchanged: true });
+                reply(200, { ok: true, session: resolved, displayName: sub.name, agent, model: page.model, phase: sub.state === 'running' ? 'working' : 'done', rev,
+                    transcriptFound: page.transcriptFound, items, totalItems: page.totalItems, hasMore: page.hasMore, older: page.older, pendingAsk: null });
+            } catch (e) { reply(e.status || 500, { error: e.status ? e.message : 'Could not read the subagents' }); }
             return;
         }
 

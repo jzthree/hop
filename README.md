@@ -173,6 +173,7 @@ Switch between **Terminal** and **Chat** in the session header. The session stay
 - **Chapters** lists your prompts in order, with reply previews and a marker for your current place. Choose a prompt to jump to that exchange.
 - Scroll toward the top to load older messages in place. **Load earlier messages** also works from the keyboard and inside Chapters or Find. **Latest** or **New activity** takes you back to the live conversation.
 - Each answer has one heading, such as **Claude worked 2m**. Select **worked 2m** to see the earlier progress updates, tools and step counts behind it, or **Working…** while they are still arriving. Elapsed time starts at the first recorded activity. In agent chat the work has its own **Worked for** line.
+- **Subagents working** appears above the message box while the session's agent has sent out others (Claude Code, Codex and Antigravity). Each line shows its job, what it is doing now and for how long. Select one to read its conversation, and **Back** or Esc to return. Finished ones stay for ten minutes. Later, use **Read its conversation** on the step that started it.
 - The time appears where the conversation jumps: on another day, or after an hour or more. Point at a message, or tap it, to see when it was sent.
 - Marks along the right edge show where your messages, starred answers and open questions are in the loaded chat. Point at one to read the message and select it to go there. Phones leave them out.
 - Edits show their diffs with the work. Changes made through shell commands may have no recorded diff.

@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
 import { chatDiffLine, chatParts, chatText } from "../utils/chatData";
@@ -18,6 +18,7 @@ import { ChatFind, chatTime, revealMessage, timeJump, type ChatHit, type ChatJum
 import { ChatChanges, changesIn } from "./ChatChanges";
 import { ChatQuote } from "./ChatQuote";
 import { ChatWorking } from "./ChatWorking";
+import { ChatAgents, OpenAgent, type Subagent } from "./ChatAgents";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
 import { normalizeQueued, type QueuedMessage } from "./QueueCard";
 import { isQueueChord } from "../utils/fullscreenChord";
@@ -45,6 +46,8 @@ export type ChatItem =
       input?: unknown;
       output?: string;
       status: "running" | "done" | "error";
+      /** It sent out an agent: how to find that agent's conversation. */
+      sub?: string;
       durationMs?: number;
       diff?: { path: string; patch: string };
       views?: ChatViewLink[];
@@ -124,6 +127,10 @@ type Props = {
   pollMs?: number;
   /** Read from here instead: someone else's session, shown and never written to. */
   readFrom?: string;
+  /** What is read is a subagent's: its own prompts are another agent's. */
+  subagent?: boolean;
+  /** Tests: the subagents, without asking. */
+  initialAgents?: Subagent[];
 };
 
 type GroupedEntry =
@@ -538,6 +545,7 @@ const ToolRow = ({
   quiet?: boolean;
   onOpenView?: (s: string, n: string) => void;
 }) => {
+  const openAgent = useContext(OpenAgent);
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = solo || (userOpen ?? (!quiet && (live || !!tool.diff?.patch)));
   const patch = tool.diff?.patch;
@@ -554,6 +562,11 @@ const ToolRow = ({
           <span className="chat-tool-label" title={tool.label}>{tool.label}</span>
           {dur && <span className="chat-tool-dur">{dur}</span>}
           <span className="chat-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
+        </button>
+      )}
+      {tool.sub && openAgent && (
+        <button type="button" className="chat-agent-open" onClick={() => openAgent(tool.sub!, tool.label.replace(/^Agent: /, ""))}>
+          Read its conversation
         </button>
       )}
       {open && (
@@ -961,7 +974,9 @@ export const ChatView = ({
   onQueueOp,
   initial,
   pollMs = 1800,
-  readFrom
+  readFrom,
+  subagent = false,
+  initialAgents
 }: Props) => {
   const [snap, setSnap] = useState<ChatSnapshot | null>(initial ?? null);
   const [failed, setFailed] = useState(false);
@@ -980,7 +995,20 @@ export const ChatView = ({
   const [chosen, setChosen] = useState<ChatMode>(() => savedMode(visitKey));
   // Two columns need the room. Narrower, the line in the chat opens in place.
   const [wide, setWide] = useState(true);
-  const mode = chosen === "side" && !wide ? "mine" : chosen;
+  const mode = subagent ? "all" : chosen === "side" && !wide ? "mine" : chosen;
+  const [agentOpen, setAgentOpen] = useState<{ id: string; name: string } | null>(null);
+  const agentFrom = useRef<HTMLElement | null>(null);
+  const agentPanel = useRef<HTMLDivElement>(null);
+  const openAgent = useCallback((id: string, name: string) => {
+    agentFrom.current = document.activeElement as HTMLElement | null;
+    setAgentOpen({ id, name });
+  }, []);
+  const closeAgent = () => {
+    setAgentOpen(null);
+    agentFrom.current?.focus({ preventScroll: true });
+  };
+  useEffect(() => { if (agentOpen) agentPanel.current?.focus({ preventScroll: true }); }, [agentOpen]);
+  useEffect(() => setAgentOpen(null), [session]);
   const paneRef = useRef<HTMLDivElement>(null);
   const showBeside = useRef<((run?: string) => void) | null>(null);
   const [openRuns, setOpenRuns] = useState(() => new Set<string>());
@@ -1194,8 +1222,8 @@ export const ChatView = ({
 
   const entries = useMemo(() => mode === "all" ? items : conversation(items), [items, mode]);
   // With everything in order, agent chat is what My chat would fold away.
-  const theirs = useMemo(() => new Set(mode === "all"
-    ? conversation(items).flatMap((e) => e.kind === "run" ? e.items.map((it) => it.id) : []) : []), [items, mode]);
+  const theirs = useMemo(() => new Set(mode === "all" && !subagent
+    ? conversation(items).flatMap((e) => e.kind === "run" ? e.items.map((it) => it.id) : []) : []), [items, mode, subagent]);
   const grouped = useMemo(() => groupItems(entries, true, pausedAt), [entries, pausedAt]);
   const places = useMemo(() => mode === "side" ? placeRuns(entries) : [], [entries, mode]);
 
@@ -1869,6 +1897,7 @@ export const ChatView = ({
   const holds = canChooseDelivery && delivery === "done";
 
   return (
+    <OpenAgent.Provider value={readFrom ? null : openAgent}>
     <div
       ref={viewRef}
       style={{ "--chat-size": `${fontSize}px` } as CSSProperties}
@@ -1894,6 +1923,7 @@ export const ChatView = ({
     >
       {side && onResizeSide && <SideHandle label="Resize chat column" onResize={onResizeSide} />}
       <header className="chat-head">
+        {subagent && <button type="button" className="chat-term-btn chat-back" onClick={onClose} title="Back to the chat (Esc)">‹ Back</button>}
         <div className="chat-head-left">
           <div className="chat-session">
             {!inSession && <span className="chat-head-title" title={sessionLabel}>{sessionLabel}</span>}
@@ -1910,14 +1940,14 @@ export const ChatView = ({
         {question && <button type="button" className="chat-question" title="Go back to this question" onClick={goToQuestion}>
           <ChatIcon name="up" /><span>{question.text}</span>
         </button>}
-        <div className="chat-filter" role="radiogroup" aria-label="What to show">
+        {!subagent && <div className="chat-filter" role="radiogroup" aria-label="What to show">
           {([["all", "All", "Everything in order"],
             ["mine", readFrom ? "Main chat" : "My chat", "Agent chat folds to one line"],
             ...(wide ? [["side", "Side by side", "Agent chat in its own column"]] : [])] as [ChatMode, string, string][]).map(([m, label, title]) => (
             <button key={m} type="button" role="radio" aria-checked={mode === m} title={title}
                     onClick={() => selectMode(m)}>{label}</button>
           ))}
-        </div>
+        </div>}
         <div className="chat-find" ref={finder}>
           {!readFrom && <button type="button" className="chat-term-btn" aria-label="Chapters" title="Chapters from your prompts"
                   aria-haspopup="dialog" aria-expanded={finding === "chapters"} onClick={openChapters}>
@@ -1938,7 +1968,7 @@ export const ChatView = ({
             if (mode === "terminal") onOpenTerminal();
           }} />}
           {onToggleSide && !sheet && <SideToggle side={side} onToggle={onToggleSide} />}
-          {side && (
+          {side && !subagent && (
             <button type="button" className="views-close" aria-label="Close chat" onClick={onClose}>×</button>
           )}
         </div>
@@ -2137,6 +2167,7 @@ export const ChatView = ({
             </div>
           </div>
         )}
+        <ChatAgents key={session} session={session} busy={isWorking} active={active} onOpen={openAgent} initial={initialAgents} />
         {isWorking && <ChatWorking session={session} items={snap!.items} agent={agentBadge || "the agent"} onNote={setSendNote} onStopped={() => void load(true)} />}
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
         {!readFrom && snap && (failed || trouble) && (() => {
@@ -2226,6 +2257,13 @@ export const ChatView = ({
           </div>
         </div>
       </footer>}
+      {agentOpen && <div className="chat-sub" ref={agentPanel} tabIndex={-1} role="dialog" aria-label={`Subagent: ${agentOpen.name}`}
+        onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); closeAgent(); } }}>
+        <ChatView key={agentOpen.id} subagent session={"subagent:" + agentOpen.id} sessionLabel={agentOpen.name} fontSize={fontSize} placement="side" hidden={hidden}
+          readFrom={`/api/sessions/subagent?${new URLSearchParams({ name: session, id: agentOpen.id })}`} onOpenView={onOpenView}
+          onClose={closeAgent} onOpenTerminal={closeAgent} />
+      </div>}
     </div>
+    </OpenAgent.Provider>
   );
 };

@@ -194,6 +194,25 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         await delay(1500);
         await assert.rejects(fs.access(path.join(workDir, 'ran')));
 
+        // The agents its agent sent out, and one's own conversation, as Chat reads it.
+        const get = async (what, headers = userHeaders) => requestJson(state.port, secret, 'GET', `/api/sessions/${what}`, null, headers);
+        const named = `name=${encodeURIComponent(internalName)}`;
+        assert.deepEqual((await get(`subagents?${named}`)).data.agents, []);
+        const subDir = path.join(projDir, 'sess-chat-1', 'subagents');
+        await fs.mkdir(subDir, { recursive: true });
+        await fs.writeFile(path.join(subDir, 'agent-a1234567.meta.json'), JSON.stringify({ description: 'Count the pages', toolUseId: 'call_9' }));
+        await fs.writeFile(path.join(subDir, 'agent-a1234567.jsonl'), [
+            JSON.stringify({ type: 'user', uuid: 's1', timestamp: '2026-12-28T05:01:00Z', message: { role: 'user', content: 'How many pages?' } }),
+            JSON.stringify({ type: 'assistant', timestamp: '2026-12-28T05:01:02Z', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Forty.' }] } })
+        ].join('\n') + '\n');
+        const [sent] = (await get(`subagents?${named}`)).data.agents;
+        assert.deepEqual([sent.name, sent.state, sent.step], ['Count the pages', 'done', 'Forty.']);
+        const read = (await get(`subagent?${named}&id=call_9`)).data;
+        assert.deepEqual([read.displayName, read.phase, read.items.map((i) => i.text || i.markdown), read.items[0].origin], ['Count the pages', 'done', ['How many pages?', 'Forty.'], 'agent']);
+        assert.equal((await get(`subagent?${named}&id=${sent.id}&rev=${encodeURIComponent(read.rev)}`)).data.unchanged, true);
+        assert.equal((await get(`subagent?${named}&id=../sess-chat-1`)).status, 404);
+        for (const what of ['subagents', 'subagent']) assert.equal((await get(`${what}?${named}&id=call_9`, { 'X-Hop-Actor': 'agent' })).status, 403);
+
         // Antigravity's plain log cuts the middle out of a long answer. Chat
         // reads the whole one.
         const agyId = 'agy-conversation-1';

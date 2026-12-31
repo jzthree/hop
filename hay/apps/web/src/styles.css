@@ -9294,6 +9294,23 @@ a.session-badge:hover { text-decoration: underline; }
   overflow-y: auto;
   padding-bottom: 5px;
 }
+/* The agents this session's agent sent out: a line each, read by pressing it. */
+.chat-agent {
+  display: flex; align-items: center; gap: 8px; flex: none; min-height: 26px; padding: 3px 12px; border: 0;
+  background: none; color: var(--ink); font: var(--chat-secondary)/1.35 var(--font-sans); text-align: left; cursor: pointer;
+}
+.chat-agent:hover { background: var(--chat-hover); }
+.chat-agent-job { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.chat-agent-step { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-muted); }
+.chat-agent-open { margin: 0 8px 4px 23px; padding: 2px 0; border: 0; background: none; color: var(--accent); font: 500 13px/1.3 var(--font-sans); cursor: pointer; }
+.chat-agent-open:hover { text-decoration: underline; }
+/* On a phone the header's buttons show only their icons; this one is its word. */
+.chat-head .chat-back { order: -2; margin-right: auto; flex: none; width: auto; padding-inline: 8px; font-size: 13px; white-space: nowrap; }
+.chat-sub { position: absolute; inset: 0; z-index: 30; display: flex; background: var(--panel); outline: none; }
+.chat-sub .chat-head { display: flex; flex-wrap: nowrap; }
+.chat-sub .chat-head .chat-head-left { order: -1; flex: 1 1 0; min-width: 0; }
+.chat-sub .chat-head .chat-back { margin-right: 0; }
+.chat-sub > .chat-view { position: relative; inset: auto; flex: 1; min-width: 0; width: auto; height: auto; z-index: auto; border: 0; box-shadow: none; }
 .chat-queue-row {
   display: flex;
   align-items: center;
@@ -9521,7 +9538,7 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-shortcuts, .chat-marks { display: none; }
   .chat-worked { min-height: 34px; margin-block: -9px; }
   .chat-input, .chat-queue-edit textarea, .chat-find-field input { font-size: max(16px, var(--chat-size)); }
-  .chat-queue-btn, .chat-queue-head, .chat-copy, .chat-tool-head, .chat-activity-row { min-height: 34px; }
+  .chat-agent, .chat-agent-open, .chat-queue-btn, .chat-queue-head, .chat-copy, .chat-tool-head, .chat-activity-row { min-height: 34px; }
   .chat-copy, .chat-queue-btn { min-width: 34px; }
   .chat-filter button, .chat-delivery-mode button { min-height: 32px; }
   .chat-head-right > button, .chat-find > button, .chat-send-btn { min-height: 38px; }

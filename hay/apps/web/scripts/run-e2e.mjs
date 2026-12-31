@@ -173,6 +173,53 @@ const checkBeside = async (browser) => {
 
 // Words not sent yet stay in the box while the session's id is learned, while
 // hop restarts and leaves it off the list, and when it is renamed.
+// The subagents above the message box, and one's conversation over the chat.
+const checkSubagents = async (browser) => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.addInitScript(() => {
+    window.__HOP_SESSION__ = { room: "sub-test", name: "Reader", wsUrl: "/ws" };
+    sessionStorage.setItem("hop_ui_v1", JSON.stringify({ sideTab: "chat" }));
+  });
+  const chat = (items, phase) => ({ json: { ok: true, rev: "1", agent: "claude", phase, transcriptFound: true, totalItems: items.length, items, older: null, hasMore: false } });
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("rev") === "1") return route.fulfill({ json: { ok: true, rev: "1", unchanged: true } });
+    if (url.pathname === "/api/sessions/subagents") return route.fulfill({ json: { ok: true, agents: [
+      { id: "a1", name: "Check the notes", state: "running", startedAt: Date.now() - 90_000, at: Date.now(), step: "Read notes.md" }] } });
+    if (url.pathname === "/api/sessions/subagent") return route.fulfill(chat([
+      { id: "s1", kind: "user", at: 0, origin: "agent", by: "sub-test", text: "Read the notes" },
+      { id: "s2", kind: "assistant", at: 0, markdown: "Two notes " + url.searchParams.get("id") }], "working"));
+    if (url.pathname === "/api/sessions/chat") return route.fulfill(chat([
+      { id: "q", kind: "user", at: 0, text: "Check everything" },
+      { id: "t", kind: "tool", at: 0, name: "Agent", label: "Agent: Check the notes", status: "done", sub: "call_1" },
+      { id: "a", kind: "assistant", at: 0, markdown: "On it" }], "done"));
+    return route.fulfill({ json: { ok: true, sessions: [], items: [], partners: [], views: [] } });
+  });
+  await page.goto(baseUrl + "/s/sub-test/");
+  const line = page.locator(".chat-agent");
+  await line.waitFor();
+  await page.locator(".chat-input").first().fill("Unsent");
+  assert.match(await line.innerText(), /Check the notes[\s\S]*Read notes\.md[\s\S]*1m 3\ds/);
+  const panel = page.getByRole("dialog", { name: "Subagent: Check the notes" });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 720 });
+    await line.click();
+    await panel.getByText("Two notes a1").waitFor();
+    const back = panel.getByRole("button", { name: "Back" });
+    const at = await back.boundingBox(), all = await panel.boundingBox();
+    assert.ok(at.x - all.x < 40, "Back is at the left");
+    await back.click();
+    await panel.waitFor({ state: "detached" });
+  }
+  await page.locator('[data-work-id="t"] .chat-worked').click();
+  await page.getByRole("button", { name: "Read its conversation" }).click();
+  await panel.getByText("Two notes call_1").waitFor();
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".chat-input").inputValue(), "Unsent");
+  await page.close();
+};
+
 const checkDraft = async (browser) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   await page.addInitScript(() => {
@@ -341,7 +388,7 @@ const runE2E = async () => {
   const browser = await chromium.launch();
   try {
     await checkChat(browser);
-    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser), checkDraft(browser)]);
+    await Promise.all([...["My chat", "All", "Side by side"].map((mode) => checkEarlier(browser, mode)), checkBeside(browser), checkDraft(browser), checkSubagents(browser)]);
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const room = `e2e-${Date.now()}`;
     const page1 = await context.newPage();

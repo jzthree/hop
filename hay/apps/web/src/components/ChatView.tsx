@@ -585,7 +585,8 @@ const ToolRow = ({
   );
 };
 
-const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, work = NO_WORK, reveal, starred, onStar }: {
+const ReplyMessage = ({ stretch = false, item, agent = "Agent", aside = false, awaiting = false, onOpenView, onSectionJump, changes, work = NO_WORK, reveal, starred, onStar }: {
+  stretch?: boolean;
   /** The steps that led to this answer. Its heading opens them. */
   work?: WorkItem[];
   /** A search hit inside the work: open it to show it. */
@@ -618,7 +619,7 @@ const ReplyMessage = ({ item, agent = "Agent", aside = false, awaiting = false, 
   }, [item.markdown, item.progress]);
 
   return (
-    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "")} data-chat-id={item.id} data-work-id={work[0]?.id}>
+    <article ref={row} className={"chat-msg assistant" + (item.progress ? " progress" : "") + (aside ? " aside" : "") + (stretch ? " theirs" : "")} data-chat-id={item.id} data-work-id={work[0]?.id}>
       <div className={"chat-msg-meta" + (sections.length ? " with-sections" : "")}>
         <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
         {worked && <button type="button" className="chat-worked" aria-expanded={trail.open} onClick={() => trail.setOpen(!trail.open)}
@@ -723,7 +724,9 @@ const WorkSteps = ({ items, isLive, allSteps, onAllSteps, onOpenView }: {
   );
 };
 
-const ActivityCluster = ({ items, replyAt, isLive, reveal, onOpenView }: {
+const ActivityCluster = ({ stretch = false, items, replyAt, isLive, reveal, onOpenView }: {
+  /** Part of a stretch of agent chat, with everything shown in order. */
+  stretch?: boolean;
   items: WorkItem[];
   replyAt?: number;
   isLive: boolean;
@@ -743,7 +746,7 @@ const ActivityCluster = ({ items, replyAt, isLive, reveal, onOpenView }: {
   const soloTool = items.length === 1 && items[0].kind === "tool" ? items[0] : null;
 
   return (
-    <div className={"chat-activity st-" + status + (open ? " open" : " folded") + (isLive ? " live" : "")} data-chat-id={items[0]?.id}>
+    <div className={"chat-activity st-" + status + (open ? " open" : " folded") + (isLive ? " live" : "") + (stretch ? " theirs" : "")} data-chat-id={items[0]?.id}>
       <button
         type="button"
         className="chat-activity-row"
@@ -785,11 +788,12 @@ const SentFile = ({ path, url }: { path: string; url: string | null }) => {
     : <span className="chat-file" title={path}><ChatIcon name="file" /><span>{fileName(path)}</span></span>;
 };
 
-const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
+const UserMessage = ({ stretch, item, session, readOnly, expanded, onToggle }: {
   item: Extract<ChatItem, { kind: "user" }>;
   session: string;
   readOnly: boolean;
   expanded: boolean;
+  stretch: boolean;
   onToggle: () => void;
 }) => {
   const { author, tags, text: whole } = promptParts(item, readOnly);
@@ -799,7 +803,7 @@ const UserMessage = ({ item, session, readOnly, expanded, onToggle }: {
   const preview = useMemo(() => own ? "" : oneLinePreview(chatText(text), 320), [own, text]);
   // Another agent's words are context, not the thread: quieter, and they fold to one line.
   if (!own) return (
-    <article className={`chat-msg user aside origin-${item.origin && item.origin !== "you" ? item.origin : "agent"}`} data-chat-id={item.id}>
+    <article className={`chat-msg user aside origin-${item.origin && item.origin !== "you" ? item.origin : "agent"}${stretch ? " theirs" : ""}`} data-chat-id={item.id}>
       <button type="button" className="chat-aside-row" aria-expanded={expanded} onClick={onToggle}>
         <ChatIcon name="right" />
         <span className="chat-origin-tag">{author}</span>
@@ -1189,6 +1193,9 @@ export const ChatView = ({
   }, [snap?.items, optimistic]);
 
   const entries = useMemo(() => mode === "all" ? items : conversation(items), [items, mode]);
+  // With everything in order, agent chat is what My chat would fold away.
+  const theirs = useMemo(() => new Set(mode === "all"
+    ? conversation(items).flatMap((e) => e.kind === "run" ? e.items.map((it) => it.id) : []) : []), [items, mode]);
   const grouped = useMemo(() => groupItems(entries, true, pausedAt), [entries, pausedAt]);
   const places = useMemo(() => mode === "side" ? placeRuns(entries) : [], [entries, mode]);
 
@@ -1814,7 +1821,7 @@ export const ChatView = ({
           </AgentChatRow>;
         }
         // Answers to other agents are quieter.
-        const quiet = aside && (nested || mode === "all");
+        const quiet = nested ? aside : theirs.has(entry.kind === "activity" ? entry.id : entry.item.id);
         if (entry.kind === "activity") {
           const next = list[idx + 1];
           edits = [...edits, ...changesIn(entry.items)];
@@ -1824,20 +1831,20 @@ export const ChatView = ({
           return <ActivityCluster key={entry.id} items={entry.items}
             replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
             reveal={entry.items.some((it) => it.id === reveal) ? reveal : undefined}
-            isLive={liveHere} onOpenView={onOpenView} />;
+            stretch={!nested && quiet} isLive={liveHere} onOpenView={onOpenView} />;
         }
         const it = entry.item;
         const was = said;
         said = Math.max(said, it.at);
         if (it.kind === "user") {
-          const theirs = !personalPrompt(it);
+          const other = !personalPrompt(it);
           edits = [];
-          if (!it.report) aside = theirs;
+          if (!it.report) aside = other;
           // Another agent's words are open until folded: only thinking and
           // tool steps start folded.
-          const shut = theirs && "shut:" + it.id;
-          const jump = !nested && !theirs && timeJump(was, it.at);
-          return [jump && <div key={"at:" + it.id} className="chat-when">{jump}</div>, <UserMessage key={it.id} item={it} session={session} readOnly={!!readFrom}
+          const shut = other && "shut:" + it.id;
+          const jump = !nested && !other && timeJump(was, it.at);
+          return [jump && <div key={"at:" + it.id} className="chat-when">{jump}</div>, <UserMessage key={it.id} stretch={!nested && quiet} item={it} session={session} readOnly={!!readFrom}
             expanded={shut ? !expandedPrompts.has(shut) : expandedPrompts.has(it.id)}
             onToggle={() => togglePrompt(shut || it.id)} />];
         }
@@ -1846,7 +1853,7 @@ export const ChatView = ({
         // The answer that ends the work carries what the work changed.
         const after = list[idx + 1];
         const ends = !it.progress && !live && (!after || after.kind === "run" || (after.kind === "message" && after.item.kind === "user"));
-        return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet}
+        return <ReplyMessage key={it.id} item={it} agent={agentBadge || "Agent"} aside={quiet} stretch={!nested && quiet}
           awaiting={!readFrom && !nested && idx > lastOwn}
           work={work} reveal={work?.some((w) => w.id === reveal) ? reveal : undefined}
           changes={ends && edits.length ? edits : undefined}
@@ -1855,7 +1862,7 @@ export const ChatView = ({
       });
     };
     return render;
-  }, [today, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
+  }, [today, theirs, grouped, mode, reveal, readFrom, session, expandedPrompts, togglePrompt, openRuns, toggleRun, agentBadge, onOpenView, updatePosition, starIds, toggleStar]);
   const rows = useMemo(() => renderEntries(grouped, tailIsLiveActivity), [renderEntries, grouped, tailIsLiveActivity]);
   const runLive = tailIsLiveActivity && lastEntry?.kind === "run";
 

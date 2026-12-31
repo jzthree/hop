@@ -8829,6 +8829,20 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-msg.user.aside + .chat-activity { margin-left: 22px; }
 .chat-msg.user.aside + .chat-activity.folded + .chat-msg.assistant { margin-top: 0; }
 .chat-msg.assistant.aside .chat-assistant-body { color: color-mix(in srgb, var(--ink) 78%, var(--ink-muted)); }
+/* With everything in order, a stretch of agent chat is one block: set in,
+   smaller, and held together by a line down its side. */
+.chat-feed { --set-in: 30px; }
+.chat-feed > .theirs { position: relative; margin-left: var(--set-in); font-size: var(--chat-secondary); }
+.chat-feed > .chat-activity.theirs.theirs { margin-left: calc(var(--set-in) + 22px); }
+.chat-feed > .theirs::after {
+  content: ""; position: absolute; left: calc(var(--rail, 0px) - var(--set-in) / 2); top: 0; bottom: 0; width: 3px;
+  background: color-mix(in srgb, var(--ink) 16%, var(--panel)); pointer-events: none;
+}
+.chat-feed > .chat-activity.theirs { --rail: -22px; }
+.chat-feed > .theirs + .theirs::after { top: -20px; }
+.chat-feed > :not(.theirs) + .theirs { margin-top: 12px; }
+.chat-feed > .theirs + :not(.theirs, .origin-you) { margin-top: 16px; }
+.theirs :is(.chat-assistant-body, .chat-user-text) { font-size: var(--chat-secondary); }
 .chat-msg > .chat-fold-btn { align-self: flex-start; margin-top: 2px; }
 .chat-earlier-steps { align-self: flex-start; margin: 0; padding: 5px 0; }
 /* The opening line of an answer, and a question it leaves for the reader. */
@@ -9467,6 +9481,7 @@ a.session-badge:hover { text-decoration: underline; }
 }
 @container chat (max-width: 620px) {
   .chat-marks { display: none; }
+  .chat-feed { --set-in: 16px; }
   .chat-msg.assistant > .with-sections { gap: 5px; }
   .chat-msg.assistant > .with-sections > .chat-time { position: absolute; bottom: 100%; right: 0; }
   .chat-feed { --chat-inset: 14px; padding-bottom: 18px; }

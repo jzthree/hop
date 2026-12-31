@@ -102,6 +102,17 @@ describe("All, My chat and Side by side", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("sets apart in All exactly what My chat folds away", () => {
+    const { container } = render(chat([...start, ...activity, { kind: "user", at: 124000, id: "q2", text: "Carry on" },
+      { kind: "assistant", at: 125000, id: "a2", markdown: "On it." }]));
+    const rows = () => [...container.querySelectorAll<HTMLElement>(".chat-feed > [data-chat-id]")];
+    const mine = rows().map((el) => el.dataset.chatId);
+    expect(container.querySelector(".theirs")).toBeNull();
+    fireEvent.click(radio("All"));
+    expect(rows().filter((el) => !el.matches(".theirs")).map((el) => el.dataset.chatId)).toEqual(mine);
+    expect(rows().length).toBeGreaterThan(mine.length);
+  });
+
   it("resizes the pane from its edge, remembers the width and resets it on a double click", () => {
     stored = { hop_chat_timeline: "side" };
     const first = render(chat([...start, ...activity]));

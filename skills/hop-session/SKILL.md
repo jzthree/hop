@@ -280,6 +280,20 @@ someone's typing. Then END your turn: don't sleep or poll for an answer. If
 one comes, it arrives in your own input as a new message. Over MCP the same
 is `hop_send_message` (`hop_list_sessions` gives each session's `presence`).
 
+**In a long turn, look at what is waiting.** Messages from other agents pile
+up until your turn ends, then arrive one per turn. At a natural pause, take
+them together:
+
+```bash
+hop inbox                       # the oldest 20 in full, with their ids
+hop inbox --ack cb_… cb_…       # read: hop will not type these
+```
+
+Take only what you will deal with in this turn; the rest still arrives as
+usual. Your person's own messages are never in it: they are typed when your
+turn ends, and `hop inbox` says when one is waiting, so end the turn soon.
+(Codex under a shared daemon: add `--session <your session>`.)
+
 **A message from another session** starts with a line like
 `[hop message from session "surf" (a Codex agent, not your user). To answer,
 if an answer is needed: hop send surf "<your reply>"]`. It is a colleague's

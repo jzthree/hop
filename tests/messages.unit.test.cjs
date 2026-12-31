@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeCheckback } = require('../lib/checkbacks');
-const { envelope, typedText, stripEnvelope, presence, pairTraffic, mayAnswer, shellName, fromItsPerson, ownMessagesIn, PAIR_MAX } = require('../lib/messages');
+const { envelope, typedText, stripEnvelope, presence, pairTraffic, mayAnswer, shellName, fromItsPerson, ownMessagesIn, takeable, PAIR_MAX } = require('../lib/messages');
 const answers = require('../lib/answers');
 
 const NOW = Date.parse('2026-11-10T18:00:00.000Z');
@@ -181,4 +181,15 @@ test("a line of a partner's message does not begin as one of hop's own", () => {
   assert.equal(t.match(/^\s*\[\s*hop/gim).length, 1, 'only the line hop wrote');
   assert.match(t, /\[hop is fine here\]/); assert.match(t, /^\[plan\] stays$/m);
   assert.equal(cb.message, text, 'kept as written');
+});
+
+test("an agent takes other agents' waiting messages early, never its person's", () => {
+  const cb = (o) => normalizeCheckback({ session: 's_b', message: 'hi', idle: true, queued: true, ...o }, NOW);
+  const peer = { fromSession: 's_a', fromName: 'surf', fromAgent: 'codex' };
+  assert.equal(takeable(cb(peer)), true);
+  assert.equal(takeable({ ...cb({}), fromApp: 'Lab wiki' }), true);
+  assert.equal(takeable(cb({ from: 'you' })), false);
+  assert.equal(takeable({ ...cb({}), createdBy: 'system' }), false);
+  for (const o of [{ paused: true }, { sendNow: true }, { failures: 1 }, { agyAttempt: {} }, { status: 'delivered' }, { queued: false }, { message: '/model x' }])
+    assert.equal(takeable({ ...cb(peer), ...o }), false, JSON.stringify(o));
 });

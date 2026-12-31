@@ -2707,6 +2707,69 @@ test('linked machine messages retain sender and queue status without recording p
   assert.equal((await api('GET', '/api/messages', null, agentHeaders)).status, 403);
 });
 
+test('hop inbox: a busy agent reads and takes what other agents have waiting', async () => {
+  const { execFile } = require('node:child_process');
+  const until = async (fn, ms, what) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { const v = await fn(); if (v) return v; await delay(250); }
+    throw new Error(`timed out waiting for ${what}`);
+  };
+  const dirs = {};
+  for (const name of ['inboxfrom', 'inboxto']) {
+    const dir = dirs[name] = path.join(tempDir, name);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'fake.js'), FAKE_CLAUDE);
+    const term = await requestJson(state.port, state.sessionSecret, 'POST', '/api/terminals', { name, cwd: dir, startup: `node ${path.join(dir, 'fake.js')} ${dir}`, autoStart: true }, userHeaders);
+    await requestJson(state.port, state.sessionSecret, 'POST', `/api/terminals/${term.data.id}/resize`, { cols: 400, rows: 30 }, userHeaders);
+  }
+  const dir = dirs.inboxto;
+  await until(async () => { try { return (await fs.readFile(path.join(dir, 'box.txt'), 'utf8')) === ''; } catch { return false; } }, 15000, 'the fake agent to draw');
+  const sessions = (await requestJson(state.port, state.sessionSecret, 'GET', '/api/sessions')).data.sessions;
+  const id = (name) => sessions.find((s) => s.displayName === name).internalName;
+  const A = id('inboxfrom'), B = id('inboxto');
+  const stamp = (kind, at) => fs.writeFile(path.join(hopHome, 'claude-sessions', `${B}.${kind}`), JSON.stringify({ sessionId: 'inbox-conv', agent: 'claude', at: new Date(at).toISOString() }));
+  await fs.mkdir(path.join(hopHome, 'claude-sessions'), { recursive: true });
+  await stamp('turn', Date.now() - 60_000);
+  await fs.writeFile(path.join(dir, 'BUSY'), '1');
+  await stamp('prompt', Date.now());
+  await delay(600);
+  const send = async (text, more) => {
+    const r = await requestJson(state.port, state.sessionSecret, 'POST', '/api/sessions/send', { internalName: B, text, mode: 'queue', agentOnly: true, ...more }, userHeaders);
+    assert.equal(r.data.status, 'queued', JSON.stringify(r.data));
+    return r.data.id;
+  };
+  const one = await send('first finding', { fromSession: A });
+  const two = await send('second finding', { fromSession: A });
+  const three = await send('third finding', { fromSession: A });
+  const mine = await send('and from me', { from: 'you' });
+  const env = { ...daemonEnv, HOP_SESSION: B };
+  delete env.CLAUDECODE; delete env.CLAUDE_CODE_SESSION_ID;
+  const hop = (...args) => new Promise((resolve) => execFile(process.execPath, [path.join(__dirname, '..', 'hop'), 'inbox', ...args],
+    { env, timeout: 60000 }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: (stdout + stderr).replace(/\x1b\[[0-9;]*m/g, '') })));
+
+  const read = await hop();
+  assert.equal(read.code, 0, read.out);
+  assert.match(read.out, /hop message from session "inboxfrom"[^\n]*first finding[\s\S]*second finding[\s\S]*third finding/);
+  assert.ok(!read.out.includes('and from me'), "its person's words are not shown here");
+  assert.match(read.out, /3 of 3 waiting/);
+  assert.match(read.out, /1 from your person is waiting too/);
+
+  const took = await hop('--ack', one, two, mine);
+  assert.match(took.out, /Taken: 2\..*Still waiting: 1\./);
+  assert.match(took.out, new RegExp(`Not taken.*${mine}`));
+  const again = await hop('--ack', one);
+  assert.equal(again.code, 1, 'taken once');
+  const log = JSON.parse(await fs.readFile(path.join(hopHome, 'messages.json'), 'utf8')).messages;
+  assert.deepEqual([one, two, three].map((x) => log.find((m) => m.id === x).status), ['delivered', 'delivered', 'waiting']);
+
+  // The turn ends: only what was not taken is typed.
+  await fs.rm(path.join(dir, 'BUSY'));
+  await stamp('turn', Date.now() + 1000);
+  const got = async () => { try { return await fs.readFile(path.join(dir, 'got.log'), 'utf8'); } catch { return ''; } };
+  await until(async () => { const g = await got(); return g.includes('third finding') && g.includes('and from me'); }, 40000, 'the rest to be typed');
+  assert.ok(!/first finding|second finding/.test(await got()), 'what was taken is not typed');
+});
+
 test('hop send: a message from another session says who sent it, and the answer finds its way back', async () => {
   const { execFile } = require('node:child_process');
   const mk = async (name) => {

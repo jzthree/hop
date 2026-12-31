@@ -12335,6 +12335,8 @@ function traceDeliveryEnd(cb) {
 }
 async function deliverIntoAgent(cb, entry, phase, opts = {}) {
     if (deliveriesInFlight.has(cb.id)) return { ok: false, quiet: true };
+    // Taken from the inbox, or cancelled, while this delivery was being prepared.
+    if (cb.status === 'delivered' || cb.status === 'cancelled') return { ok: false, quiet: true };
     if (!takeDeliveryLock(cb.session, cb.id)) return { ok: false, quiet: true };
     // Typed while a turn runs: a forced check-back, or one into a Codex goal
     // run (opts.intoGoalRun: the sweep's call, see checkbacks.goalRunDue).
@@ -15651,6 +15653,9 @@ function isProcessAlive(pid) {
 // place under the host), not by the inherited HOP_SESSION alone; see
 // lib/session-identity.js. Cached: the tree does not change mid-command.
 let callerSessionMemo = null;
+// A busy machine takes seconds over one `ps`. Given up on, the answer fell back
+// to the inherited HOP_SESSION, and a fork's message went out under another name.
+const PS_TIMEOUT_MS = 10_000;
 function readProcForIdentity(pid) {
     try {
         if (process.platform === 'linux') {
@@ -15668,14 +15673,14 @@ function readProcForIdentity(pid) {
             } catch (e) { /* not ours */ }
             return { ppid, command, session, keeperSock };
         }
-        const line = execFileSync('ps', ['-ww', '-o', 'ppid=,command=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).trim();
+        const line = execFileSync('ps', ['-ww', '-o', 'ppid=,command=', '-p', String(pid)], { encoding: 'utf8', timeout: PS_TIMEOUT_MS }).trim();
         if (!line) return null;
         const m = /^\s*(\d+)\s+(.*)$/s.exec(line);
         if (!m) return null;
         let session = null;
         let keeperSock = null;
         try {
-            const envLine = execFileSync('ps', ['-Eww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
+            const envLine = execFileSync('ps', ['-Eww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: PS_TIMEOUT_MS });
             session = sessionFromEnvLine(envLine, m[2]);
             if (isPtyKeeper(m[2])) keeperSock = envFromLine(envLine, m[2], 'HOP_PTY_KEEPER_SOCK');
         } catch (e) { /* no env access */ }
@@ -23234,6 +23239,43 @@ happens until someone clicks it.
             });
             return;
         }
+        // hop inbox: what other agents have waiting for a session, for its own
+        // agent to read while it works, and to take by id. A message taken
+        // counts as delivered and is not typed.
+        if (parsedUrl.pathname === '/api/sessions/inbox' && (req.method === 'GET' || req.method === 'POST')) {
+            const reply = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+            const waitingFor = (name) => {
+                const session = typeof name === 'string' && name ? resolveSessionInternalName(name, name) : null;
+                if (!session) return null;
+                const mine = loadCheckbacks().items.filter((c) => c.session === session && c.queued && c.status === 'pending' && !(c.fromPartner && dropIfPartnerClosed(c)));
+                return { session, mine, open: mine.filter((c) => messages.takeable(c) && !deliveriesInFlight.has(c.id)) };
+            };
+            if (req.method === 'GET') {
+                const w = waitingFor(parsedUrl.query.name);
+                if (!w) return reply(404, { error: 'No such session' });
+                const limit = Math.max(1, Math.min(100, Math.floor(Number(parsedUrl.query.limit)) || 20));
+                return reply(200, {
+                    messages: w.open.slice(0, limit).map((c) => ({ id: c.id, at: c.createdAt, text: messages.typedText(c) })),
+                    waiting: w.open.length, fromPerson: w.mine.filter((c) => messages.fromItsPerson(c)).length
+                });
+            }
+            let body = '';
+            req.on('data', chunk => body += chunk);
+            req.on('end', () => {
+                try {
+                    const { name, ids } = JSON.parse(body || '{}');
+                    const w = waitingFor(name);
+                    if (!w) return reply(404, { error: 'No such session' });
+                    if (!Array.isArray(ids) || !ids.length || ids.length > 100) return reply(400, { error: 'Say which messages, by id' });
+                    const now = Date.now(), want = new Set(ids.map(String));
+                    const taken = w.open.filter((c) => want.has(c.id));
+                    for (const c of taken) Object.assign(c, checkbacks.afterDelivery(c, now), { inbox: true });
+                    if (taken.length) { saveCheckbacks(); syncMessageLog(); log(`[inbox] ${getSessionDisplayName(w.session) || w.session} took ${taken.length} waiting message(s)`, DIM); }
+                    reply(200, { ok: true, taken: taken.map((c) => c.id), left: w.open.length - taken.length });
+                } catch (e) { reply(400, { error: 'Invalid request body' }); }
+            });
+            return;
+        }
         // A queued message: send it now / change it / try a failed one again.
         const queueOp = parsedUrl.pathname.match(/^\/api\/queue\/(now|edit|retry)$/);
         if (queueOp && req.method === 'POST') {
@@ -26672,6 +26714,7 @@ const HELP_SECTIONS = [
         `hop claude-hook status|remove   Check or remove the hook`,
         `hop send <session> "msg"   Message another session's agent: now if it is free, else when its turn ends`,
         `hop who [--all]            The sessions there are to message, and whether each is free or busy`,
+        `hop inbox                  What other agents have waiting for this session; --ack <id> … takes them without ending your turn`,
         `hop checkback ...          Type a message into a session later: --in 30m, --at 15:00, --every 2h, --when-idle, --when-file, --when-cmd`,
         `hop agent-skill install   Install Hop orchestration instructions for Claude, Codex and Antigravity`,
         `hop agent-skill status|remove   Check or remove the skills`,
@@ -28417,6 +28460,52 @@ async function main() {
         if (d.status === 'not-agent') { log(`${to} runs no agent (a plain shell): nothing sent.`, YELLOW); process.exit(1); }
         log(d.error || `Could not send (HTTP ${r?.status})`, RED);
         process.exit(1);
+    }
+
+    // hop inbox — what other agents have waiting for this session, read and
+    // taken in one go while its turn still runs.
+    if (process.argv[2] === 'inbox') {
+        const argv = process.argv.slice(3);
+        if (argv.includes('--help') || argv.includes('-h')) {
+            log('Usage: hop inbox [--limit 20]           What other agents have sent this session and hop has not typed yet, oldest first', YELLOW);
+            log('       hop inbox --ack <id> [<id> …]    These are read: hop will not type them', YELLOW);
+            log('Take only what you will deal with. The rest is typed when your turn ends, and so is everything your person sends.', DIM);
+            process.exit(0);
+        }
+        const valueOf = (name) => { const i = argv.indexOf(name); return i !== -1 ? argv[i + 1] || null : null; };
+        const state = isServerRunning();
+        if (!state) { log('Hop is not running.', YELLOW); process.exit(1); }
+        const named = valueOf('--session'), here = callerSession();
+        let session = here.ok ? here.session : null;
+        if (named) {
+            const list = await fetchSessionList(state).catch(() => null);
+            const hit = (list?.sessions || []).find((x) => x.internalName === named || x.displayName === named || x.name === named);
+            if (!hit) { log(`No session "${named}".`, RED); process.exit(1); }
+            // Another session's messages are for the agent there.
+            if (here.ok && here.via === 'ancestry' && hit.internalName !== here.session) { log(`This terminal is not session "${named}": a session takes only its own messages. Drop --session.`, RED); process.exit(1); }
+            session = hit.internalName;
+        }
+        if (!session) { callerSessionOrExplain('hop inbox'); process.exit(1); }
+        const again = named ? ` --session ${messages.shellName(named)}` : '';
+        const at = argv.indexOf('--ack');
+        if (at !== -1) {
+            const ids = argv.filter((a) => /^cb_/.test(a));
+            if (!ids.length) { log('Say which: hop inbox --ack <id> [<id> …]', YELLOW); process.exit(1); }
+            const d = (await callLocalApi(state, '/api/sessions/inbox', 'POST', { name: session, ids }))?.data || {};
+            if (!d.ok) { log(d.error || 'Could not take them', RED); process.exit(1); }
+            const missed = ids.filter((id) => !d.taken.includes(id));
+            if (d.taken.length) log(`Taken: ${d.taken.length}. hop will not type ${d.taken.length === 1 ? 'it' : 'them'}. Still waiting: ${d.left}.`, GREEN);
+            if (missed.length) log(`Not taken (already typed or being typed, or not yours to take): ${missed.join(' ')}`, YELLOW);
+            process.exit(missed.length && !d.taken.length ? 1 : 0);
+        }
+        const limit = Number(valueOf('--limit')) || 20;
+        const d = (await callLocalApi(state, `/api/sessions/inbox?name=${encodeURIComponent(session)}&limit=${limit}`, 'GET'))?.data || {};
+        if (!Array.isArray(d.messages)) { log(d.error || 'Could not read the inbox', RED); process.exit(1); }
+        for (const m of d.messages) console.log(`--- ${m.id} · ${new Date(m.at).toLocaleString()}\n${m.text}\n`);
+        if (!d.messages.length) log('No messages from other agents are waiting.', DIM);
+        else log(`${d.messages.length} of ${d.waiting} waiting. Once you have read them: hop inbox${again} --ack ${d.messages.map((m) => m.id).join(' ')}`, DIM);
+        if (d.fromPerson) log(`${d.fromPerson} from your person ${d.fromPerson === 1 ? 'is' : 'are'} waiting too: typed when your turn ends, so end it soon.`, YELLOW);
+        process.exit(0);
     }
 
     // hop who — the sessions there are to message, and whether each is free:

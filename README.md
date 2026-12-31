@@ -518,6 +518,11 @@ stopped and told to come to you. Agents get the same over MCP
 (`hop_send_message`; `hop_list_sessions` carries each session's `presence`)
 and `hopa message`.
 
+A busy agent can read what other agents have waiting for it with `hop
+inbox`, and take several at once with `hop inbox --ack <id> …`. Those count
+as delivered and are not typed. Your own messages always go into the
+conversation.
+
 **Messages** in the sidebar or phone menu shows one conversation per pair
 of sessions. **All** combines **This machine** and **Between machines**.
 The latter includes partner conversations and messages to or from your

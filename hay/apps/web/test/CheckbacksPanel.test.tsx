@@ -4,9 +4,11 @@ import { CheckbacksPanel } from "../src/components/CheckbacksPanel";
 import { addDays } from "../src/utils/calendar";
 
 beforeEach(() => {
+  // Noon: "in a minute" is still today. At 23:59 it is not.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date().setHours(12, 0, 0, 0) });
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items: [], automations: [] }) })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("CheckbacksPanel", () => {
   it("as a session's tab: no backdrop, takes the keyboard, Esc goes back", async () => {

@@ -93,8 +93,8 @@ function constSource(name) {
 }
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {} }) {
-  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [] };
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {}, movedAt = {} }) {
+  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [], held: [] };
   const state = { autoSwitch, excluded: [], actions: [], keepLast: [] };
   const soon = { n: 0 }; // sweeps asked for ahead of the next tick
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
@@ -148,6 +148,8 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     listAllSessionEntriesRuntimeFirst: async () => ({ entries }),
     agentPhaseFieldsForAll: async (list) => new Map(list.map((e) => [e.internalName, { agentPhase: working.includes(e.internalName) ? 'working' : 'idle' }])),
     sessionLimitStop: (name) => stops[name] || null,
+    readClaudeSessionMeta: (name) => ({ accountAt: movedAt[name] }),
+    noteHeldQuota: (agent, dir) => calls.held.push(dir),
     agySessionLimitStop: async (name) => stops[name] || null,
     attachTerminalApiClient: async (name) => ({ id: name, adapter: {} }),
     sendTerminalInput: async (client, key) => calls.typed.push([client.id, key]),
@@ -190,6 +192,20 @@ test('a session stopped at its limit is moved to the account with room and told 
   // The record keeps it from being acted on again at once.
   await env.sweep();
   assert.equal(env.calls.moves.length, 1);
+});
+
+test('a dated notice marks the login it came from as out, never the one its session was moved to since', async () => {
+  const day = new Date(Date.now() + 5 * 86400_000);
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][day.getMonth()];
+  const stop = { at: Date.now() - 60_000, text: `You've hit your usage limit. Try again at ${month} ${day.getDate()}th, ${day.getFullYear()} 8:17 PM.` };
+  const held = async (movedAt) => {
+    const env = sweepEnv({ entries: [live('s_1')], stops: { s_1: stop }, movedAt: { s_1: movedAt }, accounts: [account('a', FULL), account('b', ROOMY)] });
+    await env.sweep();
+    return env.calls.held;
+  };
+  assert.deepEqual(await held(undefined), ['a']);
+  assert.deepEqual(await held(stop.at - 3600_000), ['a'], 'it ran out here');
+  assert.deepEqual(await held(stop.at + 30_000), [], 'moved here after the notice');
 });
 
 test('with the rotation off nothing is read and nothing moves', async () => {

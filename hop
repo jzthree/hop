@@ -8735,9 +8735,13 @@ async function runAccountSweep() {
                 }
             }
             // A limit its notice dates (whatever the meters show): its login is
-            // out until then. After the check above: a notice left on the
-            // screen from before a move is not the new account's.
-            if (!stop.signedOut && !stop.error) {
+            // out until then. A notice from before the session moved here is
+            // its old account's: the conversation still ends on it until the
+            // agent answers again. (Read as the new one's, three moves in
+            // twenty seconds marked every login with room as out for days,
+            // and the next session had nowhere to go, 2026-12-31.)
+            const movedAt = Number(readClaudeSessionMeta(entry.internalName)?.accountAt) || 0;
+            if (!stop.signedOut && !stop.error && !(Number(stop.at) < movedAt)) {
                 const until = agentUsage.stopResetsAt(stop);
                 if (until) noteHeldQuota(entry.agent, dir, until, stop.text);
             }

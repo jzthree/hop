@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { attachScrollFlywheel } from "../utils/scrollFlywheel";
+import { attachTouchScroll } from "../utils/touchScroll";
 import { installTerminalCopy } from "../utils/terminalCopy";
 import { darkTerminalTheme, lightTerminalTheme, madeFor } from "../utils/terminalThemes";
 import { Prose } from "../utils/prose";
@@ -88,6 +89,8 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
     const removeScroll = !preview && attachScrollFlywheel(host.current, () => termRef.current, {
       linesPerNotch: 4, lineHeightPx: () => (term.options.fontSize || fontSize) * 1.3
     });
+    // And by a finger, which xterm leaves to its host.
+    const removeTouch = !preview && attachTouchScroll(box.current, () => termRef.current, () => (term.options.fontSize || fontSize) * 1.3);
     // The session's size follows this window as it does for a session of
     // one's own: what fits here is told to their hop, which decides (whoever
     // types there has the size). Opening it and clicking in it ask for it.
@@ -175,6 +178,7 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
     return () => {
       stop.abort(); asking?.abort(); window.clearTimeout(settled); shown.removeEventListener("pointerup", click); ro?.disconnect(); window.clearTimeout(looked);
       if (removeScroll) removeScroll();
+      if (removeTouch) removeTouch();
       if (removeCopy) removeCopy();
       term.dispose(); termRef.current = null;
     };

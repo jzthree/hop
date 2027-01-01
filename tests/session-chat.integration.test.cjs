@@ -149,6 +149,7 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         const pageUrl = `/api/sessions/chat?name=${encodeURIComponent(internalName)}&limit=1`;
         const latest = await requestJson(state.port, secret, 'GET', pageUrl, null, userHeaders);
         assert.equal(latest.data.items.length, 1);
+        assert.equal(latest.data.turnStart, 'waiting');
         assert.ok(latest.data.older);
         const historyUrl = pageUrl + '&before=' + encodeURIComponent(latest.data.older);
         const earlier = await requestJson(state.port, secret, 'GET', historyUrl, null, userHeaders);
@@ -203,6 +204,18 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         assert.deepEqual(more.items.map((it) => it.text), ['One more']);
         assert.equal(more.stars, undefined);
         assert.deepEqual((await search('limit=5')).items, [...base.items, ...more.items]);
+
+        // Both live and historical pages can start in the middle of a check-back.
+        const rows = [
+            ['assistant', 'Here is another.'], ['user', '[hop check-back] Run tests'],
+            ['assistant', 'Checking the result.'], ['assistant', 'Tests passed.']
+        ].map(([role, content], i) => JSON.stringify({ type: role, uuid: 'page-' + i, message: {
+            role, content: role === 'user' ? content : [{ type: 'text', text: content }]
+        } }));
+        await fs.appendFile(transcriptFile, rows.join('\n') + '\n');
+        const tail = await search('limit=1');
+        assert.equal(tail.turnStart, 'agent');
+        assert.equal((await search('limit=1&before=' + encodeURIComponent(tail.older))).turnStart, 'agent');
 
         // Claude's conversation is filed here and only the shell runs: it ended.
         // Chat says so, and what is written is held, never run by the shell.

@@ -70,6 +70,8 @@ export type ChatSnapshot = {
   items: ChatItem[];
   totalItems: number;
   hasMore: boolean;
+  /** Just before items[0]. An interrupted turn still owes the person a reply. */
+  turnStart?: "agent" | "waiting" | "interrupted";
   older?: string | null;
   pendingAsk: PendingAsk | null;
   /** Reading further back, apart from the live end. `later`: where the page after this starts. */
@@ -1218,14 +1220,14 @@ export const ChatView = ({
           setSnap((prev) => {
             // Poll only the live tail. Keep older pages and the line under
             // the reader even when that tail advances mid-scroll.
-            if (prev?.past && !leaving) return { ...d, items: prev.items, older: prev.older, hasMore: prev.hasMore, past: prev.past };
+            if (prev?.past && !leaving) return { ...d, items: prev.items, turnStart: prev.turnStart, older: prev.older, hasMore: prev.hasMore, past: prev.past };
             if (leaving) return d;
             if (!keep || !prev?.items.length || !d.items?.length || prev.session !== d.session) return d;
             const start = prev.items.findIndex((it) => it.id === d.items[0].id);
             if (start <= 0) return d;
             const same = start + d.items.length === prev.items.length && d.items.every((it, i) => prev.items[start + i] === it);
             return { ...d, items: same ? prev.items : [...prev.items.slice(0, start), ...d.items],
-              older: prev.older, hasMore: prev.hasMore };
+              turnStart: prev.turnStart, older: prev.older, hasMore: prev.hasMore };
           });
           setOptimistic((prev) => !prev.length ? prev : prev.filter((o) => !d.items?.some((it) => it.kind === "user" && it.text.trim() === o.text.trim() && it.at >= o.at - 15_000)));
           const serverQ = Array.isArray(d.queued) ? d.queued : null;
@@ -1302,10 +1304,11 @@ export const ChatView = ({
       : base;
   }, [snap?.items, snap?.waiting, optimistic]);
 
-  const entries = useMemo(() => mode === "all" ? items : conversation(items), [items, mode]);
+  const turnStart = snap?.turnStart;
+  const entries = useMemo(() => mode === "all" ? items : conversation(items, turnStart), [items, mode, turnStart]);
   // With everything in order, agent chat is what My chat would fold away.
   const theirs = useMemo(() => new Set(mode === "all" && !subagent
-    ? conversation(items).flatMap((e) => e.kind === "run" ? e.items.map((it) => it.id) : []) : []), [items, mode, subagent]);
+    ? conversation(items, turnStart).flatMap((e) => e.kind === "run" ? e.items.map((it) => it.id) : []) : []), [items, mode, subagent, turnStart]);
   const grouped = useMemo(() => groupItems(entries, true, pausedAt), [entries, pausedAt]);
   const places = useMemo(() => mode === "side" ? placeRuns(entries) : [], [entries, mode]);
 
@@ -1496,7 +1499,8 @@ export const ChatView = ({
         if (!current || current.older !== snap.older) return current;
         const ids = new Set(current.items.map((it) => it.id));
         const items = [...page.items.filter((it) => !ids.has(it.id)), ...current.items];
-        return { ...current, items, older: page.older, hasMore: !!page.older };
+        return { ...current, items, turnStart: items.length > current.items.length ? page.turnStart : current.turnStart,
+          older: page.older, hasMore: !!page.older };
       });
       setEarlier("ready");
     } catch {
@@ -1513,7 +1517,7 @@ export const ChatView = ({
   const page = async (params: Record<string, string>) => {
     const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, ...params })}`, { cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));
-    const d = await res.json() as { items: ChatItem[]; older?: string | null; later?: string | null };
+    const d = await res.json() as Pick<ChatSnapshot, "items" | "turnStart" | "older"> & { later?: string | null };
     if (!Array.isArray(d.items)) throw new Error();
     return { ...d, items: settled(d.items) };
   };
@@ -1531,7 +1535,7 @@ export const ChatView = ({
       leavingPast.current = false;
       setPausedAt(item.id);
       setSnap((current) => current && { ...current, items: [...back.items, ...on.items.filter((it) => !ids.has(it.id))],
-        older: back.older ?? null, hasMore: !!back.older, past: on.later ? { later: on.later } : undefined });
+        turnStart: back.turnStart, older: back.older ?? null, hasMore: !!back.older, past: on.later ? { later: on.later } : undefined });
       hasHistory.current = true;
       setEarlier("ready");
       setAwaited({ item, query });

@@ -176,15 +176,38 @@ describe("All, My chat and Side by side", () => {
     }
   });
 
+  it("keeps a check-back that started on the previous page together in all three modes", () => {
+    render(chat(activity.slice(1), "demo", { turnStart: "agent" }));
+    expect(button(/Agent chat/)).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Still waiting.")).toBeNull();
+    fireEvent.click(radio("Side by side"));
+    expect(feed().queryByText("Still waiting.")).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Agent chat" })).toHaveTextContent("Still waiting.");
+    fireEvent.click(radio("All"));
+    expect(screen.getByText("Still waiting.").closest(".theirs")).toBeTruthy();
+  });
+
+  it("keeps questions and the first reply owed to a person across a page boundary", () => {
+    const ask: ChatItem = { kind: "assistant", at: 14000, id: "ask", markdown: "Do you want to retry?" };
+    const ids = (items: ChatItem[], turnStart: ChatSnapshot["turnStart"]) =>
+      conversation(items, turnStart).map((x) => x.kind === "run" ? "run" : x.id);
+    expect(ids([activity[4], start[1], ask], "agent")).toEqual(["run", "ask"]);
+    expect(ids([activity[4], start[1]], "interrupted")).toEqual(["run", "a"]);
+    expect(ids([activity[0], activity[4], start[1]], "waiting")).toEqual(["run", "a"]);
+    expect(ids([start[1]], undefined)).toEqual(["a"]);
+  });
+
   it("seeks the last conversation behind a page of automatic work, with a three-page limit", async () => {
     let page = 0;
     const get = vi.fn(async () => ({ ok: true, json: () => ({
-      items: ++page === 4 ? start : [{ ...activity[0], id: "t" + page }], older: "p" + page
+      items: ++page === 4 ? start : [{ ...activity[2], id: "s" + page }, { ...activity[0], id: "t" + page }],
+      turnStart: page === 4 ? undefined : "agent", older: "p" + page
     }) }));
     vi.stubGlobal("fetch", get);
     render(chat(activity, "demo", { hasMore: true, older: "p0" }));
     await waitFor(() => expect(button(/Agent chat/)).toHaveTextContent("6 messages"));
     expect(get).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText("Still waiting.")).toBeNull();
     fireEvent.click(button("Load earlier messages"));
     await screen.findByText("I’ll watch the builds.");
     expect(get).toHaveBeenCalledTimes(4);

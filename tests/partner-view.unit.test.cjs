@@ -14,7 +14,7 @@ function hop(over = {}) {
         find: (p, n) => (t.open && p === 'ada' && n === 'orbit' ? 's_1' : null),
         screen: async () => ({ data: `\x1bchello ${KEY}`, offset: 10, cols: t.cols, rows: 24 }),
         output: async (s, since) => ({ data: t.out.slice(Math.max(0, since - 10)), offset: 10 + t.out.length, reset: false, cols: t.cols, rows: 24 }),
-        chat: async () => ({ transcriptFound: true, totalItems: 3, items: [
+        chat: async () => ({ transcriptFound: true, totalItems: 3, turnStart: 'agent', items: [
             { id: 'a', kind: 'user', at: 1, text: `use ${KEY}`, origin: 'you' },
             { id: 'b', kind: 'tool', at: 2, name: 'Bash', label: 'Run env', status: 'done', input: { password: 'hunter2hunter2', command: 'env' }, output: `API_KEY=${KEY}` },
             { id: 'c', kind: 'assistant', at: 3, markdown: 'done', views: [{ session: 's_1', name: 'plot.html', href: '/view/s_1/plot.html' }, { session: 's_2', name: 'private.html', href: 'x' }] }] }),
@@ -52,6 +52,7 @@ test('the terminal: whole first, then what is printed as it comes, whole again w
 test('the conversation comes as here, with keys hidden and only its own pages linked', async () => {
     const { reader } = hop();
     const d = await reader.read('ada', 'orbit', 'chat', { limit: 100 });
+    assert.equal(d.turnStart, 'agent');
     const text = JSON.stringify(d);
     assert.ok(!text.includes(KEY)); assert.ok(!text.includes('hunter2')); assert.ok(!text.includes('private.html'));
     assert.deepEqual(d.items.map((x) => x.kind), ['user', 'tool', 'assistant']);
@@ -84,8 +85,9 @@ test('keys, tokens and passwords are hidden; ordinary words are not', () => {
 });
 
 test('what another hop says is cut to plain shapes', async () => {
-    const reader = createReader({ dir: os.tmpdir(), call: async () => ({ status: 200, body: { items: [null, 5, { kind: 'script', id: 1 }, { kind: 'assistant', id: 'x', markdown: { a: 1 }, views: 'no' }], phase: 'odd' } }) });
+    const reader = createReader({ dir: os.tmpdir(), call: async () => ({ status: 200, body: { items: [null, 5, { kind: 'script', id: 1 }, { kind: 'assistant', id: 'x', markdown: { a: 1 }, views: 'no' }], phase: 'odd', turnStart: 'odd' } }) });
     const d = await reader.read('ada', 'o', 'chat');
+    assert.equal(d.turnStart, undefined);
     assert.deepEqual(d.items, [{ id: 'x', at: 0, kind: 'assistant', markdown: '' }]); assert.equal(d.phase, null);
     await assert.rejects(reader.read('ada', 'o', 'constructor'), /Not something/);
 });

@@ -1,4 +1,4 @@
-import type { ChatItem, ChatViewLink } from "../components/ChatView";
+import type { ChatItem, ChatSnapshot, ChatViewLink } from "../components/ChatView";
 import { chatText } from "./chatData";
 import { replyParts } from "./chatReply";
 
@@ -49,10 +49,11 @@ export const addressed = ({ markdown }: Answer) => {
 
 // The transcript has origins on prompts, but no reply-to IDs. Keep the
 // first answer after a personal prompt even if a timer interrupts the turn.
-// At a page boundary, wait for a known origin before folding anything.
-export const conversation = (items: ChatItem[]) => {
+// If neither the page nor its leading turn has a known origin, stay visible.
+export const conversation = (items: ChatItem[], turnStart?: ChatSnapshot["turnStart"]) => {
   const out: (ChatItem | AgentRun)[] = [];
-  let background = false, waiting = false;
+  let background = turnStart === "agent" || turnStart === "interrupted";
+  let waiting = turnStart === "waiting" || turnStart === "interrupted";
   const aside = (item: ChatItem) => {
     const last = out[out.length - 1];
     if (last?.kind === "run") last.items.push(item);

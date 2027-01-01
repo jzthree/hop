@@ -21119,7 +21119,7 @@ happens until someone clicks it.
                     const expired = page.expired || !page.transcriptFound;
                     res.writeHead(expired ? 409 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify(expired ? { error: 'This conversation changed. Refresh to load its history.' } :
-                        { ok: true, items: page.items, older: page.older, hasMore: page.hasMore }));
+                        { ok: true, items: page.items, turnStart: page.turnStart, older: page.older, hasMore: page.hasMore }));
                     return;
                 }
                 if (typeof parsedUrl.query.after === 'string') {
@@ -21172,6 +21172,7 @@ happens until someone clicks it.
                     rev: stateSig,
                     transcriptFound: fullData.transcriptFound,
                     items: fullData.items || [],
+                    turnStart: fullData.turnStart,
                     ...(fullData.page ? { page: fullData.page } : {}),
                     ...(fullData.shared ? { shared: fullData.shared } : {}),
                     totalItems: fullData.totalItems || 0,

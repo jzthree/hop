@@ -407,6 +407,36 @@ test('older pages keep each prompt once across byte boundaries and concurrent ap
     }
 });
 
+test('a page starting mid-turn carries its origin across item, byte and live update boundaries', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-turn-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'transcript.jsonl');
+    const line = (step_index, type, content, extra = {}) => JSON.stringify({ step_index, type, content, ...extra }) + '\n';
+    const prompt = line(1, 'USER_INPUT', '[hop check-back] Check the build');
+    const reply = line(2, 'PLANNER_RESPONSE', 'Build finished.', { thinking: 'Inspect the log' });
+    const read = (opts = {}) => chat.readSessionChat(file, { agent: 'antigravity', limit: 2, ...opts });
+    fs.writeFileSync(file, prompt + reply);
+    const maxBytes = Buffer.byteLength(reply);
+    assert.equal(read({ maxBytes }).turnStart, 'agent');
+    assert.equal(read({ maxBytes, from: Buffer.byteLength(prompt) }).turnStart, undefined);
+
+    const page = read({ reuse: '1' });
+    assert.deepEqual(page.items.map((x) => x.kind), ['thinking', 'assistant']);
+    assert.equal(page.turnStart, 'agent');
+    assert.equal(read({ before: page.older }).turnStart, undefined);
+
+    fs.appendFileSync(file, line(3, 'USER_INPUT', 'What changed?'));
+    const next = read({ reuse: page.page });
+    assert.deepEqual(next.shared, { start: 1, count: 1 });
+    assert.equal(next.turnStart, 'agent'); // applies to the reused reply, before the new prompt
+    fs.appendFileSync(file, line(4, 'USER_INPUT', '[hop check-back] Check again') +
+        line(5, 'PLANNER_RESPONSE', 'One test passed.', { thinking: 'Looking again' }));
+    assert.equal(read().turnStart, 'interrupted');
+    assert.equal(read({ limit: 3 }).turnStart, 'waiting');
+    fs.appendFileSync(file, line(6, 'PLANNER_RESPONSE', 'All tests passed.'));
+    assert.equal(read({ limit: 1 }).turnStart, undefined);
+});
+
 test('chat attributes tagged check-backs to automation and keeps the original text', () => {
     const text = '[hop check-back] [build-watch] Read the test results';
     const message = chat.parseTranscriptLines([JSON.stringify({ type: 'USER_INPUT', content: text })]).items[0];

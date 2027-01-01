@@ -107,6 +107,7 @@ test('a session row reads each agent record once and the next row sees a changed
     let claude = null, agy = null;
     const api = functions(['sessionAgentFields', 'sessionAgentKind', 'sessionAgentSource', 'modelTranscript', 'sessionAgentModel', 'sessionAgentHome'], {
         getRuntimeSessionMetadata: () => null,
+        pluginRecordIsCurrent: () => null, agents: require('../lib/agents'),
         agyRecordIsCurrent: () => { hits.agy++; return agy; },
         readClaudeSessionRecord: () => { hits.claude++; return claude; },
         readTurnInfo: () => ({ sessionId: 'turn-' + ++hits.turn, agent: 'codex' }),

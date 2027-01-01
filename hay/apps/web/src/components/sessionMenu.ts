@@ -1,3 +1,4 @@
+import { agentsOffered } from "../utils/agents";
 import type { MenuItem } from "./ContextMenu";
 import * as actions from "../utils/sessionActions";
 import type { AgentHomes } from "../utils/switcherModel";
@@ -18,7 +19,7 @@ export type MenuSession = actions.ActionTarget & {
   folderId?: string | null;
   cwd?: string;
   machine?: string;
-  agent?: "claude" | "codex" | "antigravity" | null;
+  agent?: string | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
   views?: { count?: number } | null;
   checkbacks?: number;
@@ -110,9 +111,9 @@ export const sessionMenuItems = (s: MenuSession, d: SessionMenuDeps): MenuItem[]
   items.push(sep);
   items.push({ label: "Fork session", onSelect: () => { void actions.forkSession(ctx, s); } });
   if (terminal) {
-    items.push({ label: "Continue in", items: actions.AGENT_TARGETS.map((target): MenuItem => ({
-      label: `${s.agent === target ? "Fresh " : ""}${actions.agentName(target)}…`,
-      onSelect: () => { void actions.forkSession(ctx, s, target); }
+    items.push({ label: "Continue in", items: agentsOffered().map((a): MenuItem => ({
+      label: `${s.agent === a.id ? "Fresh " : ""}${a.name}…`,
+      onSelect: () => { void actions.forkSession(ctx, s, a.id); }
     })) });
     // The desktop apps hop can hand a conversation to: Claude's and Codex's.
     if (s.agent === "claude" || s.agent === "codex") {

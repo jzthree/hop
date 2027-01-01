@@ -1,3 +1,4 @@
+import { agentsOffered } from "../utils/agents";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { installTerminalLinks } from "../utils/terminalLinks";
 import { pauseCoveredTerminal } from "../utils/terminalPaint";
@@ -123,7 +124,7 @@ export const SecondaryPane = ({
     // Plain drag selects in Claude/Codex/Antigravity panes even when they track
     // the mouse; the wheel still reaches them. See utils/dragSelect.ts.
     const uninstallDragSelect = installDragSelect(term as never, hostRef.current, () =>
-      /^(claude|codex|antigravity|agy)$/i.test(procLabelRef.current || "") || bufferLooksLikeClaude(term as never));
+      agentsOffered().some((a) => [a.id, a.command].includes((procLabelRef.current || "").toLowerCase())) || bufferLooksLikeClaude(term as never));
     termRef.current = term;
     let lastOutputAt = 0;
     const detachWheel = attachScrollFlywheel(hostRef.current, () => termRef.current, {

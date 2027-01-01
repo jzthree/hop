@@ -1,3 +1,4 @@
+import { agentInfo, agentName, useAgents } from "../utils/agents";
 import { SessionOwners } from "./SessionOwners";
 import { PartnerPreview } from "./PartnerLook";
 import { partnerSessionMenuItems } from "./sessionMenu";
@@ -1993,7 +1994,8 @@ export const SessionSwitcher = ({
   }, [sessions]);
   // What a new session boots into: a plain shell, or straight into an agent.
   // Maps to the create API's `startup` command.
-  const [createType, setCreateType] = useState<"terminal" | "claude" | "codex" | "antigravity">("terminal");
+  const [createType, setCreateType] = useState("terminal"); // or an agent's id
+  const agentsToOffer = useAgents();
   // The agents' logins on the host (one per config root). Fetched when the
   // wall opens; labels and pickers appear only where there is a choice.
   const [agentHomes, setAgentHomes] = useState<AgentHomes>({ claude: [], codex: [] });
@@ -2008,14 +2010,14 @@ export const SessionSwitcher = ({
     (agent === "claude" || agent === "codex" ? agentHomes[agent] : agent === "antigravity" ? agentHomes.antigravity || [] : []);
   // The account a NEW agent session starts in; "" = the agent's default.
   const [createHome, setCreateHome] = useState("");
-  const startupFor = (t: "terminal" | "claude" | "codex" | "antigravity") => (t === "claude" ? "claude" : t === "codex" ? "codex" : t === "antigravity" ? "agy" : "");
+  const startupFor = (t: string) => agentInfo(t)?.command || "";
   // Rendered by BOTH create forms. submitCreate has always sent createType, but
   // only the top-bar form let you set it, so creating a session inside a folder
   // silently produced whatever was last chosen — a plain terminal by default,
   // with no way to ask for claude or codex from the ＋ on a folder.
   const createTypePicker = () => (
     <div className="switcher-create-type" role="radiogroup" aria-label="Session type">
-      {(["terminal", "claude", "codex", "antigravity"] as const).map((t) => (
+      {["terminal", ...agentsToOffer.map((a) => a.id)].map((t) => (
         <button
           key={t}
           type="button"
@@ -2023,12 +2025,12 @@ export const SessionSwitcher = ({
           aria-checked={createType === t}
           className={"create-type" + (createType === t ? " on" : "")}
           onClick={() => setCreateType(t)}
-        >{t === "terminal" ? "Terminal" : t === "claude" ? "Claude" : t === "codex" ? "Codex" : "Antigravity"}</button>
+        >{t === "terminal" ? "Terminal" : agentName(t)}</button>
       ))}
       {createType !== "terminal" && homesFor(createType).length > 1 && (
         <select
           className="create-account"
-          aria-label={`${createType === "claude" ? "Claude" : createType === "codex" ? "Codex" : "Antigravity"} account`}
+          aria-label={`${agentName(createType)} account`}
           title="Which login this session runs as (its config directory)"
           value={createHome}
           onChange={(e) => setCreateHome(e.target.value)}
@@ -2989,7 +2991,7 @@ export const SessionSwitcher = ({
   const switchAccount = (s: SwitcherSession, home: AgentHome) => { setSheet(null); return actions.switchAccount(actionCtx, s, home); };
   const handOffToApp = (s: SwitcherSession, app: "codex" | "claude") => { setSheet(null); return actions.handOffToApp(actionCtx, s, app); };
   const takeFromCodexApp = (s: SwitcherSession) => { setSheet(null); return actions.takeFromCodexApp(actionCtx, s); };
-  const forkSession = async (s: SwitcherSession, target?: actions.AgentTarget) => {
+  const forkSession = async (s: SwitcherSession, target?: string) => {
     setSheet(null);
     const made = await actions.forkSession(actionCtx, s, target);
     // The new session belongs beside its source: the daemon files it in
@@ -4285,7 +4287,7 @@ export const SessionSwitcher = ({
               // the agent there (mid-turn: stopped first, and told to continue).
               <>
                 <div className="switcher-sheet-note">
-                  Run {sheetSession.displayName} as another {sheetSession.agent === "codex" ? "Codex" : sheetSession.agent === "antigravity" ? "Antigravity" : "Claude"} account.
+                  Run {sheetSession.displayName} as another {agentName(sheetSession.agent || "claude")} account.
                   The conversation comes along; the agent restarts.
                 </div>
                 {homesFor(sheetSession.agent).map((h) => {
@@ -4370,10 +4372,10 @@ export const SessionSwitcher = ({
                     context-heavy history. Offered for every terminal — the
                     daemon knows what a restored session runs better than the
                     process name here. */}
-                {sheetSession.type !== "port" && actions.AGENT_TARGETS.map((target) => (
-                  <button key={target} type="button" onClick={() => { void forkSession(sheetSession, target); }}>
-                    {appLabel(sheetSession) === target ? "Continue in fresh " : "Continue in "}
-                    {actions.agentName(target)}…
+                {sheetSession.type !== "port" && agentsToOffer.map((a) => (
+                  <button key={a.id} type="button" onClick={() => { void forkSession(sheetSession, a.id); }}>
+                    {appLabel(sheetSession) === a.id ? "Continue in fresh " : "Continue in "}
+                    {a.name}…
                   </button>
                 ))}
                 {(appLabel(sheetSession) === "codex" || appLabel(sheetSession) === "claude") && (

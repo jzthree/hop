@@ -1,3 +1,4 @@
+import { agentName } from "../utils/agents";
 import React, { memo, MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
 import { menuIsOpen } from "./ContextMenu";
@@ -201,8 +202,6 @@ export const filterOf = (item: { name: string; kind?: string }): Exclude<ViewFil
   return "docs";
 };
 const FILTERS: Array<[ViewFilter, string]> = [["all", "All"], ["unread", "Unread"], ["figures", "Figures"], ["docs", "Docs"], ["pages", "Pages"], ["live", "Live"]];
-
-const AGENT_NAME: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 
 /** The day a result belongs to, as a notebook would head it. */
 export const dayLabel = (mtimeSec: number, now = Date.now()): string => {
@@ -522,7 +521,7 @@ export const ViewsPanel = ({ session, item, found: foundId, sessions = [], place
   const threadOf = (i: ViewItem) => (i.kind === "found" ? undefined : threads[`${i.session}/${i.name}`]);
   const agentOf = (i: ViewItem): string | null => {
     const a = senders[i.session]?.agent;
-    return a ? AGENT_NAME[a] || a : null;
+    return a ? agentName(a) : null;
   };
 
   const revRef = useRef<string | null>(null);

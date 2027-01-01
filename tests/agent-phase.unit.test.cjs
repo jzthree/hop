@@ -89,7 +89,7 @@ test('Chat checks the screen before it says an agent is working', async () => {
   let screen = '', reads = 0, promptAt = 0, active = Date.now() - 1000;
   const chatStatus = require('node:vm').runInNewContext(code, {
     Date, Map, Number, agentPhase, screenSaysWorking, stripAnsiForSearch: (t) => t, askOf: () => null, readRoomComposer: () => null,
-    sessionChat: { pendingChatAsk: async () => null }, accountSwitches: new Map(), isShellProcName: (p) => p === 'zsh', relaunchedAt: new Map(), RELAUNCH_SETTLE_MS: 0,
+    sessionChat: { pendingChatAsk: async () => null }, accountSwitches: new Map(), agents: require('../lib/agents'), isShellProcName: (p) => p === 'zsh', relaunchedAt: new Map(), RELAUNCH_SETTLE_MS: 0,
     sessionLimitStop: (id) => id === 'limited' && { at: 1 }, sessionSignInStop: () => null, sessionSignedOutStop: () => null, getEffectiveSessionConfig: () => null,
     readSessionActivity: () => ({ turnAt: Date.now() - 60_000, promptAt }),
     readComposerScreen: async () => { reads++; return { data: screen }; }

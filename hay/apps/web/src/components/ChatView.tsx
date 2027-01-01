@@ -1,3 +1,4 @@
+import { agentName } from "../utils/agents";
 import { Fragment, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { numericColumns } from "../utils/markdown";
 import { CodeBlock, proseBlocks } from "../utils/prose";
@@ -144,12 +145,6 @@ type GroupedEntry =
   | { kind: "message"; item: Extract<ChatItem, { kind: "user" | "assistant" }> }
   | AgentRun
   | { kind: "activity"; id: string; items: WorkItem[] };
-
-const AGENT_LABEL: Record<string, string> = {
-  claude: "Claude",
-  codex: "Codex",
-  antigravity: "Antigravity"
-};
 
 const icons = {
   right: "M9 5l7 7-7 7",
@@ -1889,7 +1884,7 @@ export const ChatView = ({
     void submit(canChooseDelivery && (e.metaKey || e.ctrlKey) ? "now" : undefined);
   };
 
-  const agentBadge = snap?.agent ? (AGENT_LABEL[snap.agent] || snap.agent) : null;
+  const agentBadge = snap?.agent ? agentName(snap.agent) : null;
   const machine = snap?.machine || (session.includes("~") ? session.split("~")[0] : null);
   const side = placement === "side";
   const sheet = placement === "sheet";

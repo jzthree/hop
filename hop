@@ -45,7 +45,8 @@ const accountMove = require('./lib/account-move');
 // a page that sees its terminal end asks here (/api/sessions/account-switch)
 // before calling the session ended; the relaunched terminal says it too.
 const accountSwitches = new Map();
-const AGENT_TITLE = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+const agents = require('./lib/agents');
+const AGENT_TITLE = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', ...Object.fromEntries(agents.all.map((a) => [a.id, a.title])) };
 const codexHelpers = require('./lib/codex-helpers');
 const agyAccounts = require('./lib/agy-accounts');
 const agyDelivery = require('./lib/agy-delivery');
@@ -2774,8 +2775,7 @@ function detectAgentKindFromCommandToken(token) {
     if (base.startsWith('codex') || raw.includes('openai/codex')) return 'codex';
     if (base === 'agy' || base.startsWith('antigravity') || raw.includes('/antigravity')) return 'antigravity';
     if (base.startsWith('gemini') || raw.includes('/gemini')) return 'gemini';
-    if (base.startsWith('opencode') || raw.includes('/opencode')) return 'opencode';
-    return null;
+    return agents.byProgram(base)?.id || null;
 }
 
 function extractCommandMetadata(line) {
@@ -6858,6 +6858,7 @@ async function chatTrouble(entry) {
         }
         return look.stop && !look.stop.answered ? { kind: 'limit' } : null;
     }
+    if (agents.get(entry.agent)) return null;
     if (sessionLimitStop(id, entry.agent)) return { kind: 'limit' };
     if (entry.agent === 'claude' ? sessionSignedOutStop(id) : sessionSignInStop(id)) return { kind: 'signedOut' };
     return null;
@@ -6971,7 +6972,7 @@ function readTurnSessionId(internalName) {
 function readTurnInfo(internalName) {
     const t = readTurnRecord(internalName);
     if (typeof t?.sessionId !== 'string' || !t.sessionId) return null;
-    return { sessionId: t.sessionId, agent: t.agent === 'codex' || t.agent === 'antigravity' ? t.agent : 'claude' };
+    return { sessionId: t.sessionId, agent: agents.isKnown(t.agent) ? t.agent : 'claude' };
 }
 
 // ---- Antigravity CLI (`agy`) ---------------------------------------------
@@ -6990,9 +6991,27 @@ const AGY_BIN = process.env.HOP_AGY_BIN || 'agy';
 // folder from HOP_AGY_HOME (lib/agy-accounts.js).
 const AGY_LAUNCHER = path.join(__dirname, 'scripts', 'agy-account');
 // The same for the CLIs a fork or a Continue-in starts.
-const AGENT_BIN = { claude: process.env.HOP_CLAUDE_BIN || 'claude', codex: process.env.HOP_CODEX_BIN || 'codex', antigravity: AGY_BIN };
+const AGENT_BIN = { claude: process.env.HOP_CLAUDE_BIN || 'claude', codex: process.env.HOP_CODEX_BIN || 'codex', antigravity: AGY_BIN, ...Object.fromEntries(agents.all.map((a) => [a.id, agents.binOf(a)])) };
 // The agent CLIs a conversation can be continued in (/api/sessions/fork).
-const FORK_TARGETS = ['claude', 'codex', 'antigravity'];
+const FORK_TARGETS = ['claude', 'codex', 'antigravity', ...agents.ids()];
+// The agents of lib/agents/ file their conversation in <session>.agent
+// (scripts/agent-hook.js). Current unless another agent ran here since.
+function pluginRecord(internalName) {
+    if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
+    try { return agents.validRecord(readHookRecord(internalName, 'agent')); } catch (e) { return null; }
+}
+function pluginRecordIsCurrent(internalName) {
+    const rec = pluginRecord(internalName);
+    if (!rec) return null;
+    const at = Date.parse(rec.updatedAt || 0);
+    const turn = readTurnRecord(internalName);
+    if (turn?.agent === 'codex' && Date.parse(turn.at || 0) > at) return null;
+    return [readClaudeSessionRecord(internalName), readAgyRecord(internalName)].some((r) => r && Date.parse(r.updatedAt || 0) > at) ? null : rec;
+}
+/** Their hooks, put in place on first use: without them a session cannot come back. */
+function installPluginHook(agent) {
+    try { if (!agent.hook.installed()) agent.hook.install(); } catch (e) { log(`[agents] ${agent.title} hook: ${e.message}`, YELLOW); }
+}
 function readAgyRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return null;
     try {
@@ -7008,7 +7027,7 @@ function agyRecordIsCurrent(internalName) {
     // app's `agy acp`) is not the room's conversation.
     if (agy.launchCmd && agyHook.notInteractive(agy.launchCmd)) return null;
     const claude = readClaudeSessionRecord(internalName);
-    if (claude && Date.parse(claude.updatedAt || 0) > Date.parse(agy.updatedAt || 0)) return null;
+    if ([claude, pluginRecord(internalName)].some((r) => r && Date.parse(r.updatedAt || 0) > Date.parse(agy.updatedAt || 0))) return null;
     return agy;
 }
 /** The flags of the agy launch worth keeping on a resume (permissions, mode, model, effort). */
@@ -7334,7 +7353,7 @@ function agentBinary(agent) {
 function warmAgentBinaries() {
     if (!agentBinCache) agentBinCache = {};
     const usual = [path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', path.join(HOME_DIR, 'shell-integration', 'bin')];
-    for (const agent of ['claude', 'codex', 'agy']) {
+    for (const agent of ['claude', 'codex', 'agy', ...agents.all.map((a) => a.command)]) {
         if (agentBinCache[agent] && !agentBinCache[agent].warming) continue;
         // Where it usually is, at once (a few stat calls): the login shell's
         // answer, which can take seconds, replaces it when it comes.
@@ -9480,8 +9499,23 @@ function modelTranscript(id, lookup) {
     return file;
 }
 
+// The model an agent's transcript names, looked up again once a minute at
+// most, and only when the file has grown.
+const pluginModels = new Map(); // file → { size, model, at }
+function pluginModel(rec) {
+    const file = agents.get(rec.agent).transcript(rec);
+    const size = file ? fs.statSync(file, { throwIfNoEntry: false })?.size || 0 : 0;
+    if (!size) return null;
+    const had = pluginModels.get(file);
+    if (had && (had.size === size || Date.now() - had.at < 60_000)) return had.model;
+    const model = sessionChat.readSessionChat(file, { agent: rec.agent, limit: 1 }).model || had?.model || null;
+    if (pluginModels.size > 500) pluginModels.clear();
+    pluginModels.set(file, { size, model, at: Date.now() });
+    return model;
+}
 function sessionAgentModel(internalName, source) {
     const { agent } = source;
+    if (source.plugin) return source.plugin.model || pluginModel(source.plugin);
     try {
         if (agent === 'claude') {
             const rec = source.claude;
@@ -9569,6 +9603,11 @@ function sessionAgentKind(internalName, foregroundProcess) {
 }
 
 function sessionAgentSource(internalName, foregroundProcess = getRuntimeSessionMetadata(internalName)?.foregroundProcess) {
+    const plugin = pluginRecordIsCurrent(internalName);
+    if (plugin) return { agent: plugin.agent, plugin };
+    // (Running, and its hook has said nothing yet.)
+    const running = agents.byProgram(foregroundProcess);
+    if (running) return { agent: running.id };
     const agy = agyRecordIsCurrent(internalName);
     // agy files its conversation only with the first prompt (its SessionStart
     // fires then), so a freshly started agy is known by its process until
@@ -9952,7 +9991,8 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
     // An Antigravity conversation, when agy is what last ran
     // here (its record is newer than any claude one).
     const agyRec = agyRecordIsCurrent(source);
-    const cwd = [agyRec?.cwd, rec?.cwd, meta?.cwd, config.cwd].find(plausibleCwd) || undefined;
+    const plugin = pluginRecordIsCurrent(source);
+    const cwd = [plugin?.cwd, agyRec?.cwd, rec?.cwd, meta?.cwd, config.cwd].find(plausibleCwd) || undefined;
 
     // What the source is running: a claude conversation (the
     // SessionStart record), codex (its Stop hook's turn file
@@ -9969,7 +10009,7 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
     const runsCodex = !!codexId || !!codexAppId
         || /codex/i.test(String(config.foregroundProcess || ''))
         || /codex/i.test(String(getRuntimeSessionMetadata(source)?.foregroundProcess || ''));
-    const sourceKind = agyRec ? 'antigravity' : rec ? 'claude' : runsCodex ? 'codex' : 'shell';
+    const sourceKind = plugin ? plugin.agent : agyRec ? 'antigravity' : rec ? 'claude' : runsCodex ? 'codex' : 'shell';
     const asked = typeof target === 'string' && target.trim() ? target.trim().toLowerCase() : null;
     const wantTarget = asked === 'agy' ? 'antigravity' : asked;
     if (wantTarget && !FORK_TARGETS.includes(wantTarget)) {
@@ -9991,7 +10031,7 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
         || (!wantTarget && sourceKind === 'antigravity');
     const receiver = wantTarget || sourceKind;
     if (handoff && sourceKind === 'shell') {
-        return { status: 400, body: { error: 'This session has no claude, codex or antigravity conversation to hand off' } };
+        return { status: 400, body: { error: 'This session has no agent conversation to hand off' } };
     }
     const codexRollout = sourceKind === 'codex'
         // The app thread itself, not hop's fork of it: a fork's
@@ -10023,7 +10063,8 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
     let extract = null;
     const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
     if (handoff) {
-        const transcript = sourceKind === 'claude' ? resolveClaudeTranscriptPath(rec)
+        const transcript = plugin ? agents.get(plugin.agent).transcript(plugin)
+            : sourceKind === 'claude' ? resolveClaudeTranscriptPath(rec)
             : sourceKind === 'antigravity' ? trajectoryExtract.antigravityTranscript(agyRec.sessionId, { recorded: agyRec.transcriptPath, dataDir: AGY_DATA_DIR })
             : codexRollout;
         if (!transcript) {
@@ -10033,7 +10074,7 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
         // a fraction of Claude's, and a document it cannot finish
         // reading is worse than a shorter one it can.
         const maxChars = receiver === 'codex' ? 400000 : 800000;
-        const result = await trajectoryExtract.extractConversation(transcript, { tool: sourceKind, maxChars, cwd: sourceKind === 'antigravity' ? (agyRec.cwd || cwd) : undefined });
+        const result = await trajectoryExtract.extractConversation(transcript, { tool: sourceKind, maxChars, cwd: plugin ? cwd : sourceKind === 'antigravity' ? (agyRec.cwd || cwd) : undefined });
         // Staged where uploads for the new session live: the
         // one per-session directory that already exists for
         // "a file this session is meant to read".
@@ -10052,12 +10093,18 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
             // Restore, recover and working/done need hop's hooks in agy's config.
             try { installAgyHook(); } catch (e) { /* the fork still starts */ }
             command = [agyWordFor(null), ...flags, '-i', shq(prompt)].join(' ');
+        } else if (agents.get(receiver)) {
+            installPluginHook(agents.get(receiver));
+            command = agents.get(receiver).start(prompt, AGENT_BIN[receiver]);
         } else {
             const launcher = receiver === 'claude' && rec ? (rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude) : AGENT_BIN[receiver];
             command = `${launcher} ${shq(prompt)}`;
         }
         kind = 'handoff';
         extract = { path: extractPath, bytes, turns: result.turns, totalTurns: result.totalTurns };
+    } else if (plugin) {
+        command = agents.get(plugin.agent).fork(plugin, AGENT_BIN[plugin.agent]);
+        kind = plugin.agent;
     } else if (rec) {
         const base = rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude;
         command = base + ' --resume ' + rec.sessionId + ' --fork-session';
@@ -10417,7 +10464,7 @@ function listClaudeSessionRecords() {
 // session is not resurrected by `hop restore`.
 function removeClaudeSessionRecord(internalName) {
     if (!internalName || !SESSION_NAME_RE.test(internalName)) return;
-    for (const ext of ['.json', '.turn', '.meta', '.agy', '.answer']) {
+    for (const ext of ['.json', '.turn', '.meta', '.agy', '.agent', '.answer']) {
         try { fs.unlinkSync(path.join(CLAUDE_SESSIONS_DIR, `${internalName}${ext}`)); } catch (e) { /* best effort */ }
     }
 }
@@ -11277,7 +11324,7 @@ async function composerStillHolds(internalName, message) {
 //    there typed and unsent — and tries again later.
 // The agents whose input box hop can read, and so type into safely (only an
 // empty one), verify, and take its own text back out of.
-const BOX_AGENTS = new Set(['claude', 'codex', 'antigravity']);
+const BOX_AGENTS = new Set(['claude', 'codex', 'antigravity', ...agents.ids()]);
 // agy's first-run welcome. An account folder agy had not opened before
 // showed it to the first session moved there ("Welcome to Antigravity CLI!
 // Choose your color scheme: … [Next] ↑/↓ Navigate · enter Confirm"), and the
@@ -11790,6 +11837,12 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         // would drop a real letter. Its box hint is grey, not dim.
         const agy = agent === 'antigravity';
         const r = await composerLib.readComposerFromSerialized(d.data, d.cols, d.rows, { cursorGhost: !agy, greyGhost: agy });
+        const plugin = agents.get(agent);
+        if (plugin) {
+            if (!r) return null;
+            const s = plugin.readScreen(r) || {};
+            return { ...r, state: { ...r.state, found: r.state.found && s.box !== false, menu: r.state.menu || s.menu === true }, working: s.working ?? screenSaysWorking(r.screen.join('\n')) };
+        }
         // The same screen says whether a turn is in flight — fresher than the
         // phase (whose screen check is cached for seconds).
         const text = stripAnsiForSearch(d.data);
@@ -11879,7 +11932,7 @@ const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 // as much as the text's (Codex breaks a long path after a "/"), so it does
 // not count.
 const solid = (t) => String(t || '').replace(/\s+/g, '');
-const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Image)[^\]]*\]/gi;
+const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Pasted:|Image)[^\]]*\]/gi;
 // The box shows only what hop typed: the message itself, or the placeholder
 // an app shows for a long paste.
 function boxIsOnly(full, message, agent) {
@@ -12386,7 +12439,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
     try {
         // (A session's .turn is shared by every agent it has run; agy, by its
         // own record or its process, is what runs there now.)
-        const agent = (entry.agent === 'antigravity' ? entry.agent : null) || readTurnInfo(cb.session)?.agent || entry.agent || null;
+        const agent = (entry.agent === 'antigravity' || agents.get(entry.agent) ? entry.agent : null) || readTurnInfo(cb.session)?.agent || entry.agent || null;
         const gated = BOX_AGENTS.has(agent);
         // The conversation agy is about to write to, put back first if agy deleted it.
         if (agent === 'antigravity') { const rec = readAgyRecord(cb.session); if (rec) agyConversationExists(rec); }
@@ -12615,7 +12668,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                     if (!still) {
                         // Claude's Enter queued it. (Not with a draft set aside:
                         // Claude has put that back in the box, and it would go too.)
-                        if (busy && agent === 'claude' && cb.sendNow && !aside) await claudeSendQueued(e2, cb.session, entry);
+                        if (busy && cb.sendNow && !aside && (agent === 'claude' || agents.get(agent)?.sendQueuedKey)) await sendAgentsQueue(e2, cb.session, entry, agent);
                         return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
                     }
                     if (attempt < 2) sendTerminalInput(e2, submitKey === '\x1bm' ? '\r' : submitKey);
@@ -12645,7 +12698,16 @@ const agySettings = () => {
 };
 // Claude's own queue, sent now. False where this Claude has no such key, or
 // when its box holds a draft, which the key would send as well.
-async function claudeSendQueued(e2, session, entry) {
+async function sendAgentsQueue(e2, session, entry, agent) {
+    const plugin = agents.get(agent);
+    if (plugin) {
+        // Its key can mean something else with nothing queued: pressed only
+        // while its screen offers it, over an empty box.
+        const box = await readRoomComposer(session, agent);
+        if (!box?.state.found || box.state.menu || !box.state.isEmpty || !box.screen.some((l) => plugin.queuedOnScreen.test(l))) return false;
+        sendTerminalInput(e2, plugin.sendQueuedKey);
+        return true;
+    }
     const chat = sessionChat.readSessionChat(resolveSessionTranscriptPathForSearch(session, entry), { agent: 'claude', limit: 1 });
     if (!sendNowKeys.claudeSendsNow(chat.version)) return false;
     const box = await readRoomComposer(session, 'claude');
@@ -13166,6 +13228,8 @@ function cachedCodexRolloutById(id) {
 }
 
 function resolveSessionTranscriptPathForSearch(internalName, sessionEntry, { whole = false } = {}) {
+    const plugin = pluginRecordIsCurrent(internalName);
+    if (plugin) return agents.get(plugin.agent).transcript(plugin);
     const agy = agyRecordIsCurrent(internalName);
     if (agy) {
         // The plain log cuts the middle out of long text, answers included.
@@ -13707,6 +13771,8 @@ function clearSessionLaunchModel(internalName, model) {
 }
 
 function restorePlanForSession(entry) {
+    const plugin = pluginRecordIsCurrent(entry.internalName);
+    if (plugin) return agents.restorePlan(plugin, readClaudeSessionMeta(entry.internalName)?.cwd || plugin.cwd || entry.cwd);
     // An Antigravity conversation, when agy is what last ran here.
     const agy = agyRecordIsCurrent(entry.internalName);
     if (agy) return agyRestorePlan(agy, readClaudeSessionMeta(entry.internalName)?.cwd || agy.cwd || entry.cwd, sessionAgyHome(entry.internalName));
@@ -14219,7 +14285,7 @@ async function restoreSavedSessionsUnlocked({ dryRun = false, includeAgents = fa
         // predates ?preserve=1 deletes them on session_end; rewrite
         // whatever went missing so the plan below still sees them.
         const backups = {};
-        for (const ext of ['json', 'turn', 'meta', 'agy']) {
+        for (const ext of ['json', 'turn', 'meta', 'agy', 'agent']) {
             const f = path.join(CLAUDE_SESSIONS_DIR, `${internalName}.${ext}`);
             try { backups[f] = fs.readFileSync(f); } catch (e) { /* absent */ }
         }
@@ -16629,6 +16695,11 @@ function taglineGitBranch(cwd) {
 function taglineUserPrompts(internalName) {
     const agy = agyRecordIsCurrent(internalName);
     if (agy) return agyUserPrompts(agy);
+    const plugin = pluginRecordIsCurrent(internalName);
+    if (plugin) {
+        const file = agents.get(plugin.agent).transcript(plugin);
+        return file ? sessionChat.readSessionChat(file, { agent: plugin.agent, limit: 300 }).items.filter((i) => i.kind === 'user' && i.origin === 'you').map((i) => i.text) : [];
+    }
     try {
         const tPath = resolveClaudeTranscriptPath(readClaudeSessionRecord(internalName));
         if (!tPath) return [];
@@ -21591,6 +21662,7 @@ happens until someone clicks it.
                     if (launchCmd && /^(command\s+)?agy(\s|$)/.test(launchCmd)) {
                         try { installAgyHook(); } catch (e) { /* the session still starts */ }
                     }
+                    if (launchCmd && agents.byLaunch(launchCmd)) installPluginHook(agents.byLaunch(launchCmd));
                     // Sessions created by an agent-marked request (X-Hop-Actor,
                     // set by MCP/hopa and by the CLI under a claude env) land
                     // in the agent bucket instead of impersonating the human.
@@ -22012,6 +22084,12 @@ happens until someone clicks it.
                 pending: sessions.filter((e) => e.status === 'pending').map((e) => e.displayName),
                 converged: sessions.filter((e) => e.status === 'converged').length
             }));
+            return;
+        }
+        // The agents of lib/agents/, for the web app's menus and names.
+        if (parsedUrl.pathname === '/api/agents' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ agents: agents.all.map((a) => ({ id: a.id, name: a.name, command: a.command, color: a.color, enter: a.enter, installed: !!agentBinary(a.command) })) }));
             return;
         }
         if (parsedUrl.pathname === '/api/agent-homes' && req.method === 'GET') {
@@ -23215,7 +23293,7 @@ happens until someone clicks it.
                             : 'No turn is running on its screen.' });
                         e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'stop', typeOnly: true });
                         try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* press anyway */ }
-                        await sendTerminalInput(e2, '\x1b');
+                        await sendTerminalInput(e2, agents.get(entry.agent)?.stopKey || '\x1b');
                         let quiet = 0;
                         for (let i = 0; i < 12 && quiet < 2; i++) {
                             await sleepMs(250);
@@ -23295,13 +23373,13 @@ happens until someone clicks it.
                     if (!canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(target))) return reply(403, { error: 'Agent access not permitted' });
                     const { entry } = await sessionEntryAndPhase(target);
                     if (!entry || entry.live !== true) return reply(409, { error: 'The session is not running' });
-                    if (entry.agent !== 'claude') return reply(409, { error: 'Only Claude keeps a queue hop can send' });
+                    if (entry.agent !== 'claude' && !agents.get(entry.agent)?.sendQueuedKey) return reply(409, { error: 'This agent keeps no queue hop can send' });
                     const lock = `send-queued-${Date.now()}`;
                     if (!takeDeliveryLock(target, lock)) return reply(409, { error: 'A message is being typed there right now. Try again in a moment.' });
                     const e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'send now', typeOnly: true });
                     try {
                         try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* type anyway */ }
-                        if (!await claudeSendQueued(e2, target, entry)) return reply(409, { error: "There is a draft in the terminal's input box, or this Claude is too old to send its queue. Open Terminal to send it." });
+                        if (!await sendAgentsQueue(e2, target, entry, entry.agent)) return reply(409, { error: "There is a draft in the terminal's input box, or nothing in its queue that hop can send. Open Terminal to send it." });
                         reply(200, { ok: true, status: 'sent' });
                     } finally {
                         releaseDeliveryLock(target, lock);
@@ -23421,7 +23499,7 @@ happens until someone clicks it.
                     if (!canActorAccessSession(resolveActor(req), getEffectiveSessionConfig(target))) return reply(403, { error: 'Agent access not permitted' });
                     const { entry, phase } = await sessionEntryAndPhase(target);
                     if (!entry || entry.live !== true) return reply(409, { error: 'The session is not running' });
-                    const agent = (entry.agent === 'antigravity' ? entry.agent : null) || readTurnInfo(target)?.agent || entry.agent || null;
+                    const agent = (entry.agent === 'antigravity' || agents.get(entry.agent) ? entry.agent : null) || readTurnInfo(target)?.agent || entry.agent || null;
                     // key "tab": the web's Tab in a Claude or Antigravity
                     // session, Codex's own Tab for apps without one. With
                     // text in the box it queues — or, when the turn ended
@@ -23437,8 +23515,8 @@ happens until someone clicks it.
                         } finally { try { closeTerminalApiEntry(e3.id); } catch (e) { /* closed */ } }
                         return reply(200, { ok: true, status: 'passed' });
                     };
-                    if (viaTab && agent !== 'claude' && agent !== 'antigravity') return passTab();
-                    if (!BOX_AGENTS.has(agent)) return reply(409, { error: 'Only a Claude, Codex or Antigravity session has an input box to queue from' });
+                    if (viaTab && agent !== 'claude' && agent !== 'antigravity' && agents.get(agent)?.enter !== 'now') return passTab();
+                    if (!BOX_AGENTS.has(agent)) return reply(409, { error: "Only an agent's session has an input box to queue from" });
                     const r = await readRoomComposer(target, agent);
                     if (!r) return viaTab ? passTab() : reply(503, { error: "Couldn't read the screen" });
                     if (!r.state.found) return viaTab ? passTab() : reply(409, { error: "Couldn't find the agent's input box on screen" });
@@ -26662,7 +26740,7 @@ async function attachToAllSessions(existingTunnel) {
 const KNOWN_COMMANDS = [
     'machine', 'client', 'start', 'restart', 'attach', 'local', 'stop', 'status', 'doctor', 'logs',
     'help', 'config', 'url', 'qr', 'health', 'domain', 'domain-clear',
-    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
+    'password', 'auth', 'user', 'workspace', 'session', 'wipe', 'restore', 'closed', 'recover', 'update', 'resume-waiting', 'claude-hook', 'codex-notify', 'codex-hook', 'antigravity-hook', 'agent-hook', 'claude-skill', 'agent-skill', 'math', 'view', 'port', 'pin', 'unpin', 'goal', 'notify', 'whoami', 'new',
     'mail', 'registration', 'canonical', 'desktop', 'partner', 'share', 'unshare', 'message', 'inbox'
 ];
 
@@ -26802,6 +26880,7 @@ const HELP_SECTIONS = [
         `hop host restart          Restart only the hay-host — sessions keep running (terminals live in the pty-keeper)`,
         `hop claude-hook install   Enable full restore (adds a Claude SessionStart hook)`,
         `hop antigravity-hook install  Same for the Antigravity CLI (agy): restore, recover, working / done`,
+        `hop agent-hook install <agent>  Same for ${agents.all.map((a) => a.title).join(', ')}; also status, remove`,
         `hop claude-hook status|remove   Check or remove the hook`,
         `hop send <session> "msg"   Message another session's agent: now if it is free, else when its turn ends`,
         `hop who [--all]            The sessions there are to message, and whether each is free or busy`,
@@ -28186,6 +28265,30 @@ async function main() {
         log(codexHookIsInstalled(data)
             ? `${GREEN}✓${RESET} Codex PermissionRequest hook installed (${p}) — trusted in Codex's /hooks?`
             : `${YELLOW}!${RESET} Codex PermissionRequest hook not installed. Run ${CYAN}hop codex-hook install${RESET} to get a phone notification when Codex asks.`, RESET);
+        process.exit(0);
+    }
+
+    // `hop agent-hook [install|remove|status] [agent]`: the same for the
+    // agents of lib/agents/, each in its own settings.
+    if (process.argv[2] === 'agent-hook') {
+        const sub = process.argv[3] || 'status';
+        const list = process.argv[4] ? [agents.get(process.argv[4])] : sub === 'status' ? agents.all : [];
+        if (!['install', 'remove', 'status'].includes(sub) || !list.length || list.some((a) => !a)) {
+            log(`Usage: hop agent-hook install|remove|status <${agents.ids().join('|')}>`, YELLOW);
+            process.exit(1);
+        }
+        for (const a of list) {
+            try {
+                if (sub === 'status') {
+                    log(a.hook.installed() ? `${GREEN}✓${RESET} ${a.title} hook installed (${a.hook.path()})` : `${YELLOW}!${RESET} ${a.title} hook not installed. Run ${CYAN}hop agent-hook install ${a.id}${RESET} so its sessions can be restored.`, RESET);
+                } else {
+                    const r = a.hook[sub]();
+                    log(sub === 'install' ? `${a.title} hook ${r.already ? 'already installed' : 'installed'} (${r.path}). Running sessions pick it up when restarted.`
+                        : r.already ? `${a.title} hook was not installed.` : `${a.title} hook removed from ${r.path}`, RESET);
+                }
+                if (a.hook.note && sub !== 'remove') log(a.hook.note, DIM);
+            } catch (e) { log(`${a.title} hook: ${e.message}`, RED); process.exit(1); }
+        }
         process.exit(0);
     }
 

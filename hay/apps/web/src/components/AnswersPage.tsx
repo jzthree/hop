@@ -1,3 +1,4 @@
+import { agentName } from "../utils/agents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Prose } from "../utils/prose";
 import {
@@ -40,7 +41,6 @@ type Props = {
 
 const POLL_MS = 10_000;
 const NARROW_PX = 760;
-const AGENT = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" } as Record<string, string>;
 const VIEWS: [AnswerView, string][] = [["inbox", "Inbox"], ["unread", "Unread"], ["archived", "Archived"]];
 const TAB_NAME: Record<AnswerTab, string> = { you: "From you", agents: "From agents" };
 
@@ -317,7 +317,7 @@ export const AnswersPage = (p: Props) => {
       {narrow && <button type="button" className="ans-back" onClick={() => setReading(false)}>‹ {searching ? "Results" : tab === "you" ? "Your questions" : "From agents"}</button>}
       <header className="ans-reader-head">
         <button type="button" className="ans-session" title={`Open ${nameOf(current)}`} onClick={() => { readOne(current); p.onOpenSession(current.session); }}>{nameOf(current)}</button>
-        {current.agent && <span className="ans-agent">{AGENT[current.agent] || current.agent}</span>}
+        {current.agent && <span className="ans-agent">{agentName(current.agent)}</span>}
         {current.archivedAt ? <span className="ans-agent">Archived</span> : null}
         <span className="ans-row-spacer" />
         <time dateTime={new Date(current.answeredAt).toISOString()} title={new Date(current.answeredAt).toLocaleString()}>answered {ago(current.answeredAt, now)}</time>

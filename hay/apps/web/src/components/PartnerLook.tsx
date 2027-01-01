@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { attachScrollFlywheel } from "../utils/scrollFlywheel";
+import { attachTouchScroll } from "../utils/touchScroll";
 import { installTerminalCopy } from "../utils/terminalCopy";
 import { darkTerminalTheme, lightTerminalTheme, madeFor } from "../utils/terminalThemes";
 import { Prose } from "../utils/prose";
@@ -28,6 +29,8 @@ const get = async (url: string, signal?: AbortSignal) => {
 
 type Screen = { off?: boolean; reset?: boolean; data?: string; offset?: number; cols?: number; rows?: number };
 const FONT = 13;
+// The history their hop is asked for with the whole terminal: what it keeps.
+const HISTORY = 1000;
 
 // A tile can look at the same read-only screen as the full page. Keep it
 // off the local terminal sockets and stop polling when it leaves the wall.
@@ -86,6 +89,8 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
     const removeScroll = !preview && attachScrollFlywheel(host.current, () => termRef.current, {
       linesPerNotch: 4, lineHeightPx: () => (term.options.fontSize || fontSize) * 1.3
     });
+    // And by a finger, which xterm leaves to its host.
+    const removeTouch = !preview && attachTouchScroll(box.current, () => termRef.current, () => (term.options.fontSize || fontSize) * 1.3);
     // The session's size follows this window as it does for a session of
     // one's own: what fits here is told to their hop, which decides (whoever
     // types there has the size). Opening it and clicking in it ask for it.
@@ -153,7 +158,7 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
           const taking = asks && document.hasFocus();
           const mine = room.cols ? `&fitCols=${room.cols}&fitRows=${room.rows}${taking ? "&open=1" : ""}${document.hasFocus() ? "" : "&passive=1"}` : "";
           const one = asking = new AbortController();
-          const d = await get(lookUrl(id, "screen") + at + mine, one.signal) as Screen;
+          const d = await get(lookUrl(id, "screen") + (preview ? "" : `&lines=${HISTORY}`) + at + mine, one.signal) as Screen;
           if (stop.signal.aborted) return;
           if (mine && taking) asks = false;
           if (d.off) { setNote("It is not running now"); since = null; await sleep(2000); continue; }
@@ -173,6 +178,7 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
     return () => {
       stop.abort(); asking?.abort(); window.clearTimeout(settled); shown.removeEventListener("pointerup", click); ro?.disconnect(); window.clearTimeout(looked);
       if (removeScroll) removeScroll();
+      if (removeTouch) removeTouch();
       if (removeCopy) removeCopy();
       term.dispose(); termRef.current = null;
     };

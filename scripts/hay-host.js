@@ -446,11 +446,13 @@ async function main() {
                     resolve();
                 };
                 const guard = setTimeout(() => finish(504, { error: 'Serialize timed out' }), 5000);
+                // How much history rides along: the room's own default unless asked, never more than it keeps.
+                const depth = reqUrl.searchParams.get('scrollback');
                 fn(roomId, (result) => {
                     clearTimeout(guard);
                     if (!result) finish(404, { error: 'No screen available' });
                     else finish(200, result);
-                });
+                }, depth !== null && /^\d{1,6}$/.test(depth) ? Math.min(1000, Number(depth)) : undefined);
             });
             return;
         }

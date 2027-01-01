@@ -22,6 +22,14 @@ test('agy: its first screen asks how to sign in, then shows the link and a code 
   assert.equal(si.readSignIn('antigravity', after + '\nOAuth: authenticated successfully as a@example.org').succeeded, true);
 });
 
+test("agy: its Google choice is taken whatever it is called, and only while it is the marked one", () => {
+  const menu = (one, two) => ` Welcome to the Antigravity CLI. You are currently not signed in.\r\n ⣷  Signing in...\r\n Select login method:\r\n${one}\r\n${two}\r\n↑/↓ navigate · enter select`;
+  const asks = (...lines) => si.readSignIn('antigravity', menu(...lines)).chooseMethod;
+  assert.equal(asks(' \x1b[1m> 1. Continue with Google\x1b[0m', '2. Use enterprise SSO'), true);
+  assert.equal(asks(' 1. Continue with Google', '> 2. Use enterprise SSO'), false);
+  assert.equal(asks(' > 1. Use a Google Cloud project', '2. Continue with Google'), false);
+});
+
 test('claude and codex: the link on their own host, a code for claude, success words', () => {
   const claude = 'Opening browser to sign in…\nIf the browser didn\'t open, visit: https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=x\nPaste code here if prompted > ';
   const c = si.readSignIn('claude', claude);

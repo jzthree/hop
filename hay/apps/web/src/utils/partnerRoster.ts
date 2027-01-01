@@ -6,7 +6,7 @@ import type { SwitcherSession } from "./switcherModel";
 // place to go to.
 
 export type PartnerSession = {
-  name: string; about: string; agent: "claude" | "codex" | "antigravity" | null;
+  name: string; about: string; agent: string | null;
   running: boolean; presence: "free" | "busy" | "offline"; waiting?: boolean; view?: boolean; folderId?: string | null;
 };
 export type Partner = {

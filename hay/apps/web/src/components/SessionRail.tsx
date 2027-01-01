@@ -42,7 +42,7 @@ export type RailSession = {
   queued?: Array<{ id: string }>;
   queuedCount?: number;
   cwd?: string;
-  agent?: "claude" | "codex" | "antigravity" | null;
+  agent?: string | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
   agentPermitted?: boolean;
   views?: { count?: number } | null;

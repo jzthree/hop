@@ -1,3 +1,4 @@
+import { agentName, agentsOffered, isAgentId, loadAgents } from "./utils/agents";
 import { darkTerminalTheme, lightTerminalTheme } from "./utils/terminalThemes";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties, type FormEvent, type ReactElement } from "react";
 import { FitAddon } from "@xterm/addon-fit";
@@ -367,7 +368,7 @@ type SessionInfo = {
   agentPermitted?: boolean;
   createdBy?: "user" | "agent";
   createdVia?: string | null;
-  agent?: "claude" | "codex" | "antigravity" | null;
+  agent?: string | null;
   agentHome?: { dir: string; label: string; isDefault: boolean } | null;
   agentModel?: string | null;
   interactionScore?: number;
@@ -1130,7 +1131,7 @@ const App = () => {
   };
   foregroundIsClaudeRef.current = foregroundIsClaude;
   // Which agent the current session runs, by the daemon's hook records.
-  const currentSessionAgentRef = useRef<(() => "claude" | "codex" | "antigravity" | null) | null>(null);
+  const currentSessionAgentRef = useRef<(() => string | null) | null>(null);
   currentSessionAgentRef.current = () => {
     const room = activeSessionRoomRef.current;
     if (!room) return null;
@@ -1143,6 +1144,8 @@ const App = () => {
     const proc = (s?.foregroundProcess || "").trim().toLowerCase();
     if (proc === "agy") return "antigravity";
     if (proc === "codex") return "codex";
+    const other = agentsOffered().find((a) => a.command === proc);
+    if (other) return other.id;
     return null;
   };
   const drawerOpenRef = useRef(drawerOpen);
@@ -1678,6 +1681,8 @@ const App = () => {
   // The APP's mouse mode, not xterm's: while a drag's selection stands,
   // hop has switched tracking off locally (utils/dragSelect).
   const isAgy = () => currentSessionAgentRef.current?.() === "antigravity";
+  // An agent of lib/agents/: hop knows nothing of its box, but a click is its.
+  const isOtherAgent = () => !!currentSessionAgentRef.current?.() && !isAgy() && !["claude", "codex"].includes(currentSessionAgentRef.current()!);
   const boxEditable = () =>
     !!termRef.current && remoteMouseReportingRef.current
     && (foregroundIsClaude() || currentSessionAgentRef.current?.() === "codex" || isAgy());
@@ -1806,7 +1811,7 @@ const App = () => {
     sendKeysRaw(agyWalk(t, box, line, boxIndexAt(line, box, row, cell.col, t.cols)));
   };
   boxClickRef.current = (press: MouseEvent) => {
-    if (!boxEditable()) return;
+    if (!boxEditable() && !(isOtherAgent() && remoteMouseReportingRef.current)) return;
     const screen = containerRef.current?.querySelector(".xterm-screen") as HTMLElement | null;
     const t = termRef.current;
     if (!screen || !t) return;
@@ -2777,8 +2782,7 @@ const App = () => {
     (terminal as any).__dragSelectCleanup = installDragSelect(terminal as never,
       (containerRef.current.closest(".terminal-scroll") as HTMLElement | null) || containerRef.current, () =>
       foregroundIsClaudeRef.current?.() === true
-      || currentSessionAgentRef.current?.() === "codex"
-      || currentSessionAgentRef.current?.() === "antigravity",
+      || ![null, undefined, "claude"].includes(currentSessionAgentRef.current?.()),
       // A click that selected nothing goes to the app: Claude, Codex and alt-screen Antigravity move their cursor there.
       (press) => boxClickRef.current(press),
       // Codex selects (and replaces) in its own input box: presses there are its.
@@ -3978,7 +3982,7 @@ const App = () => {
           agentPermitted: s.agentPermitted === true,
           createdBy: s.createdBy === "agent" ? "agent" : "user",
           createdVia: typeof s.createdVia === "string" ? s.createdVia : null,
-          agent: s.agent === "claude" || s.agent === "codex" || s.agent === "antigravity" ? s.agent : null,
+          agent: isAgentId(s.agent) ? s.agent : null,
           agentHome: s.agentHome && typeof s.agentHome.dir === "string" ? s.agentHome : null,
           agentModel: typeof s.agentModel === "string" && s.agentModel ? s.agentModel : null,
           agentPhase: s.agentPhase === "working" || s.agentPhase === "done" ? s.agentPhase : null,
@@ -4644,6 +4648,15 @@ const App = () => {
       showToast(`Passkey: ${(e as Error).message}`, 4000);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The agents there are, installed since or not: asked again when the window comes back.
+  useEffect(() => {
+    if (!isEmbeddedInHop()) return;
+    void loadAgents();
+    const again = () => { if (!document.hidden) void loadAgents(); };
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
   }, []);
 
   // The accounts a session can switch to (its menu's Account item).
@@ -6423,7 +6436,7 @@ const App = () => {
                   )}
                   {!!currentInfo?.queued?.length && !queueHidden && (
                     <QueueCard items={currentInfo.queued} total={currentInfo.queuedCount}
-                               agentLabel={currentInfo.agent === "codex" ? "Codex" : currentInfo.agent === "claude" ? "Claude" : currentInfo.agent === "antigravity" ? "Antigravity" : "the agent"}
+                               agentLabel={currentInfo.agent ? agentName(currentInfo.agent) : "the agent"}
                                onSendNow={(id) => queueOp("now", id)}
                                onEdit={(id, text) => queueOp("edit", id, text)}
                                onCancel={(id) => queueOp("cancel", id)}

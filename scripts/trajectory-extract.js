@@ -19,6 +19,7 @@
 // Streams line by line: real transcripts run to hundreds of MB.
 
 const fs = require('fs');
+const agents = require('../lib/agents');
 const path = require('path');
 const readline = require('readline');
 
@@ -186,6 +187,21 @@ async function readCodexTurns(file) {
     return turns;
 }
 
+/** Any agent of lib/agents/, by the parser Chat reads it with. */
+function readTurnsFromChat(file, agent) {
+    const { items } = require('../lib/session-chat').parseTranscriptLines(fs.readFileSync(file, 'utf8').split('\n'), { agent, filePath: file });
+    const turns = [];
+    const ts = (at) => (at ? new Date(at).toISOString().slice(0, 19) : '');
+    for (const it of items) {
+        if (it.kind === 'user') turns.push({ text: it.text, ts: ts(it.at), assistant: '', assistantTs: '', tools: [] });
+        const t = turns[turns.length - 1];
+        if (!t) continue;
+        if (it.kind === 'assistant') { t.assistant = t.assistant ? `${t.assistant}\n${it.markdown}` : it.markdown; t.assistantTs = ts(it.at); }
+        if (it.kind === 'tool') t.tools.push(it.label.slice(0, 200));
+    }
+    return turns;
+}
+
 function detectTool(file) {
     if (/[\\/]\.codex[\\/]/.test(file)) return 'codex';
     if (/[\\/]\.gemini[\\/]antigravity/.test(file)) return 'antigravity';
@@ -263,6 +279,8 @@ async function extractConversation(file, { maxChars = 800000, tool, cwd: knownCw
         for (const f of codexThreadSegments(file)) turns.push(...await readCodexTurns(f));
     } else if (kind === 'antigravity') {
         turns = await readAntigravityTurns(file);
+    } else if (agents.get(kind)) {
+        turns = readTurnsFromChat(file, kind);
     } else {
         turns = await readClaudeTurns(file);
     }
@@ -305,7 +323,7 @@ async function extractConversation(file, { maxChars = 800000, tool, cwd: knownCw
 }
 
 /** The instruction the receiving agent starts with. */
-const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', ...Object.fromEntries(agents.all.map((a) => [a.id, a.title])) };
 function handoffPrompt(extractPath, bytes, sourceTool) {
     const kb = Math.max(1, Math.round(bytes / 1024));
     return `[hop] Read the ENTIRE file ${extractPath} (${kb}KB) from start to finish — do not stop at the first chunk. `

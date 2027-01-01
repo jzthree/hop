@@ -1,3 +1,4 @@
+import { agentName } from "../utils/agents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useChatDraft } from "../utils/chatDraft";
 import { AutoGrowTextarea } from "./AutoGrowTextarea";
@@ -30,7 +31,6 @@ type Props = {
   dark?: boolean;
   now?: number;
 };
-const AGENT: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 type Tab = "terminal" | "chat" | "messages" | "views" | "calendar" | "pulse";
 const TABS: [Tab, string][] = [["views", "Views"], ["calendar", "Calendar"], ["pulse", "Pulse"], ["messages", "Messages"]];
 const POLL_MS = 5000;
@@ -137,7 +137,7 @@ export const PartnerChat = ({ partner, id, sessions, placement, onClose, onOpenS
                       onClick={() => { setTab(k); if (k === "views") setPage(null); }}>{label}</button>
             ))}
           </nav>
-        </> : <span className="msg-head-note">{[them?.agent && AGENT[them.agent], state, them && partner?.reachable && "Messages only"].filter(Boolean).join(" · ")}</span>}
+        </> : <span className="msg-head-note">{[them?.agent && agentName(them.agent), state, them && partner?.reachable && "Messages only"].filter(Boolean).join(" · ")}</span>}
         <button type="button" className="views-close" aria-label="Close conversation" onClick={onClose}>×</button>
       </header>
       {tab === "messages" && them?.about && <p className="partner-chat-about">{them.about}</p>}

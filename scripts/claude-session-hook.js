@@ -393,6 +393,11 @@ function main() {
   const hopSession = process.env.HOP_SESSION;
   if (!hopSession || !/^[A-Za-z0-9_-]+$/.test(hopSession)) return; // not a hop session
 
+  // Grok runs the hooks in ~/.claude/settings.json too, this one among them.
+  // Filed here, its conversation would come back as a Claude one that does
+  // not exist. Grok has a hook of its own (scripts/agent-hook.js).
+  if (process.env.GROK_SESSION_ID && process.env.GROK_HOOK_EVENT) return;
+
   let raw = "";
   try { raw = fs.readFileSync(0, "utf8"); } catch { return; }
   let payload;

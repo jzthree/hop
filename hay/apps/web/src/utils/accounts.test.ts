@@ -63,6 +63,10 @@ describe("signing accounts in", () => {
     expect(signInStatus(job({ url: "https://x", wantsCode: true }))).toBe("Paste the code the sign-in page shows below");
     expect(signInStatus(job({ agent: "antigravity", url: "https://x", wantsCode: true }))).toBe("Waiting for the code Google shows: paste it below");
     expect(signInStatus(job({ agent: "claude", url: "https://x", wantsCode: true }))).toBe("Finish in the browser, or paste the code the page shows below");
+    const agy = { agent: "antigravity", url: "https://x", wantsCode: true, codeSent: true } as const;
+    expect(signInStatus(job(agy))).toBe("Code sent. Waiting for an answer…");
+    expect(signInStatus(job({ ...agy, accepted: true }))).toBe("Google accepted the code. Checking the account…");
+    expect(signInStatus(job({ ...agy, accepted: true, plans: ["Personal"] }))).toBe("Google accepted the code. Choose a plan below");
     expect(signInStatus(job({ state: "done", email: "b@example.org" }))).toBe("Signed in as b@example.org");
     expect(signInStatus(job({ state: "done", email: "a@example.org", duplicateOf: "default" }))).toBe("Signed in as a@example.org — the same login as default");
     expect(signInStatus(job({ state: "failed", message: "codex login stopped (exit 1)" }))).toBe("codex login stopped (exit 1)");

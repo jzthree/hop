@@ -92,4 +92,14 @@ test("Google's refusal of an account is read from agy's log, with its verify pag
   assert.equal(soft.final, false);
   assert.equal(soft.url, null);
   assert.equal(ineligibleFromLog('I1210 authenticated successfully as a@b.org'), null);
+  // agy 1.6: the code is taken first, then the account turns out to have no plan.
+  const { codeAccepted, emailFromLog } = require('../lib/agy-accounts');
+  const plans = (n, why) => `I1231 unified_oauth.go:314] unifiedOAuth: authenticated successfully (awaiting plan selection)\nI1231 plans.go:360] Plans of the unified session: ${n} listed; personal lookup PLAN_SOURCE_STATUS_OK (err=<nil>, refusal="${why}", shown=true), business lookup X (err=<nil>, shown=false)\n`;
+  const why = 'Account verification is required for your personal Antigravity plan. Verify your account to continue.\\n\\nAlternatively, select another available plan.';
+  assert.deepEqual(ineligibleFromLog(plans(0, why)), { reason: 'Account verification is required for your personal Antigravity plan. Verify your account to continue.', url: null, final: true });
+  assert.equal(ineligibleFromLog(plans(1, why)).final, false, 'another plan can still be chosen');
+  assert.equal(ineligibleFromLog(plans(1, '')), null);
+  assert.equal(ineligibleFromLog(plans(0, why) + plans(1, '')), null, 'the latest look counts');
+  assert.equal(codeAccepted(plans(0, why)), true);
+  assert.equal(emailFromLog(plans(0, why)), null);
 });

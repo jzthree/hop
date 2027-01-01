@@ -253,11 +253,12 @@ describe("Since you last looked", () => {
     expect(screen.queryByText("Since you last looked")).toBeNull();
   });
 
-  it("counts a running step that failed in place, and labels a partial range", () => {
+  it("counts a running step that finished in place without calling it a failure, and labels a partial range", () => {
     const running: ChatItem = { kind: "tool", at: 70, name: "Run", id: "tool", status: "running", label: "Build" };
     render(chat([running])).unmount();
     const next = render(chat([{ ...running, status: "error" }]));
-    expect(button(/Since you last looked/)).toHaveTextContent("1 step failed");
+    expect(button(/Since you last looked/)).toHaveTextContent("1 step");
+    expect(document.body).not.toHaveTextContent("failed");
     next.unmount();
     render(chat(activity, "demo", { hasMore: true }));
     expect(button(/Since you last looked/)).toHaveTextContent("Recent");

@@ -128,7 +128,10 @@ describe("ChatView", () => {
     ] };
     render(<ChatView session="s_demo" sessionLabel="demo" placement="tab" initial={initial}
       onClose={() => {}} onOpenTerminal={() => {}} />);
-    fireEvent.click(screen.getByRole("button", { name: /step failed/ }));
+    // A failed step is ordinary work: said once the trail is open, not before.
+    expect(document.body).not.toHaveTextContent(/failed/i);
+    fireEvent.click(screen.getByRole("button", { name: "Work details" }));
+    expect(document.body).toHaveTextContent("1 failed");
     expect(screen.getByText("+new")).toBeInTheDocument();
     for (const name of [/Edit b\.ts/, /Edit c\.ts/, /Write d\.ts/]) fireEvent.click(screen.getByRole("button", { name }));
     expect(screen.getByText("Missing file")).toBeInTheDocument();
@@ -774,9 +777,9 @@ describe("Reading a conversation", () => {
                      onClose={() => {}} onOpenTerminal={() => {}} readFrom={readFrom} />);
   const find = () => fireEvent.click(screen.getByRole("button", { name: "Find in chat" }));
 
-  it("keeps the latest update and all unmarked replies, folds earlier updates with the work and keeps failures and views visible", () => {
+  it("keeps the latest update and all unmarked replies, folds earlier updates and failures with the work and keeps views visible", () => {
     show();
-    const trail = screen.getByRole("button", { name: "work details, 1 failed" });
+    const trail = screen.getByRole("button", { name: "work details" });
     expect(trail).not.toHaveTextContent(/updates|steps/);
     expect(screen.getByText("run.html")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /Agent chat/ }));

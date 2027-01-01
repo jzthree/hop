@@ -99,7 +99,7 @@ export const excerpt = (text: string) => {
 
 // Quote observed text. A successful tool call doesn't mean the job passed.
 export const activitySummary = (items: ChatItem[]) => {
-  let checks = 0, messages = 0, replies = 0, steps = 0, errors = 0;
+  let checks = 0, messages = 0, replies = 0, steps = 0;
   let latest = "", result = "", live = "";
   // Only decode the messages used for the preview. A run can span many
   // loaded pages and is revisited as the live transcript grows.
@@ -128,13 +128,12 @@ export const activitySummary = (items: ChatItem[]) => {
       }
     } else if (item.kind === "tool") {
       steps++;
-      if (item.status === "error") errors++;
       live ||= excerpt(chatText(item.label));
     }
   }
   const counts = [count(checks, "check"), count(messages, "message"), count(replies, "reply", "replies"), count(steps, "step")]
     .filter(Boolean).join(" · ");
-  return { counts, errors, latest, live, result };
+  return { counts, latest, live, result };
 };
 
 export const spell = (ms: number) => {

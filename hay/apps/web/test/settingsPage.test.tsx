@@ -63,6 +63,9 @@ beforeEach(() => {
         url: "https://claude.ai/oauth/authorize?code=true&state=x", wantsCode: true, lines: ["Paste code here if prompted >"],
         email: null, duplicateOf: null, message: null, endedAt: null } });
     }
+    if (url === "/api/accounts/signin/input" && JSON.parse(String(init?.body)).text === "4/0AQ-code") return json({ job: {
+      id: "j1", agent: "antigravity", dir: "/home/u/.gemini", label: "default", startedAt: NOW, state: "running", url: "https://x", wantsCode: false,
+      accepted: true, plans: ["Personal", "Business"], lines: [], email: null, duplicateOf: null, message: null, endedAt: null } });
     if (url === "/api/accounts/add") return json({ ok: true, home: { dir: "/home/u/.codex_work", label: "work", isDefault: false } });
     if (url === "/api/accounts/remove") return json({ ok: true, label: "fable", movedTo: "~/.hop2/removed-accounts/claude_fable-x" });
     if (url === "/api/sessions") return json({ ok: true, name: "sign-in-claude-spare" });
@@ -357,6 +360,11 @@ describe("Settings › Signed in, when there are many", () => {
       fireEvent.click(agy.getByRole("button", { name: "Send" }));
       await settle();
       expect(calls).toContainEqual({ url: "/api/accounts/signin/input", body: { id: "j1", text: "4/0AQ-code" } });
+      // Taken: the code box goes, and a choice of plan is made here.
+      expect(agy.queryByRole("textbox", { name: "Code from the sign-in page" })).toBeNull();
+      fireEvent.click(agy.getByRole("button", { name: "Business" }));
+      await settle();
+      expect(calls).toContainEqual({ url: "/api/accounts/signin/input", body: { id: "j1", plan: 1 } });
     });
 
     it("removes an account after asking in its row; never the default, nor one sessions run on", async () => {

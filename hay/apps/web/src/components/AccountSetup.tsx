@@ -100,6 +100,12 @@ export const useAccountSetup = ({ reload, onNotice }: Props) => {
     if (r.ok) { setCode(""); if (r.data.job) { ++request.current; setJob(r.data.job as SignInJob); } }
     else onNotice(typeof r.data.error === "string" ? r.data.error : "That didn't go through");
   };
+  const choosePlan = async (plan: number) => {
+    if (!job) return;
+    const r = await post("/api/accounts/signin/input", { id: job.id, plan });
+    if (r.data.job) { ++request.current; setJob(r.data.job as SignInJob); }
+    if (!r.ok) onNotice(typeof r.data.error === "string" ? r.data.error : "That didn't go through");
+  };
   const cancel = async () => {
     if (!job) return;
     ++request.current;
@@ -110,7 +116,7 @@ export const useAccountSetup = ({ reload, onNotice }: Props) => {
   const card = job && (
     <SignInCard key={job.id} job={job} code={code} setCode={setCode} copied={copied} codeRef={codeRef}
                 onCopy={async () => { if (job.url && await copyText(job.url)) { setCopied(true); window.setTimeout(() => setCopied(false), 2000); } else onNotice("Could not copy — select the link instead"); }}
-                onSend={() => { void sendCode(); }} onCancel={() => { void cancel(); }}
+                onSend={() => { void sendCode(); }} onPlan={(n) => { void choosePlan(n); }} onCancel={() => { void cancel(); }}
                 onAgain={() => { void signIn(job.agent, job.dir); }} onDismiss={() => setJob(null)} />
   );
   // A code pasted in Agent accounts (not into another box) is the code.
@@ -160,7 +166,7 @@ export const useAccountSetup = ({ reload, onNotice }: Props) => {
 type CardProps = {
   job: SignInJob; code: string; setCode: (s: string) => void; copied: boolean;
   codeRef: MutableRefObject<HTMLInputElement | null>;
-  onCopy: () => void; onSend: () => void; onCancel: () => void; onAgain: () => void; onDismiss: () => void;
+  onCopy: () => void; onSend: () => void; onPlan: (n: number) => void; onCancel: () => void; onAgain: () => void; onDismiss: () => void;
 };
 
 /** Whether this sign-in may hand back a code: Codex finishes in the browser on this Mac; the others can hand one back. */
@@ -179,7 +185,7 @@ const CODE_STEP: Record<AgentKind, { title: string; note: string }> = {
   codex: { title: "Paste the code it asks for", note: "" }
 };
 
-const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onCancel, onAgain, onDismiss }: CardProps) => {
+const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onPlan, onCancel, onAgain, onDismiss }: CardProps) => {
   const running = job.state === "running";
   const codeStep = codeStepFor(job);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -236,7 +242,12 @@ const SignInCard = ({ job, code, setCode, copied, codeRef, onCopy, onSend, onCan
           <span className="set-note">Open it signed in as that Google account, finish, then sign in here again.</span>
         </div>
       )}
-      {running && (
+      {running && !!job.plans?.length && (
+        <div className="acct-signin-actions plans">
+          {job.plans.map((plan, n) => <button key={n} type="button" className="set-btn" onClick={() => onPlan(n)}>{plan}</button>)}
+        </div>
+      )}
+      {running && !job.accepted && (
         <ol className="acct-signin-steps">
           <li className={job.url ? "" : "waiting"}>
             <span className="acct-signin-step-title">Open the sign-in page</span>

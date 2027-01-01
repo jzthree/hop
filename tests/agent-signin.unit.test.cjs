@@ -30,6 +30,17 @@ test("agy: its Google choice is taken whatever it is called, and only while it i
   assert.equal(asks(' > 1. Use a Google Cloud project', '2. Continue with Google'), false);
 });
 
+test('agy: the page to verify a refused account, and the plans to choose from', () => {
+  const page = 'https://accounts.google.com/v3/signin/continue?plt=abc';
+  assert.equal(si.verifyLink(`${GOOGLE}\r\n Verify account: ${page}\r\n`), page);
+  assert.equal(si.verifyLink(`${GOOGLE}\r\n \x1b]8;;${page}\x07Verify\x1b]8;;\x07`), page);
+  assert.equal(si.verifyLink(`${GOOGLE}\r\n Verify account: https://example.org/x`), null);
+  const menu = ' Select login method:\r\n> 1. Continue with Google\r\n2. Use enterprise SSO\r\n Select a plan for a@example.org:\r\n 1. Personal\r\n\x1b[1m> 2. Business\x1b[0m\r\n3. Other plan options\r\n';
+  assert.deepEqual(si.planMenu(menu), [{ label: 'Personal', moves: -1 }, { label: 'Business', moves: 0 }, { label: 'Other plan options', moves: 1 }]);
+  assert.equal(si.planMenu(' Select login method:\r\n> 1. Continue with Google\r\n'), null);
+  assert.equal(si.planMenu(' Select a plan:\r\n'), null);
+});
+
 test('claude and codex: the link on their own host, a code for claude, success words', () => {
   const claude = 'Opening browser to sign in…\nIf the browser didn\'t open, visit: https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=x\nPaste code here if prompted > ';
   const c = si.readSignIn('claude', claude);

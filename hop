@@ -8025,7 +8025,9 @@ function signInView(job) {
     const read = agentSignin.readSignIn(job.agent, job.raw);
     return {
         id: job.id, agent: job.agent, dir: job.dir, label: job.label, startedAt: job.startedAt,
-        state: job.state, url: read.url, wantsCode: job.state === 'running' && read.wantsCode,
+        state: job.state, url: read.url, wantsCode: job.state === 'running' && read.wantsCode && !job.accepted,
+        codeSent: Date.now() - (job.codeSent || 0) < 15_000, accepted: !!job.accepted,
+        plans: job.state === 'running' && job.accepted ? agentSignin.planMenu(job.raw)?.map((p) => p.label) || null : null,
         lines: read.lines, email: job.email || null, duplicateOf: job.duplicateOf || null,
         message: job.message || null, endedAt: job.endedAt || null,
         verifyUrl: job.verifyUrl || null
@@ -8054,7 +8056,7 @@ function agyRefusal(job) {
     if (!job.logFile) return null;
     let refused = null;
     try { refused = agyAccounts.ineligibleFromLog(fs.readFileSync(job.logFile, 'utf8')); } catch (e) { return null; }
-    if (refused?.url) job.verifyUrl = refused.url;
+    if (refused) job.verifyUrl = refused.url || agentSignin.verifyLink(job.raw);
     return refused;
 }
 function endSignIn(job, state, message = null) {
@@ -8142,13 +8144,26 @@ function startSignIn(agent, dir, { email = null } = {}) {
     if (agent === 'antigravity') {
         job.poll = setInterval(() => {
             let email = null;
-            try { email = agyAccounts.emailFromLog(fs.readFileSync(logFile, 'utf8')); } catch (e) { return; }
+            try {
+                const said = fs.readFileSync(logFile, 'utf8');
+                email = agyAccounts.emailFromLog(said);
+                job.accepted = job.accepted || agyAccounts.codeAccepted(said);
+            } catch (e) { return; }
             if (!email && job.state === 'running') {
                 // Only Google's final word ends it early (a 403 alone may pass).
                 const refused = agyRefusal(job);
-                if (refused?.final) { endSignIn(job, 'failed', `Google refused this account: ${refused.reason}`); return; }
+                if (refused?.final) {
+                    // The link to put it right is drawn a moment after the log says so.
+                    job.refusedAt = job.refusedAt || Date.now();
+                    if (job.verifyUrl || Date.now() - job.refusedAt > 6000) endSignIn(job, 'failed', `Google refused this account: ${refused.reason}`);
+                    return;
+                }
             }
-            if (!email || job.state !== 'running') return;
+            // With a plan to choose, its screen is what says the sign-in is complete.
+            const through = job.accepted && !agentSignin.planMenu(job.raw) && agentSignin.readSignIn(agent, job.raw).succeeded;
+            const settled = through && job.through;
+            job.through = through;
+            if (!(email || settled) || job.state !== 'running') return;
             clearInterval(job.poll);
             job.email = email;
             job.confirming = true;
@@ -22043,8 +22058,19 @@ happens until someone clicks it.
                         endSignIn(job, 'cancelled');
                         return reply(200, { job: signInView(job) });
                     }
+                    if (input.plan !== undefined) {
+                        const plan = job.state === 'running' && job.accepted ? agentSignin.planMenu(job.raw)?.[input.plan] : null;
+                        if (!plan) return reply(400, { error: 'That plan is no longer offered' });
+                        job.raw = '';   // what it says from here on is about this choice
+                        const keys = [...Array(Math.abs(plan.moves)).fill(plan.moves < 0 ? '\x1b[A' : '\x1b[B'), '\r'];
+                        keys.forEach((key, i) => setTimeout(() => { try { job.pty.write(key); } catch (e) { /* gone */ } }, i * 120));
+                        return reply(200, { job: signInView(job) });
+                    }
                     const text = agentSignin.cleanInput(input.text);
                     if (!text || job.state !== 'running') return reply(400, { error: text ? 'That sign-in is over' : 'Nothing to send' });
+                    // A code sent again after it was taken would be typed into the next screen.
+                    if (job.accepted) return reply(200, { job: signInView(job) });
+                    job.codeSent = Date.now();
                     job.pty.write(text);
                     setTimeout(() => { try { job.pty.write('\r'); } catch (e) { /* gone */ } }, 150);
                     return reply(200, { job: signInView(job) });

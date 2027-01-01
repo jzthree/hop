@@ -209,6 +209,11 @@ export type SignInJob = {
   url: string | null;
   /** The CLI is asking for the code a sign-in page shows. */
   wantsCode: boolean;
+  /** A code went to the CLI; then, Google took it. */
+  codeSent?: boolean;
+  accepted?: boolean;
+  /** Antigravity's plans to choose from, when the account has more than one way to use it. */
+  plans?: string[] | null;
   /** Its last lines, for anyone who wants to see what it says. */
   lines: string[];
   email: string | null;
@@ -227,6 +232,9 @@ export const signInStatus = (job: SignInJob): string => {
   }
   if (job.state === "failed") return job.message || "The sign-in did not finish";
   if (job.state === "cancelled") return "Cancelled";
+  if (job.plans?.length) return "Google accepted the code. Choose a plan below";
+  if (job.accepted) return "Google accepted the code. Checking the account…";
+  if (job.codeSent) return "Code sent. Waiting for an answer…";
   if (job.wantsCode) {
     // Antigravity always hands back a code; Claude's page only when it cannot reach this Mac.
     if (job.agent === "antigravity") return "Waiting for the code Google shows: paste it below";

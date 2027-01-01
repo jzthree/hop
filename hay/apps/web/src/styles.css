@@ -7601,6 +7601,7 @@ button.views-notebook-open { border: 0; cursor: pointer; transform: none; }
 .acct-signin-steps li.waiting .acct-signin-step-title { color: var(--ink-muted); }
 .acct-signin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .acct-signin-actions a.set-btn { text-decoration: none; }
+.acct-signin-actions.plans { flex-direction: column; align-items: flex-start; }
 .acct-signin-code { display: flex; gap: 8px; max-width: 460px; }
 /* Where the code goes, lit once the page asks for it or the person is back from it. */
 .acct-signin-steps li.now .acct-signin-step-title { color: var(--accent); }
@@ -9101,7 +9102,7 @@ a.session-badge:hover { text-decoration: underline; }
 .chat-activity-row { padding-inline: 0 8px; }
 .chat-activity-row[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .chat-activity-row > svg { width: 14px; height: 14px; fill: currentColor; stroke-width: 1; transition: transform 120ms ease; }
-.chat-errors { flex: none; color: var(--err); font-weight: 500; }
+.chat-errors { flex: none; color: var(--ink-muted); font-weight: 400; }
 
 .chat-tool-head { padding: 3px 8px; gap: 9px; min-height: 26px; }
 .chat-tool-detail { padding: 2px 0 10px 23px; display: flex; flex-direction: column; gap: 6px; }

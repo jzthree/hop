@@ -685,9 +685,8 @@ const ReplyMessage = memo(({ stretch = false, item, today, agent = "Agent", asid
       <div className={"chat-msg-meta" + (sections.length ? " with-sections" : "")}>
         <strong className="chat-agent-name">{item.progress ? "Update" : agent}</strong>
         {worked && <button type="button" className="chat-worked" aria-expanded={trail.open} onClick={() => trail.setOpen(!trail.open)}
-                           title={trail.open ? "Hide the work" : "Show the work"} aria-label={trail.errors ? `${worked}, ${trail.errors} failed` : undefined}>
+                           title={trail.open ? "Hide the work" : "Show the work"}>
           <span>{worked}</span><ChatIcon name="right" />
-          {trail.errors > 0 && <span className="chat-errors">{trail.errors} failed</span>}
         </button>}
         {onReply && <ReplyButton onReply={() => onReply(item)} />}
         <ChatCopy text={item.markdown} />
@@ -748,6 +747,8 @@ const useTrail = (items: WorkItem[], isLive: boolean, reveal?: string) => {
   const summary = useMemo(() => summarizeActivity(items, isLive), [items, isLive]);
   // Hoist any hop view deliverables published inside tools so they stay 1 click away even when folded.
   const views = useMemo(() => viewLinks(items), [items]);
+  // Said only in an opened trail, and quietly: an agent tries something, it
+  // fails, and it carries on. One that stops says so above the message box.
   const errors = items.filter((i) => i.kind === "tool" && i.status === "error").length;
   return { open, setOpen, allSteps, setAllSteps, summary, views, errors };
 };
@@ -818,7 +819,6 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBel
       <button
         type="button"
         className="chat-activity-row"
-        aria-label={!open && errors ? label + ", step failed" : undefined}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
@@ -827,7 +827,7 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBel
         <span className="chat-activity-summary">
           <span className="chat-activity-label">{label}</span>
         </span>
-        {errors > 0 && <span className="chat-errors">{open ? errors + " failed" : "Step failed"}</span>}
+        {open && errors > 0 && <span className="chat-errors">{errors} failed</span>}
         {open && soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
         {open && !steps && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
       </button>
@@ -917,9 +917,6 @@ const showTime = (e: { target: EventTarget; currentTarget: HTMLElement }) => {
   e.currentTarget.querySelector("[data-tapped]")?.removeAttribute("data-tapped");
   (e.target as Element).closest(".chat-msg")?.setAttribute("data-tapped", "");
 };
-
-const FailedSteps = ({ count }: { count: number }) => count > 0
-  ? <span className="chat-errors">{count} step{count === 1 ? "" : "s"} failed</span> : null;
 
 /** Agent chat inside the person's own: one line, as brief as "Worked for". */
 const AgentChatRow = ({ run, live, open, beside, onToggle, onOpenView, children }: {
@@ -2108,7 +2105,6 @@ export const ChatView = ({
         <button type="button" className="chat-since-jump" onClick={reviewNew} title="Go to the first new activity">
           <strong>Since you last looked</strong>
           <span>{recap.partial && "Recent · "}{recap.counts}</span>
-          <FailedSteps count={recap.errors} />
           <span className="chat-since-text">{recap.result || recap.latest || recap.live}</span>
           <ChatIcon name="right" />
         </button>

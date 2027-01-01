@@ -9,10 +9,15 @@
 real="${HOP_AGY_REAL_BIN:-agy}"
 home="${HOP_AGY_HOME:-}"
 # agy 1.6 changed how it signs in, and refuses a login saved the older way
-# unless told to use that way (2026-12-31). The folder shows which it holds.
+# unless told to use that way (2026-12-31). The folder shows which it holds;
+# the default's newer login is in the keychain instead (looked up, not read).
 saved="${home:-$HOME/.gemini}/antigravity-cli/antigravity-oauth-token"
 unset AGY_UNIFIED_LOGIN
-if [ -s "$saved" ] && [ ! -e "$saved-unified" ]; then
+newer_in_keychain() {
+    [ -z "$home" ] || [ "$home" = "$HOME/.gemini" ] || return 1
+    "${HOP_AGY_KEYCHAIN_TOOL:-/usr/bin/security}" find-generic-password -s gemini -a antigravity-unified >/dev/null 2>&1
+}
+if [ -s "$saved" ] && [ ! -e "$saved-unified" ] && ! newer_in_keychain; then
     export AGY_UNIFIED_LOGIN=false
 fi
 if [ -z "$home" ] || [ "$home" = "$HOME/.gemini" ]; then

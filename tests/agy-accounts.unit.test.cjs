@@ -63,8 +63,9 @@ test('a login saved before agy 1.6 is used the older way, a newer one is not, an
   fs.writeFileSync(path.join(home, acc.MARKER), '{}');
   const fake = path.join(root, 'agy');
   fs.writeFileSync(fake, '#!/bin/sh\necho "${AGY_UNIFIED_LOGIN:-unset}"\n', { mode: 0o755 });
+  let keychain = '/usr/bin/false';
   const launched = (HOP_AGY_HOME) => execFileSync(path.join(__dirname, '..', 'scripts', 'agy-account'), [], {
-    encoding: 'utf8', env: { ...process.env, HOME: root, HOP_AGY_REAL_BIN: fake, HOP_AGY_HOME, AGY_UNIFIED_LOGIN: 'inherited' } }).trim();
+    encoding: 'utf8', env: { ...process.env, HOME: root, HOP_AGY_REAL_BIN: fake, HOP_AGY_KEYCHAIN_TOOL: keychain, HOP_AGY_HOME, AGY_UNIFIED_LOGIN: 'inherited' } }).trim();
   const both = () => [acc.loginEnv({ AGY_UNIFIED_LOGIN: 'inherited' }, home).AGY_UNIFIED_LOGIN, process.platform === 'darwin' ? launched(home) : null];
   const expect = (own) => assert.deepEqual(both(), [own, process.platform === 'darwin' ? own || 'unset' : null]);
   expect(undefined);                                                          // nobody signed in
@@ -80,6 +81,13 @@ test('a login saved before agy 1.6 is used the older way, a newer one is not, an
   assert.equal(acc.shellLaunch({ dir: def, isDefault: true }, '/l'), `HOP_AGY_HOME='${def}' '/l'`);
   assert.equal(launched(''), 'false');
   assert.equal(launched(def), 'false');
+  // Signed in anew, its login is in the keychain beside the older file: that one counts.
+  keychain = '/usr/bin/true';
+  assert.equal(launched(def), 'unset');
+  assert.equal(launched(''), 'unset');
+  assert.equal(acc.olderLogin(def, { inKeychain: () => true }), false);
+  assert.equal(acc.olderLogin(def, { inKeychain: () => false }), true);
+  assert.equal(acc.newerLoginInKeychain(home, () => ''), false, 'an account folder is never looked up there');
   const saw = (o) => { fs.writeFileSync(path.join(cli, 'cache', 'onboarding.json'), JSON.stringify(o)); return acc.firstRunPending(home); };
   assert.equal(acc.firstRunPending(home), false, 'not known: not held against it');
   assert.equal(saw({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }), true);
@@ -138,4 +146,38 @@ test("Google's refusal of an account is read from agy's log, with its verify pag
   assert.equal(loginFinished(plans(1, '')), false);
   assert.equal(loginFinished('Starting experiment refresh after login'), false);
   assert.equal(loginFinished(plans(1, '') + 'I1231 experiment_manager.go:113] Starting experiment refresh after login'), true);
+});
+
+test('a sign-in puts the present login aside, and a cancelled one puts it back', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-aside-'));
+  const file = path.join(root, 'antigravity-cli', 'antigravity-oauth-token-unified');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const work = { dir: root, isDefault: false };
+  assert.equal(acc.setLoginAside(work), null, 'nobody signed in');
+  fs.writeFileSync(file, 'one');
+  const first = acc.setLoginAside(work);
+  assert.ok(!fs.existsSync(file));
+  first.restore();
+  assert.equal(fs.readFileSync(file, 'utf8'), 'one');
+  const second = acc.setLoginAside(work);
+  fs.writeFileSync(file, 'two');
+  second.drop();
+  assert.equal(fs.readFileSync(file, 'utf8'), 'two');
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
+  // The default's is in the keychain; the login never goes into arguments.
+  fs.rmSync(file);
+  let kept = 'se"cret';
+  const calls = [];
+  const run = (args, input) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'delete-generic-password') kept = null;
+    if (args[0] === '-i') kept = Buffer.from(input.trim().split(' ').pop(), 'hex').toString();
+    return args.includes('-w') ? `${kept}\n` : '';
+  };
+  const third = acc.setLoginAside({ dir: root, isDefault: true }, { run, inKeychain: () => true });
+  assert.equal(kept, null);
+  third.restore();
+  assert.equal(kept, 'se"cret');
+  assert.ok(!calls.join('\n').includes('cret'));
+  fs.rmSync(root, { recursive: true, force: true });
 });

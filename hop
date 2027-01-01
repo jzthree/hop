@@ -8093,6 +8093,9 @@ function endSignIn(job, state, message = null) {
     clearTimeout(job.timer);
     clearInterval(job.poll);
     try { job.pty.kill(); } catch (e) { /* gone */ }
+    // Not signed in to another account after all: the login it had comes back.
+    try { if (state === 'done') job.aside?.drop(); else job.aside?.restore(); }
+    catch (e) { log(`[account] could not put the earlier login of ${job.label} back: sign in to it again`, YELLOW); }
     log(`[account] sign-in to ${job.agent} ${job.label}: ${state}${message ? ` — ${message}` : ''}`, state === 'done' ? GREEN : YELLOW);
 }
 /** After a CLI says it is signed in: who it is now, and whether another folder holds the same login. */
@@ -8136,16 +8139,22 @@ function startSignIn(agent, dir, { email = null } = {}) {
     const launch = signInLaunch(agent, home, { email: cleanEmail, logFile });
     if (!launch) return { status: 409, body: { error: `${agent === 'antigravity' ? 'agy' : agent} is not installed here` } };
     let term;
+    let aside = null;
+    if (agent === 'antigravity') {
+        try { aside = agyAccounts.setLoginAside(home); }
+        catch (e) { return { status: 500, body: { error: 'Could not put the present login aside, so nothing was changed' } }; }
+    }
     try {
         fs.mkdirSync(SIGNIN_DIR, { recursive: true, mode: 0o700 });
         // Wide, so a long sign-in link is never wrapped across lines.
         term = signInPtyLib().spawn(launch.file, launch.args, { name: 'xterm-256color', cols: 1000, rows: 50, cwd: SIGNIN_DIR, env: launch.env });
     } catch (e) {
+        try { aside?.restore(); } catch (e2) { /* signed out: the page says so */ }
         return { status: 500, body: { error: `Could not start the sign-in: ${e?.message || e}` } };
     }
     const job = {
         id, agent, dir: home.dir, label: home.isDefault ? 'default' : home.label, startedAt: Date.now(),
-        state: 'running', raw: '', pty: term, chose: false, email: null, duplicateOf: null, logFile
+        state: 'running', raw: '', pty: term, chose: false, email: null, duplicateOf: null, logFile, aside
     };
     signInJob = job;
     log(`[account] signing in to ${agent} ${job.label} (${home.dir})`, CYAN);

@@ -21,8 +21,8 @@ test('every agent file has all that hop asks of one', () => {
         for (const k of ['id', 'name', 'title', 'command']) assert.equal(typeof a[k], 'string', `${a.id}.${k}`);
         assert.match(a.id, /^[a-z][a-z0-9-]{1,30}$/);
         assert.match(a.color.light, /^#[0-9a-f]{6}$/i); assert.match(a.color.dark, /^#[0-9a-f]{6}$/i);
-        assert.ok(['now', 'queue'].includes(a.enter)); assert.equal(typeof a.stopKey, 'string');
-        for (const k of ['interactive', 'exists', 'resume', 'fork', 'start', 'transcript', 'parse', 'readScreen']) assert.equal(typeof a[k], 'function', `${a.id}.${k}`);
+        assert.ok(['now', 'queue'].includes(a.enter)); assert.ok([a.stopKey].flat().every((k) => k && typeof k === 'string'));
+        for (const k of ['interactive', 'exists', 'resume', 'start', 'transcript', 'parse', 'readScreen']) assert.equal(typeof a[k], 'function', `${a.id}.${k}`);
         for (const k of ['install', 'remove', 'installed', 'path', 'event']) assert.equal(typeof a.hook[k], 'function', `${a.id}.hook.${k}`);
         assert.ok(!agents.BUILT_IN.includes(a.id));
         assert.equal(agents.byLaunch(`X=1 command /usr/local/bin/${a.command} --flag`).id, a.id);
@@ -106,7 +106,7 @@ test('Grok\'s screen: its box, a question over it, a turn under way', () => {
     const box = { strategy: 'box', found: true };
     assert.deepEqual(grok.readScreen({ screen: ['  ╭───╮', '  │ ❯ │', '  ╰───╯'], state: box }), { box: true, menu: false, working: false });
     const ask = ['  ┃  ›  Run it', '  ┃  1 (○) Always allow: x', '  ┃  3 (●) Yes, proceed', '  ┃    (○) Yes, and don\'t ask again'];
-    assert.deepEqual(grok.readScreen({ screen: ask, state: { strategy: 'none' } }), { box: false, menu: true, working: false });
+    assert.deepEqual(grok.readScreen({ screen: ask, state: { strategy: 'none' } }), { box: null, menu: true, working: false });
     assert.equal(grok.readScreen({ screen: ['   ⠦ Waiting for response… 0.7s            1.3s ⇣15 [stop]'], state: box }).working, true);
 });
 
@@ -174,4 +174,104 @@ test('hop\'s Claude hook files nothing when it is Grok that runs it', (t) => {
     });
     assert.equal(r.status, 0);
     assert.equal(fs.existsSync(path.join(home, 'claude-sessions')), false);
+});
+
+// Shaped as OpenCode 2.5.1's window gave and drew them.
+const opencode = agents.get('opencode');
+const OC = 'ses_d3056a36dffedHbmZbpzenks2i';
+const ocSays = (id, content, time = {}) => ({ id, type: 'assistant', model: { id: 'qwen3-coder' }, content, time: { created: T, ...time } });
+const ocTool = (id, name, input, state, time) => ({ type: 'tool', id, name, time, state: { input, ...state } });
+
+test('an OpenCode conversation: the last line of a message is the one that counts, in its first place', () => {
+    const lines = [
+        { id: 'm1', type: 'user', text: 'read the sample', time: { created: T } },
+        ocSays('m2', [{ type: 'text', text: 'I will' }]),
+        { id: 'm3', type: 'user', text: 'taken back', time: { created: T } },
+        ocSays('m2', [
+            { type: 'reasoning', text: 'A file.' }, { type: 'text', text: 'I will read it.' },
+            ocTool('c1', 'shell', { command: 'cat a.txt' }, { status: 'completed', metadata: { exit: 0 }, content: [{ type: 'text', text: 'alpha\n' }] }, { created: T, completed: T + 400 }),
+            ocTool('c2', 'edit', { filePath: '/w/a.txt', oldString: 'alpha', newString: 'beta' }, { status: 'error', error: { message: 'no such file' } }, { created: T })
+        ], { completed: T + 500 }),
+        { id: 'm3', gone: true },
+        ocSays('m4', [{ type: 'text', text: 'It says alpha.' }, ocTool('c3', 'shell', { command: 'sleep 9' }, { status: 'running' }, { created: T })])
+    ].map((l) => JSON.stringify(l));
+    const { items, model } = chat.parseTranscriptLines(lines, { agent: 'opencode' });
+    assert.equal(model, 'qwen3-coder');
+    assert.deepEqual(items.map((i) => [i.kind, i.text || i.markdown || i.label, i.status || i.origin || i.progress]), [
+        ['user', 'read the sample', 'you'], ['thinking', 'A file.', undefined], ['assistant', 'I will read it.', true],
+        ['tool', 'Run cat a.txt', 'done'], ['tool', 'Edit w/a.txt', 'error'], ['assistant', 'It says alpha.', true], ['tool', 'Run sleep 9', 'running']
+    ]);
+    const [run, edit] = items.filter((i) => i.kind === 'tool');
+    assert.equal(run.output, 'alpha\n'); assert.equal(run.durationMs, 400);
+    assert.match(edit.diff.patch, /- alpha\n\+ beta/); assert.equal(edit.output, 'no such file');
+});
+
+test('OpenCode: what is a session, and how it comes back', (t) => {
+    for (const c of ['opencode', 'opencode --auto', 'opencode /w']) assert.equal(opencode.interactive(c), true, c);
+    for (const c of ['opencode run hi', 'opencode serve', 'opencode service stop']) assert.equal(opencode.interactive(c), false, c);
+    const file = path.join(tmp(t), 'x.jsonl');
+    const rec = { agent: 'opencode', sessionId: OC, transcriptPath: file, launchCmd: 'opencode -c --auto --server http://127.0.0.1:1 --prompt fix it' };
+    assert.equal(agents.restorePlan(rec, '/w', {}).command, null);
+    fs.writeFileSync(file, '');
+    assert.deepEqual(agents.restorePlan(rec, '/w', {}), { command: `opencode --session ${OC} --auto --server http://127.0.0.1:1`, cwd: '/w', agent: 'opencode' });
+});
+
+test('OpenCode\'s screen: its box, not the prompts above it; none under a question', () => {
+    const edge = '  ╹' + '▀'.repeat(60), foot = '  /w:main          15 (0%)  ctrl+p commands';
+    const said = ['  ┃', '  ┃  hello there', '  ┃', '', '     Done.', ''];
+    const at = (typed, last = foot) => opencode.readScreen({ screen: [...said, '  ┃', ...typed.map((l) => `  ┃  ${l}`), '  ┃', '  ┃  Build · Qwen3 Coder', edge, last] });
+    assert.deepEqual(at(['']), { box: { text: '', rows: 1, collapsed: false }, menu: false, working: false });
+    assert.equal(at(['Ask anything… "Fix a TODO in the codebase"']).box.text, '');
+    assert.equal(at(['first', '  second', '', 'last']).box.text, 'first\n  second\n\nlast');
+    assert.equal(at(['[Pasted ~40 lines]']).box.collapsed, true);
+    for (const l of ['   ⬝⬝■■ esc interrupt    ctrl+p commands', '   ■⬝⬝⬝ esc again to interrupt    ctrl+p commands']) assert.equal(at([''], l).working, true, l);
+    const ask = opencode.readScreen({ screen: [...said, '  ┃', '  ┃  △ Permission required', '  ┃', '  ┃  $ rm x', '  ┃', '  ┃   Allow once   Always allow   Reject      enter confirm', '  ┃'] });
+    assert.deepEqual([ask.box, ask.menu], [null, true]);
+});
+
+test('OpenCode\'s plug-in: in its folder and out again', (t) => {
+    const was = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = tmp(t);
+    t.after(() => { if (was === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = was; });
+    const { hook } = opencode;
+    assert.equal(hook.installed(), false); assert.equal(hook.install().already, false);
+    assert.equal(hook.installed(), true); assert.equal(hook.install().already, true);
+    hook.remove();
+    assert.equal(hook.installed(), false); assert.equal(fs.existsSync(hook.path()), false);
+});
+
+test('OpenCode\'s plug-in files the conversation on screen, once, and only inside hop', async (t) => {
+    const { pathToFileURL } = require('node:url');
+    const make = (await import(pathToFileURL(path.join(__dirname, '../scripts/opencode-plugin.mjs')).href)).default;
+    const home = tmp(t), told = path.join(home, 'told');
+    const script = path.join(home, 'hook.js');
+    fs.writeFileSync(script, `const fs=require('fs');const p=JSON.parse(fs.readFileSync(0,'utf8'));fs.appendFileSync(${JSON.stringify(told)},JSON.stringify([process.argv[3],p.sessionId,p.text||p.ask||''])+'\\n')`);
+    const plugin = make({ node: process.execPath, hook: script });
+    const saved = { HOP_SESSION: process.env.HOP_SESSION, HOP_HOME: process.env.HOP_HOME };
+    t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+    let messages = [{ id: 'm1', type: 'user', text: 'hello', time: { created: T } }], emit = null;
+    const context = {
+        ui: { router: { current: () => ({ type: 'session', sessionID: OC }) } },
+        data: { listen: (f) => { emit = (type, data = {}) => f({ details: { type, data: { sessionID: OC, ...data } } }); return () => {}; },
+            session: { root: (id) => (id === 'ses_child' ? OC : id), get: () => ({ location: { directory: '/w' }, model: { id: 'm' } }), message: { sync: async () => {}, list: () => messages } } }
+    };
+    delete process.env.HOP_SESSION;
+    plugin.setup(context); assert.equal(emit, null, 'nothing outside hop');
+    process.env.HOP_SESSION = 's_0123456789'; process.env.HOP_HOME = home;
+    const file = opencode.transcriptFile(OC);
+    const lines = (f) => { try { return fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+    const until = async (ok) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 25)); assert.ok(ok()); };
+    const stop = plugin.setup(context);
+    emit('session.inbox.delivered');
+    messages = [...messages, { id: 'm2', type: 'assistant', content: [{ type: 'text', text: 'Done.' }], time: { created: T } }];
+    emit('permission.asked', { sessionID: 'ses_child', resources: ['rm x'] });
+    emit('session.execution.succeeded', { sessionID: 'ses_child' });
+    emit('session.execution.succeeded');
+    await until(() => lines(told).length >= 4); stop();
+    assert.deepEqual(lines(told), [['session', OC, ''], ['prompt', OC, 'hello'], ['ask', OC, 'wants your permission: rm x'], ['turn', OC, 'Done.']]);
+    assert.deepEqual(lines(file).map((l) => l.id), ['m1', 'm2']);
+    // Opened again, its fields in another order: nothing is written twice.
+    fs.rmSync(told); messages = messages.map((m) => Object.fromEntries(Object.entries(m).reverse()));
+    const stop2 = plugin.setup(context);
+    await until(() => lines(told).length >= 1); stop2();
+    assert.equal(lines(file).length, 2);
 });

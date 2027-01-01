@@ -22,6 +22,7 @@ Hop gives you secure browser access to local terminals and a built-in MCP server
 
 - **Browser terminal from anywhere** — Tunnel through Cloudflare with no port forwarding
 - **MCP-native terminal control** — Claude Code, Codex, Gemini, Cursor, and other MCP clients can create terminals, stream output, and send input through Hop
+- **Agents that survive a restart** — Claude Code, Codex, Antigravity, Grok Build and OpenCode (for open-weight and local models) come back with their conversation, and show in Chat. [Add another](docs/ADDING-AN-AGENT.md) with one file
 - **One runtime for humans and agents** — The browser UI, local CLI, and MCP server operate on the same sessions
 - **Operationally useful primitives** — Named sessions, port sessions, auto-attach, and explicit workspace snapshots
 - **Auditability built in** — Per-session logs, isolated agent history, and TUI-aware capture defaults

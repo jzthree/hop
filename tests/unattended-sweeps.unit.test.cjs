@@ -395,7 +395,7 @@ test("agy: a second Enter waits three seconds for the first to be read alone", (
   // Read often after Enter, but Enter again only once the whole gap is over.
   assert.match(body, /const gapEnd = Date\.now\(\) \+ \(agent === 'antigravity' \? AGY_ENTER_GAP_MS : 1500\);/);
   assert.match(body, /if \(!early\) await sleepMs\(Math\.max\(0, gapEnd - Date\.now\(\)\)\);/);
-  assert.ok(body.indexOf('if (attempt < 2) sendTerminalInput(e2, ') > body.indexOf('if (!early) await sleepMs('), 'the next Enter comes after the gap');
+  assert.ok(body.indexOf('if (attempt < 2) await pressKeys(e2, ') > body.indexOf('if (!early) await sleepMs('), 'the next Enter comes after the gap');
   // The first Enter waits for the whole message to show.
   assert.match(body, /let t = await whenAllTypedIn\(cb\.session, agent, typed, await readRoomComposer\(cb\.session, agent\)\);/);
 });

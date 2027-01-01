@@ -10028,7 +10028,7 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
     // twice), so its plain fork is the handoff too: a fresh
     // agy that starts from the whole conversation.
     const handoff = (!!wantTarget && (wantTarget !== sourceKind || condense === true))
-        || (!wantTarget && sourceKind === 'antigravity');
+        || (!wantTarget && (sourceKind === 'antigravity' || (!!plugin && !agents.get(plugin.agent).fork)));
     const receiver = wantTarget || sourceKind;
     if (handoff && sourceKind === 'shell') {
         return { status: 400, body: { error: 'This session has no agent conversation to hand off' } };
@@ -11840,8 +11840,12 @@ async function readRoomComposer(internalName, agent = sessionAgentKind(internalN
         const plugin = agents.get(agent);
         if (plugin) {
             if (!r) return null;
-            const s = plugin.readScreen(r) || {};
-            return { ...r, state: { ...r.state, found: r.state.found && s.box !== false, menu: r.state.menu || s.menu === true }, working: s.working ?? screenSaysWorking(r.screen.join('\n')) };
+            const { box, menu, working } = plugin.readScreen(r);
+            const own = box && box !== true;
+            return {
+                ...r, working: working === true, full: own ? { found: true, scrolled: false, ...box } : r.full,
+                state: { ...r.state, found: !!box && (own || r.state.found), menu: menu === true, ...(own ? { text: box.text, isEmpty: !box.text } : {}) }
+            };
         }
         // The same screen says whether a turn is in flight — fresher than the
         // phase (whose screen check is cached for seconds).
@@ -11932,7 +11936,7 @@ const squash = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 // as much as the text's (Codex breaks a long path after a "/"), so it does
 // not count.
 const solid = (t) => String(t || '').replace(/\s+/g, '');
-const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Pasted:|Image)[^\]]*\]/gi;
+const PLACEHOLDER_RE = /\[(?:Pasted text|Pasted Content|Pasted:|Pasted ~|Image)[^\]]*\]/gi;
 // The box shows only what hop typed: the message itself, or the placeholder
 // an app shows for a long paste.
 function boxIsOnly(full, message, agent) {
@@ -12624,7 +12628,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                     }
                 }
                 traceDelivery(cb, 'enter');
-                sendTerminalInput(e2, submitKey);
+                await pressKeys(e2, submitKey);
                 for (let attempt = 0; attempt < 3; attempt++) {
                     // Gone as soon as the box shows it gone; Enter again only
                     // after the whole gap (a second Enter too soon is a line break).
@@ -12671,7 +12675,7 @@ async function deliverIntoAgent(cb, entry, phase, opts = {}) {
                         if (busy && cb.sendNow && !aside && (agent === 'claude' || agents.get(agent)?.sendQueuedKey)) await sendAgentsQueue(e2, cb.session, entry, agent);
                         return ownBox ? ownBoxSent(cb, ownBox, entry) : { ok: true };
                     }
-                    if (attempt < 2) sendTerminalInput(e2, submitKey === '\x1bm' ? '\r' : submitKey);
+                    if (attempt < 2) await pressKeys(e2, submitKey === '\x1bm' ? '\r' : submitKey);
                 }
                 // Never leave it typed and unsent.
                 const cleared = gated ? await clearOwnText(e2, cb.session, sending) : false;
@@ -12698,6 +12702,11 @@ const agySettings = () => {
 };
 // Claude's own queue, sent now. False where this Claude has no such key, or
 // when its box holds a draft, which the key would send as well.
+// One key, or several one after the other ("Esc twice"): written together they
+// read as another key.
+async function pressKeys(e2, keys) {
+    for (const [i, key] of [keys].flat().entries()) { if (i) await sleepMs(150); await sendTerminalInput(e2, key); }
+}
 async function sendAgentsQueue(e2, session, entry, agent) {
     const plugin = agents.get(agent);
     if (plugin) {
@@ -23293,7 +23302,7 @@ happens until someone clicks it.
                             : 'No turn is running on its screen.' });
                         e2 = await attachTerminalApiClient(target, entry.displayName || target, { actor: 'system', label: 'stop', typeOnly: true });
                         try { await Promise.race([e2?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* press anyway */ }
-                        await sendTerminalInput(e2, agents.get(entry.agent)?.stopKey || '\x1b');
+                        await pressKeys(e2, agents.get(entry.agent)?.stopKey || '\x1b');
                         let quiet = 0;
                         for (let i = 0; i < 12 && quiet < 2; i++) {
                             await sleepMs(250);

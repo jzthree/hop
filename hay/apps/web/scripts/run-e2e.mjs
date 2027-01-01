@@ -412,6 +412,13 @@ const checkChat = async (browser) => {
   assert.equal(await chapters.getByRole("option").count(), 2);
   await chapters.getByRole("option", { name: /Explain the earlier result/ }).click();
   await page.waitForFunction(() => document.querySelector(".chat-feed").scrollTop < 15);
+  // The Latest button comes and goes over the text, which never shifts for it.
+  const latest = page.getByRole("button", { name: "Jump to latest" }), feedHeight = () => page.locator(".chat-feed").evaluate((el) => el.clientHeight);
+  await latest.waitFor();
+  const withLatest = await feedHeight();
+  await latest.click();
+  await latest.waitFor({ state: "detached" });
+  assert.equal(await feedHeight(), withLatest);
   await page.reload();
   await draft.waitFor();
   assert.equal(await draft.inputValue(), "Unsent draft");

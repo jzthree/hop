@@ -9258,8 +9258,11 @@ a.session-badge:hover { text-decoration: underline; }
   flex: none;
 }
 
+/* Over the conversation, never in a row of its own: it comes and goes at the
+   very end, and the text there would shift back each time. */
 .chat-jump-btn {
-  margin: 0 auto 6px;
+  position: absolute; inset: auto 0 100%; z-index: 1;
+  width: max-content; margin: 0 auto 8px;
   display: flex;
   align-items: center;
   gap: 5px;

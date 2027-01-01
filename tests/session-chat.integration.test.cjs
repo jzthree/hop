@@ -216,6 +216,11 @@ test('GET /api/sessions/chat serves normalized transcript items and supports rev
         const tail = await search('limit=1');
         assert.equal(tail.turnStart, 'agent');
         assert.equal((await search('limit=1&before=' + encodeURIComponent(tail.older))).turnStart, 'agent');
+        const personal = await search('lastPrompt=1');
+        if (hits) {
+            assert.equal(personal.hits[0].id, 'u2');
+            assert.equal((await search('before=' + encodeURIComponent(personal.hits[0].cursor))).items.at(-1).text, 'One more');
+        }
 
         // Claude's conversation is filed here and only the shell runs: it ended.
         // Chat says so, and what is written is held, never run by the shell.

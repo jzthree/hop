@@ -6,18 +6,24 @@ const os = require('node:os');
 const path = require('node:path');
 const { findInChat, readChatAfter, readSessionChat } = require('../lib/session-chat.js');
 
+// Stands in for ripgrep: the same pattern, over the same lines.
+const offsetsIn = (file) => async (pattern) => {
+    const re = new RegExp(pattern, 'i');
+    let at = 0;
+    return fs.readFileSync(file, 'utf8').split('\n').flatMap((l) => {
+        const start = at;
+        at += Buffer.byteLength(l) + 1;
+        return re.test(l) ? [start] : [];
+    });
+};
+
 test('words are found anywhere in a long conversation, each with its own page and what follows', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-find-'));
     const file = path.join(dir, 'c.jsonl');
     const said = (text, i) => JSON.stringify({ type: 'assistant', timestamp: new Date(1e12 + i * 1000).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\n';
     const texts = Array.from({ length: 4000 }, (_, i) => i === 30 ? 'We keep the **north\nsensor** here, a <b> & "c".' : i === 3990 ? 'North sensor again.' : `Entry ${i} ` + 'x'.repeat(200));
     fs.writeFileSync(file, texts.map(said).join(''));
-    // Stands in for ripgrep: the same pattern, over the same lines.
-    const lines = async (pattern) => {
-        const re = new RegExp(pattern, 'i');
-        let at = 0;
-        return fs.readFileSync(file, 'utf8').split('\n').flatMap((l) => { const start = at; at += Buffer.byteLength(l) + 1; return re.test(l) ? [start] : []; });
-    };
+    const lines = offsetsIn(file);
     try {
         const { hits, more } = await findInChat(file, 'north  sensor', { agent: 'claude', lines });
         assert.equal(more, false);
@@ -35,6 +41,33 @@ test('words are found anywhere in a long conversation, each with its own page an
         assert.equal((await findInChat(file, 'entry', { agent: 'claude', lines, max: 5 })).more, true);
         assert.deepEqual(readChatAfter(file, '1:0'), { expired: true });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('jumping to my last message skips automated prompts and returns only its location', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hop-chat-last-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'c.jsonl');
+    const formats = {
+        claude: (text) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt: text } }),
+        codex: (text) => ({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }),
+        antigravity: (text) => ({ type: 'USER_INPUT', content: text })
+    };
+    for (const [agent, prompt] of Object.entries(formats)) {
+        const lines = offsetsIn(file);
+        const write = (prompts) => fs.writeFileSync(file, prompts.map((s) => JSON.stringify(prompt(s)) + '\n').join(''));
+        const find = () => findInChat(file, '', { agent, lines, lastPrompt: true });
+        const automatic = ['[hop check-back] Review', '[hop message from session "worker"] More work'];
+        write(automatic);
+        assert.deepEqual((await find()).hits, []);
+        write(['Earlier café', 'Where did it finish?', ...automatic]);
+        const { hits } = await find();
+        assert.equal(hits.length, 1);
+        const { id, cursor } = hits[0];
+        assert.deepEqual(hits[0], { id, cursor });
+        const back = readSessionChat(file, { agent, before: cursor });
+        assert.equal(back.items.at(-1).text, 'Where did it finish?');
+        assert.equal(back.items.at(-1).id, id);
+    }
 });
 
 test('a quoted message is found by its place and time, with what was said around it', () => {

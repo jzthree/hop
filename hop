@@ -21084,7 +21084,7 @@ happens until someone clicks it.
                     const qs = new URLSearchParams({ name: remote.name, limit: String(limit) });
                     if (sinceRev) qs.set('rev', sinceRev);
                     if (before) qs.set('before', before);
-                    for (const k of ['after', 'find', 'at', 'reuse']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
+                    for (const k of ['after', 'find', 'lastPrompt', 'at', 'reuse']) if (typeof parsedUrl.query[k] === 'string') qs.set(k, parsedUrl.query[k]);
                     const r = await machines.rpc(remote.machine, 'GET', '/api/sessions/chat?' + qs.toString());
                     const body = r && r.body && typeof r.body === 'object' ? { ...r.body, machine: remote.machine } : r?.body;
                     res.writeHead(r.status || 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -21128,10 +21128,11 @@ happens until someone clicks it.
                     res.end(JSON.stringify(page.expired ? { error: 'This conversation changed. Refresh to load its history.' } : { ok: true, ...page }));
                     return;
                 }
-                if (typeof parsedUrl.query.find === 'string') {
-                    const needle = parsedUrl.query.find.trim();
-                    const rg = needle.length >= 2 && needle.length <= 200 && tPath ? await resolveRgRunner() : null;
-                    const found = rg ? await sessionChat.findInChat(tPath, needle, { agent: entry?.agent || undefined, lines: (pattern) => matchingLineOffsets(rg, tPath, pattern, req) }) : null;
+                const lastPrompt = parsedUrl.query.lastPrompt === '1';
+                if (lastPrompt || typeof parsedUrl.query.find === 'string') {
+                    const needle = lastPrompt ? '' : parsedUrl.query.find.trim();
+                    const rg = tPath && (lastPrompt || (needle.length >= 2 && needle.length <= 200)) ? await resolveRgRunner() : null;
+                    const found = rg ? await sessionChat.findInChat(tPath, needle, { agent: entry?.agent || undefined, lastPrompt, lines: (pattern) => matchingLineOffsets(rg, tPath, pattern, req) }) : null;
                     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
                     res.end(JSON.stringify(found ? { ok: true, ...found } : { ok: true, hits: null }));
                     return;

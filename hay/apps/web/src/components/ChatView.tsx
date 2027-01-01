@@ -1423,7 +1423,7 @@ export const ChatView = ({
     const clear = revealMessage(pane ?? feed, destination);
     if (!pane) {
       position.current = readingPosition(feed);
-      setPausedAt(feed.scrollHeight - feed.clientHeight - feed.scrollTop > 2 ? tailId : null);
+      setPausedAt(inPast || feed.scrollHeight - feed.clientHeight - feed.scrollTop > 2 ? tailId : null);
     }
     const id = window.setTimeout(() => setDestination(null), 5000);
     return () => { window.clearTimeout(id); clear?.(); };
@@ -1593,14 +1593,31 @@ export const ChatView = ({
 
   // A whole page of background work can shrink to a single row. Look for
   // the last exchange, a few pages back at most.
-  const canSeek = !!snap?.older && !readFrom && !!loadEarlier && earlier === "ready";
-  const seekContext = canSeek && mode !== "all" && contextPages.current < 3 &&
+  const missingContext = !!snap?.older && !readFrom && !inPast && mode !== "all" &&
     grouped.some((e) => e.kind === "run") && !grouped.some((e) => e.kind === "message" && e.item.kind === "user");
+  const seekContext = missingContext && !!loadEarlier && earlier === "ready" && contextPages.current < 3;
   useEffect(() => {
     if (!seekContext || !active || loadingEarlier.current) return;
     contextPages.current++;
     void loadEarlier?.();
   }, [seekContext, active, loadEarlier]);
+
+  // After a long run of agent work, skip straight to the last exchange
+  // on request. Keep the live end in place until the reader asks to jump.
+  const [promptSearch, setPromptSearch] = useState<EarlierState | "empty">("ready");
+  useEffect(() => { if (!missingContext) setPromptSearch("ready"); }, [missingContext]);
+  const jumpToLastPrompt = async () => {
+    setPromptSearch("loading");
+    try {
+      const res = await fetch(`/api/sessions/chat?${new URLSearchParams({ name: session, lastPrompt: "1", limit: "1" })}`, { cache: "no-store" });
+      if (!res.ok) throw new Error();
+      const { hits, more } = await res.json() as { hits?: { id: string; cursor: string }[] | null; more?: boolean };
+      if (!hits || (!hits.length && more)) throw new Error();
+      if (!hits.length) { setPromptSearch("empty"); return; }
+      await goToHit(hits[0], "");
+      setPromptSearch("ready");
+    } catch { setPromptSearch("failed"); }
+  };
 
   useLayoutEffect(() => {
     promptRows.current = feedRef.current?.querySelectorAll<HTMLElement>(":scope > .chat-msg.origin-you") ?? [];
@@ -2124,7 +2141,13 @@ export const ChatView = ({
       <div className="chat-feed" role="region" aria-label="Conversation" tabIndex={0} ref={feedRef} onScroll={onFeedScroll} onClick={showTime}>
         {loadEarlier && (
           <div className="chat-more-row">
-            <button type="button" className="chat-more-btn" onClick={loadEarlier} disabled={earlier === "loading"}>
+            {missingContext && contextPages.current >= 3 && earlier !== "loading" && (
+              promptSearch === "empty" ? <span role="status">No messages from you yet</span> :
+                <button type="button" className="chat-more-btn" onClick={jumpToLastPrompt} disabled={promptSearch === "loading"}>
+                  {promptSearch === "loading" ? "Finding your message…" : promptSearch === "failed" ? "Retry finding my last message" : "My last message"}
+                </button>
+            )}
+            <button type="button" className="chat-more-btn" onClick={loadEarlier} disabled={earlier === "loading" || promptSearch === "loading"}>
               {earlier === "loading" ? "Loading earlier messages…" : earlier === "failed" ? "Couldn’t load earlier messages. Retry" : "Load earlier messages"}
             </button>
           </div>
@@ -2182,7 +2205,7 @@ export const ChatView = ({
       {!readFrom && <ChatQuote feed={feedRef} onQuote={quoteIn} />}
       {!readFrom && mode === "side" && <ChatQuote feed={paneRef} onQuote={quoteIn} />}
       {!readFrom && <footer className="chat-composer-wrap">
-        {pausedAt !== null && (
+        {(pausedAt !== null || inPast) && (
           <button type="button" className="chat-jump-btn" onClick={jumpBottom} aria-label="Jump to latest">
             <ChatIcon name="latest" />{!inPast && pausedAt !== tailId && tailId ? "New activity" : "Latest"}
           </button>

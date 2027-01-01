@@ -214,6 +214,52 @@ describe("All, My chat and Side by side", () => {
     expect(button(/Agent chat/)).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("jumps past pages of agent work to my last exchange and returns to the live end with my draft", async () => {
+    let pages = 0, lookups = 0;
+    const tail = snapshot(activity.slice(1), { turnStart: "agent", hasMore: true, older: "p0" });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const q = new URL(url, "http://x").searchParams;
+      const json = () => {
+        if (q.has("lastPrompt")) { lookups++; return { hits: [{ id: "q", cursor: "10:200:0" }] }; }
+        if (q.get("before") === "10:200:0") return { items: [start[0]] };
+        if (q.get("after") === "10:200") return { items: [start[1]], later: "10:300" };
+        if (q.has("before")) return { items: [{ ...activity[2], id: "p" + ++pages }], older: "p" + pages, turnStart: "agent" };
+        return tail;
+      };
+      return { ok: true, json };
+    }));
+    render(chat(tail.items, "demo", tail));
+    const jump = await screen.findByRole("button", { name: "My last message" });
+    expect(pages).toBe(3);
+    expect(lookups).toBe(0);
+    expect(feed().queryByText("Still waiting.")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Compare again" } });
+    fireEvent.click(jump);
+    await screen.findByText("Watch both builds");
+    expect(lookups).toBe(1);
+    expect(screen.getByText("I’ll watch the builds.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "My last message" })).toBeNull();
+    fireEvent.click(button("Jump to latest"));
+    await screen.findByRole("button", { name: "My last message" });
+    expect(button(/Agent chat/)).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("textbox")).toHaveValue("Compare again");
+    expect(pages).toBe(3);
+  });
+
+  it("distinguishes an incomplete search from a session with no personal prompt", async () => {
+    let pages = 0, attempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: () => url.includes("lastPrompt=")
+      ? { hits: [], more: ++attempts === 1 }
+      : { items: [{ ...activity[0], id: "p" + ++pages }], older: "p" + pages }
+    })));
+    render(chat(activity, "demo", { hasMore: true, older: "p0" }));
+    fireEvent.click(await screen.findByRole("button", { name: "My last message" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry finding my last message" }));
+    await screen.findByText("No messages from you yet");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button("Load earlier messages")).toBeEnabled();
+  });
+
   it("keeps a decision in an update visible when more replies follow", () => {
     render(chat([...start, activity[0],
       { kind: "assistant", id: "decision", at: 5000, progress: true, markdown: "Which report should I publish?" },

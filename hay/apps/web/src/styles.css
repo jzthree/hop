@@ -8676,7 +8676,8 @@ a.session-badge:hover { text-decoration: underline; }
   .chat-since-text { flex-basis: 100%; order: 1; }
   .chat-since-jump svg { display: none; }
 }
-.chat-more-row { text-align: center; }
+.chat-more-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
+.chat-more-row > span { color: var(--chat-muted); font: 13px/1.4 var(--font-sans); }
 .chat-more-btn {
   border: 1px solid var(--line);
   background: var(--panel);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { relativeTime } from "../utils/switcherModel";
-import { accountLine, actionText, creditInfo, meterNote, modelLabel, paidLine, RESET_GAPS, resetGapLabel, resetsLine, sameLogins, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
+import { FIRST_RUN_NOTE, accountLine, actionText, creditInfo, meterNote, modelLabel, paidLine, RESET_GAPS, resetGapLabel, resetsLine, sameLogins, setupProgress, waitingLine, type Account, type AccountsOverview, type AgentKind } from "../utils/accounts";
 import { STALE_MS } from "../utils/usage";
 import { RemoveAccountAsk, RemoveAccountButton } from "./AccountRemove";
 import { useAccountSetup } from "./AccountSetup";
@@ -288,6 +288,7 @@ export const AccountsSection = ({ onNotice, now }: Props) => {
                           {a.sessions > 0 && <span className="acct-sessions">{a.sessions} {a.sessions === 1 ? "session" : "sessions"}</span>}
                         </div>
                         {duplicate && <div className="acct-none acct-waiting">Same login as {duplicate}</div>}
+                        {!out && a.firstRun && <div className="acct-none acct-waiting">{FIRST_RUN_NOTE}</div>}
                         <div className="acct-head">
                           {!out && (list.length > 1 || a.pooled === false) && (
                             <label className="acct-pool" title="Whether a stopped session may be moved to this account">

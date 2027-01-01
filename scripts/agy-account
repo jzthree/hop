@@ -8,6 +8,13 @@
 # it uses the login kept in the folder.
 real="${HOP_AGY_REAL_BIN:-agy}"
 home="${HOP_AGY_HOME:-}"
+# agy 1.6 changed how it signs in, and refuses a login saved the older way
+# unless told to use that way (2026-12-31). The folder shows which it holds.
+saved="${home:-$HOME/.gemini}/antigravity-cli/antigravity-oauth-token"
+unset AGY_UNIFIED_LOGIN
+if [ -s "$saved" ] && [ ! -e "$saved-unified" ]; then
+    export AGY_UNIFIED_LOGIN=false
+fi
 if [ -z "$home" ] || [ "$home" = "$HOME/.gemini" ]; then
     exec "$real" "$@"
 fi

@@ -344,6 +344,7 @@ test('accounts that cannot take it are passed over', () => {
   const room = [row('weekly_all', 10)];
   const plan = (others) => u.planForStop({ stop: STOP, session: { model: 'claude-opus-5-5', homeDir: 'a' }, now: NOW, accounts: [account('a', full), ...others] });
   assert.equal(plan([account('b', room, { pooled: false })]).action, 'wait', 'taken out of the rotation');
+  assert.equal(plan([account('b', room, { firstRun: true })]).action, 'wait', 'not set up yet: it would stop at the first screens');
   assert.equal(plan([account('b', room, { loggedIn: false })]).action, 'wait', 'logged out');
   assert.equal(plan([account('b', room, { email: 'a@example.org' })]).action, 'wait', 'the same login in another folder');
   // One email, a personal plan and a workspace's: two logins, each with its own limits.

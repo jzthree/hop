@@ -7018,6 +7018,11 @@ function agyRecordIsCurrent(internalName) {
 // came back asking for permission (2026-11-22). HOP_AGY_ASK_PERMISSIONS=1
 // leaves it to the recorded launch.
 const AGY_ALLOW_ALL = process.env.HOP_AGY_ASK_PERMISSIONS === '1' ? [] : ['--dangerously-skip-permissions'];
+/** The word that starts agy as `home`'s account (null, or gone: the default's). */
+function agyWordFor(home) {
+    const own = home && home.dir && !home.missing ? home : { dir: GEMINI_HOME, isDefault: true };
+    return agyAccounts.shellLaunch(own, AGY_LAUNCHER, AGY_BIN);
+}
 function agyResumeFlags(launchCmd) {
     const argv = String(launchCmd || '').split(/\s+/).filter(Boolean);
     const keep = [...AGY_ALLOW_ALL];
@@ -7169,8 +7174,7 @@ function agyRestorePlan(rec, cwd, home = null) {
     const flags = agyResumeFlags(rec.launchCmd);
     // An account folder: agy through its launcher, with the account named
     // in the command itself (the room's environment may predate it).
-    const word = home && home.dir && !home.missing ? agyAccounts.shellLaunch(home, AGY_LAUNCHER) : AGY_BIN;
-    const plan = { command: [word, '--conversation', `'${rec.sessionId}'`, ...flags].join(' '), cwd, agent: 'antigravity' };
+    const plan = { command: [agyWordFor(home), '--conversation', `'${rec.sessionId}'`, ...flags].join(' '), cwd, agent: 'antigravity' };
     if (home && home.missing) plan.warning = `its Antigravity account folder ${tildePath(home.missing)} is gone — resuming on the default account`;
     return plan;
 }
@@ -7616,7 +7620,7 @@ async function checkAgyModels() {
     const bin = agentBinary('agy');
     if (!bin || loadAccountsState().agyModelFallback !== true) return;
     const ids = [];
-    await runAgentProbe(bin, ['models'], { env: usageProbeEnv(), onStart: (send, end) => end(), onLine: () => {}, onText: (line) => { ids.push(line.trim().split(/\s/)[0]); } });
+    await runAgentProbe(bin, ['models'], { env: agyAccounts.loginEnv(usageProbeEnv(), GEMINI_HOME), onStart: (send, end) => end(), onLine: () => {}, onText: (line) => { ids.push(line.trim().split(/\s/)[0]); } });
     const opus = agentUsage.newestOpus('antigravity', ids);
     const st = loadAccountsState();
     if (!opus || opus === st.newestOpus?.antigravity) return;
@@ -7648,7 +7652,7 @@ async function probeAgyUsage(home) {
     const launch = agyAccounts.launchFor(home, { bin, browser: false, dataDir });
     const signedOut = (finish) => finish({ signedOut: true });
     const reply = await runAgentProbe(launch.file, [...launch.args, '-p', '/quota', '--output-format', 'json', '--print-timeout', '15s', '--log-file', logFile], {
-        env: usageProbeEnv(),
+        env: agyAccounts.loginEnv(usageProbeEnv(), home.dir),
         onStart: (send, end) => end(),
         onText: (line, finish) => { if (agyAccounts.SIGNED_OUT_RE.test(line)) signedOut(finish); },
         onLine: (j, send, finish) => { if (j && typeof j === 'object' && 'status' in j) finish(j); }
@@ -7764,6 +7768,7 @@ async function listAccounts({ maxAgeMs = USAGE_MAX_AGE_MS, agents = ['claude', '
             plan: h.login?.plan || usage?.plan || null,
             usage, usageAt: reading?.at || null,
             pooled: canRotate ? !state.excluded.includes(h.dir) : null,
+            ...(agent === 'antigravity' && agyAccounts.firstRunPending(h.dir) ? { firstRun: true } : {}),
             spendFirst: state.spendFirst.includes(h.dir),
             sessions: counts.get(`${agent}:${h.dir}`) || 0
         };
@@ -8026,6 +8031,7 @@ function signInView(job) {
     return {
         id: job.id, agent: job.agent, dir: job.dir, label: job.label, startedAt: job.startedAt,
         state: job.state, url: read.url, wantsCode: job.state === 'running' && read.wantsCode && !job.accepted,
+        firstRun: job.agent === 'antigravity' && job.state === 'done' && agyAccounts.firstRunPending(job.dir),
         codeSent: Date.now() - (job.codeSent || 0) < 15_000, accepted: !!job.accepted,
         plans: job.state === 'running' && job.accepted ? agentSignin.planMenu(job.raw)?.map((p) => p.label) || null : null,
         lines: read.lines, email: job.email || null, duplicateOf: job.duplicateOf || null,
@@ -8036,6 +8042,7 @@ function signInView(job) {
 /** The CLI and its environment for signing `home` in. */
 function signInLaunch(agent, home, { email = null, logFile = null } = {}) {
     const env = usageProbeEnv();
+    delete env.AGY_UNIFIED_LOGIN;
     env.TERM = 'xterm-256color';
     if (agent === 'claude' || agent === 'codex') {
         const bin = agentBinary(agent);
@@ -8148,6 +8155,7 @@ function startSignIn(agent, dir, { email = null } = {}) {
                 const said = fs.readFileSync(logFile, 'utf8');
                 email = agyAccounts.emailFromLog(said);
                 job.accepted = job.accepted || agyAccounts.codeAccepted(said);
+                job.finished = agyAccounts.loginFinished(said);
             } catch (e) { return; }
             if (!email && job.state === 'running') {
                 // Only Google's final word ends it early (a 403 alone may pass).
@@ -8163,7 +8171,7 @@ function startSignIn(agent, dir, { email = null } = {}) {
             const through = job.accepted && !agentSignin.planMenu(job.raw) && agentSignin.readSignIn(agent, job.raw).succeeded;
             const settled = through && job.through;
             job.through = through;
-            if (!(email || settled) || job.state !== 'running') return;
+            if (!(email || settled || job.finished) || job.state !== 'running') return;
             clearInterval(job.poll);
             job.email = email;
             job.confirming = true;
@@ -10043,7 +10051,7 @@ async function forkSessionCore({ name, internalName, target, condense } = {}) {
             const flags = agyResumeFlags(sourceKind === 'antigravity' ? agyRec.launchCmd : null);
             // Restore, recover and working/done need hop's hooks in agy's config.
             try { installAgyHook(); } catch (e) { /* the fork still starts */ }
-            command = [AGY_BIN, ...flags, '-i', shq(prompt)].join(' ');
+            command = [agyWordFor(null), ...flags, '-i', shq(prompt)].join(' ');
         } else {
             const launcher = receiver === 'claude' && rec ? (rebuildClaudeLaunch(rec.launchCmd) || AGENT_BIN.claude) : AGENT_BIN[receiver];
             command = `${launcher} ${shq(prompt)}`;
@@ -27649,9 +27657,8 @@ async function main() {
         if (!command && plan?.agyLost) {
             const made = writeAgyRecoveryHandoff(target, display, plan.cwd || cwd, plan.agyLost.rec, { dryRun });
             const home = plan.agyLost.home;
-            const word = home && home.dir && !home.missing ? agyAccounts.shellLaunch(home, AGY_LAUNCHER) : AGY_BIN;
             const q = (t) => `'${String(t).replace(/'/g, `'\\''`)}'`;
-            command = [word, ...agyResumeFlags(plan.agyLost.rec.launchCmd), '-i', q(agyRecovery.startPrompt(made.file, display))].join(' ');
+            command = [agyWordFor(home), ...agyResumeFlags(plan.agyLost.rec.launchCmd), '-i', q(agyRecovery.startPrompt(made.file, display))].join(' ');
             kind = 'antigravity';
             log(`${display}: its Antigravity conversation ${String(plan.agyLost.rec.sessionId).slice(0, 8)}… cannot be reopened — ${AGY_LOST_WHY}.`, YELLOW);
             log(`  Starting a new one that reads what hop kept of it (${made.summary}):`, RESET);

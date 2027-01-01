@@ -55,6 +55,38 @@ test('how agy is started for an account, for a check, and in a terminal', () => 
   assert.ok(acc.SIGNED_OUT_RE.test('Authentication required. Please visit the URL to log in:'));
 });
 
+test('a login saved before agy 1.6 is used the older way, a newer one is not, and unfinished first screens are noticed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-login-'));
+  const home = path.join(root, '.gemini_work');
+  const cli = path.join(home, 'antigravity-cli');
+  fs.mkdirSync(path.join(cli, 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(home, acc.MARKER), '{}');
+  const fake = path.join(root, 'agy');
+  fs.writeFileSync(fake, '#!/bin/sh\necho "${AGY_UNIFIED_LOGIN:-unset}"\n', { mode: 0o755 });
+  const launched = (HOP_AGY_HOME) => execFileSync(path.join(__dirname, '..', 'scripts', 'agy-account'), [], {
+    encoding: 'utf8', env: { ...process.env, HOME: root, HOP_AGY_REAL_BIN: fake, HOP_AGY_HOME, AGY_UNIFIED_LOGIN: 'inherited' } }).trim();
+  const both = () => [acc.loginEnv({ AGY_UNIFIED_LOGIN: 'inherited' }, home).AGY_UNIFIED_LOGIN, process.platform === 'darwin' ? launched(home) : null];
+  const expect = (own) => assert.deepEqual(both(), [own, process.platform === 'darwin' ? own || 'unset' : null]);
+  expect(undefined);                                                          // nobody signed in
+  fs.writeFileSync(path.join(cli, 'antigravity-oauth-token'), 'x');
+  expect('false');
+  fs.writeFileSync(path.join(cli, 'antigravity-oauth-token-unified'), 'x');
+  expect(undefined);
+  // The default account goes through the launcher only while its login is an older one.
+  const def = path.join(root, '.gemini');
+  assert.equal(acc.shellLaunch({ dir: def, isDefault: true }, '/l'), 'agy');
+  fs.mkdirSync(path.join(def, 'antigravity-cli'), { recursive: true });
+  fs.writeFileSync(path.join(def, 'antigravity-cli', 'antigravity-oauth-token'), 'x');
+  assert.equal(acc.shellLaunch({ dir: def, isDefault: true }, '/l'), `HOP_AGY_HOME='${def}' '/l'`);
+  assert.equal(launched(''), 'false');
+  assert.equal(launched(def), 'false');
+  const saw = (o) => { fs.writeFileSync(path.join(cli, 'cache', 'onboarding.json'), JSON.stringify(o)); return acc.firstRunPending(home); };
+  assert.equal(acc.firstRunPending(home), false, 'not known: not held against it');
+  assert.equal(saw({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }), true);
+  assert.equal(saw({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 test('the launcher script runs plain agy for the default and refuses a folder hop did not set up', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-launch-'));
   const fake = path.join(root, 'agy');
@@ -102,4 +134,8 @@ test("Google's refusal of an account is read from agy's log, with its verify pag
   assert.equal(ineligibleFromLog(plans(0, why) + plans(1, '')), null, 'the latest look counts');
   assert.equal(codeAccepted(plans(0, why)), true);
   assert.equal(emailFromLog(plans(0, why)), null);
+  const { loginFinished } = require('../lib/agy-accounts');
+  assert.equal(loginFinished(plans(1, '')), false);
+  assert.equal(loginFinished('Starting experiment refresh after login'), false);
+  assert.equal(loginFinished(plans(1, '') + 'I1231 experiment_manager.go:113] Starting experiment refresh after login'), true);
 });

@@ -30,6 +30,8 @@ export type Account = {
   plan: string | null; usage: AccountUsage | null; usageAt: number | null;
   /** Whether a stopped session may be moved here; null where there is no rotation. */
   pooled: boolean | null;
+  /** Antigravity has yet to ask its first-run questions there, so hop moves nothing to it by itself. */
+  firstRun?: boolean;
   /** Its usage and banked resets go before the others' (a plan about to end). */
   spendFirst?: boolean;
   /** Used only when no other account has room (the login its person works on otherwise). */
@@ -220,9 +222,14 @@ export type SignInJob = {
   /** Another folder of the same agent holds this same login. */
   duplicateOf: string | null;
   message: string | null; endedAt: number | null;
+  /** Signed in, with Antigravity's first-run screens still to come. */
+  firstRun?: boolean;
   /** Google's page to verify an account it refused (Antigravity). */
   verifyUrl?: string | null;
 };
+
+/** What is left to do on an account Antigravity has not set up yet. */
+export const FIRST_RUN_NOTE = "One step left: start a session on this account and go through Antigravity’s first screens. Until then, hop won’t move sessions to it by itself.";
 
 /** Where a sign-in stands, in one line. */
 export const signInStatus = (job: SignInJob): string => {

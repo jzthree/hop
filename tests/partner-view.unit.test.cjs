@@ -157,3 +157,21 @@ test("what fits the watcher's window reaches the session it may view, and no oth
     await assert.rejects(reader.read('ada', 'other', 'screen', { fit: { cols: 120, rows: 40 } }), /not open for you/);
     assert.deepEqual(sat, [['ada', 's_1', { cols: 120, rows: 40, open: true }]]);
 });
+
+test('the terminal: its history as far back as asked, within what is kept, and never at the cost of the screen', async () => {
+    const depths = [];
+    const { reader } = hop({ screen: async (s, lines) => { depths.push(lines); return { data: '\x1bc' + 'x'.repeat(lines > 500 ? 5 * 1024 * 1024 : 8), offset: 10, cols: 80, rows: 24 }; } });
+    await reader.read('ada', 'orbit', 'screen');
+    assert.deepEqual(depths, [undefined], 'unasked, it is as it was');
+    await reader.read('ada', 'orbit', 'screen', { lines: 300 });
+    await reader.read('ada', 'orbit', 'screen', { lines: -4 });
+    await reader.read('ada', 'orbit', 'screen', { lines: 'all of it' });
+    assert.deepEqual(depths.slice(1), [300, 0, undefined]);
+    depths.length = 0;
+    const big = await reader.read('ada', 'orbit', 'screen', { lines: 1e9 });
+    assert.deepEqual(depths, [1000, undefined], 'no more than is kept, and too much to read is asked again without it');
+    assert.equal(big.data.length, 10);
+    depths.length = 0;
+    assert.equal((await reader.read('ada', 'orbit', 'screen', { since: 3, cols: 100, rows: 24, lines: 300 })).reset, true);
+    assert.deepEqual(depths, [300], 'a whole screen sent later carries it too');
+});

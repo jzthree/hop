@@ -28,6 +28,8 @@ const get = async (url: string, signal?: AbortSignal) => {
 
 type Screen = { off?: boolean; reset?: boolean; data?: string; offset?: number; cols?: number; rows?: number };
 const FONT = 13;
+// The history their hop is asked for with the whole terminal: what it keeps.
+const HISTORY = 1000;
 
 // A tile can look at the same read-only screen as the full page. Keep it
 // off the local terminal sockets and stop polling when it leaves the wall.
@@ -153,7 +155,7 @@ export const PartnerScreen = ({ id, theme: mine, preview = false, fontSize = FON
           const taking = asks && document.hasFocus();
           const mine = room.cols ? `&fitCols=${room.cols}&fitRows=${room.rows}${taking ? "&open=1" : ""}${document.hasFocus() ? "" : "&passive=1"}` : "";
           const one = asking = new AbortController();
-          const d = await get(lookUrl(id, "screen") + at + mine, one.signal) as Screen;
+          const d = await get(lookUrl(id, "screen") + (preview ? "" : `&lines=${HISTORY}`) + at + mine, one.signal) as Screen;
           if (stop.signal.aborted) return;
           if (mine && taking) asks = false;
           if (d.off) { setNote("It is not running now"); since = null; await sleep(2000); continue; }

@@ -50,6 +50,7 @@ test('jumping to my last message skips automated prompts and returns only its lo
     const formats = {
         claude: (text) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt: text } }),
         codex: (text) => ({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }),
+        grok: (text) => ({ params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } } } }),
         antigravity: (text) => ({ type: 'USER_INPUT', content: text })
     };
     for (const [agent, prompt] of Object.entries(formats)) {

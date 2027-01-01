@@ -466,7 +466,10 @@ describe("ChatView", () => {
       />
     );
 
-    const trail = await screen.findByRole("button", { name: "Working…" });
+    const trail = await screen.findByRole("button", { name: "1 step so far" });
+    // The line above the message box says it is working; the trail doesn't repeat it.
+    expect(screen.queryByText(/^Working/)).toBeNull();
+    expect(container.querySelectorAll(".chat-now")).toHaveLength(1);
     expect(trail).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(/checking state machine/)).toBeNull();
     fireEvent.click(trail);

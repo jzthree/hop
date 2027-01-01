@@ -787,12 +787,15 @@ const WorkSteps = ({ items, isLive, allSteps, onAllSteps, onOpenView }: {
   );
 };
 
-const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, reveal, onOpenView }: {
+const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBelow = false, reveal, onOpenView }: {
   /** Part of a stretch of agent chat, with everything shown in order. */
   stretch?: boolean;
   items: WorkItem[];
   replyAt?: number;
   isLive: boolean;
+  /** The line above the message box already says the agent is working, and on
+   *  what: this row then says only what is behind it. */
+  lineBelow?: boolean;
   /** A search hit inside: open the trail to show it. */
   reveal?: string;
   onOpenView: Props["onOpenView"];
@@ -805,7 +808,9 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, reveal,
   }, [isLive, setOpen]);
 
   const status = isLive ? "running" : errors ? "error" : "done";
-  const label = open ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
+  const steps = isLive && lineBelow ? items.filter((i) => i.kind !== "assistant").length : 0;
+  const label = steps ? `${steps} step${steps === 1 ? "" : "s"} so far`
+    : open ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
   const soloTool = items.length === 1 && items[0].kind === "tool" ? items[0] : null;
 
   return (
@@ -818,13 +823,13 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, reveal,
         onClick={() => setOpen(!open)}
       >
         <ChatIcon name="right" />
-        {isLive && <span className="chat-tool-dot st-running" aria-hidden="true" />}
+        {isLive && !steps && <span className="chat-tool-dot st-running" aria-hidden="true" />}
         <span className="chat-activity-summary">
           <span className="chat-activity-label">{label}</span>
         </span>
         {errors > 0 && <span className="chat-errors">{open ? errors + " failed" : "Step failed"}</span>}
         {open && soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
-        {open && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
+        {open && !steps && summary.stepCount > 1 && <span className="chat-tool-count">{summary.stepCount} steps</span>}
       </button>
 
       {open && <WorkSteps items={items} isLive={isLive} allSteps={allSteps} onAllSteps={() => setAllSteps(true)} onOpenView={onOpenView} />}
@@ -1981,7 +1986,7 @@ export const ChatView = ({
           return <ActivityCluster key={entry.id} items={entry.items}
             replyAt={next?.kind === "message" && next.item.kind === "assistant" ? next.item.at : undefined}
             reveal={entry.items.some((it) => it.id === reveal) ? reveal : undefined}
-            stretch={!nested && quiet} isLive={liveHere} onOpenView={onOpenView} />;
+            stretch={!nested && quiet} isLive={liveHere} lineBelow={!readFrom} onOpenView={onOpenView} />;
         }
         const it = entry.item;
         const was = said;

@@ -225,7 +225,7 @@ describe("All, My chat and Side by side", () => {
     const items: ChatItem[] = [...start, { kind: "tool", id: "cut", at: 3000, name: "Run", label: "Build", status: "running" }];
     render(chat(items)).unmount();
     render(chat(items));
-    expect(screen.queryByText("Working…")).toBeNull();
+    expect(screen.queryByText(/Working…|so far/)).toBeNull();
     expect(button(/work details|^worked /i)).toBeVisible();
   });
 

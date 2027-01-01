@@ -19,7 +19,7 @@ import { ChatFind, chatTime, revealMessage, timeJump, type ChatHit, type ChatJum
 import { ChatChanges, changesIn } from "./ChatChanges";
 import { ChatQuote } from "./ChatQuote";
 import { headForAuthor, joinReply, quotedAgent, placeOf, quotedName, replyHead, splitReply, type ReplyTo, type Spoken } from "../utils/chatReplyTo";
-import { ChatWorking } from "./ChatWorking";
+import { ChatWorking, stepNow } from "./ChatWorking";
 import { useHoverStays } from "../utils/hoverStays";
 import { ChatAgents, OpenAgent, type Subagent } from "./ChatAgents";
 import { ChatAnswer, type PendingAsk } from "./ChatAnswer";
@@ -794,8 +794,8 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBel
   items: WorkItem[];
   replyAt?: number;
   isLive: boolean;
-  /** The line above the message box already says the agent is working, and on
-   *  what: this row then says only what is behind it. */
+  /** The line above the message box names the step under way: this row then
+   *  names the one before it. */
   lineBelow?: boolean;
   /** A search hit inside: open the trail to show it. */
   reveal?: string;
@@ -810,8 +810,11 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBel
 
   const status = isLive ? "running" : errors ? "error" : "done";
   const steps = isLive && lineBelow ? items.filter((i) => i.kind !== "assistant").length : 0;
-  const label = steps ? `${steps} step${steps === 1 ? "" : "s"} so far`
-    : open ? summary.label : isLive ? "Working…" : foldedActivity(items, replyAt);
+  const now = isLive && !open ? stepNow(items) : null;
+  const done = now && [...items].reverse().find((i) => i.kind === "tool" && i.status !== "running");
+  const label = now ? chatText(steps ? (done?.kind === "tool" ? done.label : "Just started") : now.after ?? now.label)
+    : steps ? `${steps} step${steps === 1 ? "" : "s"} so far`
+    : open ? summary.label : foldedActivity(items, replyAt);
   const soloTool = items.length === 1 && items[0].kind === "tool" ? items[0] : null;
 
   return (
@@ -825,7 +828,7 @@ const ActivityCluster = memo(({ stretch = false, items, replyAt, isLive, lineBel
         <ChatIcon name="right" />
         {isLive && !steps && <span className="chat-tool-dot st-running" aria-hidden="true" />}
         <span className="chat-activity-summary">
-          <span className="chat-activity-label">{label}</span>
+          <span className="chat-activity-label" title={now ? label : undefined}>{label}</span>
         </span>
         {open && errors > 0 && <span className="chat-errors">{errors} failed</span>}
         {open && soloTool && <span className="chat-tool-dur">{fmtDuration(soloTool.durationMs)}</span>}
@@ -2290,7 +2293,7 @@ export const ChatView = ({
           </div>
         )}
         <ChatAgents key={session} session={session} busy={isWorking} active={active} onOpen={openAgent} initial={initialAgents} />
-        {isWorking && <ChatWorking session={session} items={snap!.items} agent={agentBadge || "the agent"} onNote={setSendNote} onStopped={() => void load(true)} />}
+        {isWorking && <ChatWorking session={session} items={snap!.items} trail={tailIsLiveActivity && lastEntry?.kind === "activity"} agent={agentBadge || "the agent"} onNote={setSendNote} onStopped={() => void load(true)} />}
         {sendNote && <div className="chat-send-note" role="alert">{chatText(sendNote)}</div>}
         {!readFrom && snap && (failed || trouble) && (() => {
           const who = agentBadge || "The agent";

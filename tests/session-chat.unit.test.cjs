@@ -500,6 +500,21 @@ test('Antigravity labels escaped commands before truncation and recognizes edit 
     assert.match(items[2].diff.patch, /- old\n\+ new/);
     assert.match(items[3].diff.patch, /- aa\n\+ ab\n@@\n- ba\n\+ bb/);
     assert.equal(chat.buildToolLabel('bash', { command: "printf '\\n'" }), "Run printf '\\n'");
+    const label = chat.buildToolLabel;
+    // What is run, not the shell and settings around it.
+    assert.equal(label('shell', { command: ['/bin/zsh', '-lc', 'set -eo pipefail; umask 027; export A=1 B=2\ncd /x && npm test'] }), 'Run npm test');
+    assert.equal(label('bash', { command: 'X=1 make' }), 'Run X=1 make');
+    assert.equal(label('bash', { command: 'cd /x' }), 'Run cd /x');
+    assert.equal(label('bash', { command: 'D=$K/base; N=$(date); ls $D' }), 'Run N=$(date); ls $D');
+    // Codex's scripts are named by what they call.
+    assert.equal(label('exec', 'const r = await tools.exec_command({cmd: "cd /x; rg \\"a b\\" src", workdir: "/x"}); text(r)'), 'Run rg "a b" src');
+    assert.equal(label('exec', 'await eval(load("kg"))(`cat a.txt\ndate`,180)'), 'Run cat a.txt');
+    assert.equal(label('exec', "text(await tools.write_stdin({session_id:1,chars:'',max_output_tokens:240}))"), 'Wait for a running command');
+    assert.equal(label('exec', 'await tools.web_search({q: "x"})'), 'Web search');
+    assert.equal(label('exec', 'text(1)'), 'Run a script');
+    // agy's arguments keep their own quotation marks.
+    assert.equal(label('run_command', { toolSummary: '"Check the \\"cold\\" build"' }), 'Check the "cold" build');
+    assert.equal(label('read_file', { Path: '"/a/src/b.js"' }), 'Read src/b.js');
 });
 
 test('Claude multiple edits include all replacements and prefer the returned structured patch', () => {

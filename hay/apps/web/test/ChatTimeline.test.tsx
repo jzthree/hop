@@ -225,8 +225,28 @@ describe("All, My chat and Side by side", () => {
     const items: ChatItem[] = [...start, { kind: "tool", id: "cut", at: 3000, name: "Run", label: "Build", status: "running" }];
     render(chat(items)).unmount();
     render(chat(items));
-    expect(screen.queryByText(/Working…|so far/)).toBeNull();
+    expect(screen.queryByText(/Working…|so far|Just started/)).toBeNull();
     expect(button(/work details|^worked /i)).toBeVisible();
+  });
+
+  it("names the step under way above the message box, and the one before it in the conversation", () => {
+    const step = (id: string, label: string, status: "done" | "running"): ChatItem => ({ kind: "tool", id, at: 3000, name: "Run", label, status });
+    const now = () => document.querySelector(".chat-now")!;
+    const show = (items: ChatItem[]) => render(chat([...start, ...items], "demo", { phase: "working" }));
+    // A later step can finish first: the one still going is the one under way.
+    const first = show([step("a", "Read the log", "done"), step("b", "Build the app", "running"), step("c", "Check the clock", "done")]);
+    expect(now()).toHaveTextContent("Build the app");
+    fireEvent.click(button("Check the clock"));
+    expect(button("3 steps so far")).toHaveAttribute("aria-expanded", "true");
+    first.unmount();
+    const second = show([step("a", "Read the log", "done"), step("b", "Build the app", "done")]);
+    expect(button("Build the app")).toBeVisible();
+    expect(now()).toHaveTextContent("Thinking");
+    expect(now()).not.toHaveTextContent("Build the app");
+    second.unmount();
+    // With the steps folded into agent chat, the line itself says what came before.
+    show([...activity, step("d", "Compare the runs", "done")]);
+    expect(now()).toHaveTextContent("Thinkingafter: Compare the runs");
   });
 
   it("says when agents are still chatting", () => {

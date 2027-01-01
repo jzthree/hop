@@ -4,16 +4,23 @@ import { carryDraft } from "../utils/chatDraft";
 import { spell } from "../utils/chatTimeline";
 import type { ChatItem } from "./ChatView";
 
-/** What the agent is on right now, from the end of its transcript. */
-export const stepNow = (items: ChatItem[]): { label: string; since: number } => {
+/** What the agent is on right now, from the end of its transcript. Between
+ *  steps it is thinking about the next: what it just did says more. */
+export const stepNow = (items: ChatItem[]): { label: string; since: number; after?: string } => {
+  let last: Extract<ChatItem, { kind: "tool" }> | undefined;
+  let since = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
+    if (it.kind === "user") {
+      if (!last && !since) return { label: "Reading your message", since: it.at };
+      break;
+    }
+    // Steps can overlap: one still going counts, whatever finished after it began.
     if (it.kind === "tool" && it.status === "running") return { label: it.label, since: it.at };
-    if (it.kind === "thinking") return { label: "Thinking", since: it.at };
-    if (it.kind === "user") return { label: "Reading your message", since: it.at };
-    if (it.kind === "tool") return { label: "Working", since: it.at };
+    since ||= it.at + (it.kind === "tool" ? it.durationMs ?? 0 : 0);
+    if (it.kind === "tool") last ??= it;
   }
-  return { label: "Working", since: 0 };
+  return { label: since ? "Thinking" : "Working", since, after: last?.label };
 };
 
 // The clock writes its own few characters, once a second and only in a
@@ -34,11 +41,13 @@ export const Clock = ({ since }: { since: number }) => {
   return <span className="chat-now-clock" ref={text} />;
 };
 
-export const ChatWorking = ({ session, items, agent, onNote, onStopped }: {
+export const ChatWorking = ({ session, items, trail, agent, onNote, onStopped }: {
+  /** The row just above names the step before this one. */
+  trail: boolean;
   session: string; items: ChatItem[]; agent: string; onNote: (note: string | null) => void; onStopped: () => void;
 }) => {
   const [stopping, setStopping] = useState(false);
-  const { label, since } = stepNow(items);
+  const { label, since, after } = stepNow(items);
   const stop = async () => {
     setStopping(true);
     onNote(null);
@@ -57,6 +66,7 @@ export const ChatWorking = ({ session, items, agent, onNote, onStopped }: {
     <div className="chat-now">
       <span className="chat-working-dot" aria-hidden="true" />
       <span className="chat-now-label" title={chatText(label)}>{chatText(label)}</span>
+      {after && !trail && <span className="chat-now-after" title={chatText(after)}>after: {chatText(after)}</span>}
       <Clock since={since} />
       <button type="button" className="chat-now-stop" onClick={() => void stop()} disabled={stopping} title={`Stop ${agent}, as Esc does in Terminal`}>{stopping ? "Stopping…" : "Stop"}</button>
     </div>

@@ -8405,30 +8405,78 @@ function codexSwitchReady(box, session, stopAt) {
     return !!box?.state?.found && box.state.isEmpty && !box.working && !box.state.menu && !box.full?.text?.trim() &&
         loadAccountsState().autoSwitch && sessionLimitStop(session, 'codex')?.at === stopAt;
 }
+// A relaunch loses what is typed in the box, so a stopped Codex with a draft
+// in it was left at its limit for good (two sat 40 minutes, with messages
+// waiting and room on five accounts, 2027-01-02). A draft nobody has touched
+// for a minute goes along instead: out of the box, and back after the move.
+const DRAFT_STILL_MS = 60_000;
+const stoppedDrafts = new Map(); // internalName -> { text, at }
+/** What is typed in a stopped session's box, once it has sat there unchanged; '' when there is nothing hop can carry. */
+function draftToCarry(box, session, now = Date.now()) {
+    const st = box?.state, full = box?.full;
+    const text = st?.found && !st.isEmpty && !st.menu && !box.working && full?.found && !full.collapsed && !full.scrolled ? String(full.text || '') : '';
+    if (!text.trim()) { stoppedDrafts.delete(session); return ''; }
+    const seen = stoppedDrafts.get(session);
+    if (!seen || seen.text !== text) { stoppedDrafts.set(session, { text, at: now }); return ''; }
+    return now - seen.at >= DRAFT_STILL_MS ? text : '';
+}
+/**
+ * Take a draft out of a stopped session's box for a move. No message goes in
+ * until `giveBack(moved, sent)`, which types it back: at once when the session
+ * stayed, else once it is up again and `sent` (its "continue") has gone in.
+ * → { giveBack }, or null with the box as it was.
+ */
+async function carryDraft(session, name, agent, text) {
+    const lock = `carry:${Date.now()}`;
+    if (!takeDeliveryLock(session, lock)) return null;
+    let ok = false;
+    try {
+        const client = await attachTerminalApiClient(session, name, { actor: 'system', label: 'account switch', typeOnly: true });
+        try {
+            try { await Promise.race([client?.adapter?.ready || Promise.resolve(), sleepMs(4000)]); } catch (e) { /* try anyway */ }
+            ok = (await setDraftAside(client, session, agent, { text, how: 'retype' })).ok === true;
+        } finally { closeTerminalApiEntry(client.id); }
+    } catch (e) { /* left as it is */ }
+    if (!ok) { releaseDeliveryLock(session, lock); stoppedDrafts.delete(session); return null; }
+    log(`[account] ${name}: set the draft in its input box aside (hop types it back) to move it`, DIM);
+    return {
+        giveBack: async (moved, sent = null) => {
+            releaseDeliveryLock(session, lock);
+            stoppedDrafts.delete(session);
+            if (moved) {
+                if (await settleAfterSwitch(session, agent) === 'superseded') return;
+                for (let i = 0; i < 60 && sent?.status === 'pending'; i++) await sleepMs(1000);
+            }
+            await putDraftBack({}, session, agent, { text, how: 'retype' });
+        }
+    };
+}
 // A limit can leave two successive dialogs in place of the input box.
 // Check both the failed turn and the current screen again after attaching.
+// → { ready, draft }: ready at an empty box, or `draft`, what would have to go along.
 async function prepareCodexSwitch(session, name, stop) {
     const stillStopped = () => loadAccountsState().autoSwitch && sessionLimitStop(session, 'codex')?.at === stop.at;
     let box = await readRoomComposer(session, 'codex');
     if (box?.codexLimitKey && !box.working && stillStopped()) {
         const client = await attachTerminalApiClient(session, name, { actor: 'system', label: 'usage limit', typeOnly: true });
         try {
-            if (client.adapter.ready && !await Promise.race([client.adapter.ready, sleepMs(4000)])) return false;
+            if (client.adapter.ready && !await Promise.race([client.adapter.ready, sleepMs(4000)])) return { ready: false, draft: '' };
             for (const key of ['n', '\x1b']) {
                 if (box?.codexLimitKey !== key) continue;
                 const live = await readRoomComposer(session, 'codex');
-                if (live?.codexLimitKey !== key || live.working || !stillStopped()) return false;
+                if (live?.codexLimitKey !== key || live.working || !stillStopped()) return { ready: false, draft: '' };
                 await sendTerminalInput(client, key);
                 await sleepMs(350);
                 box = await readRoomComposer(session, 'codex');
-                if (box?.codexLimitKey === key) return false;
+                if (box?.codexLimitKey === key) return { ready: false, draft: '' };
                 log(`[account] ${name}: ${key === 'n' ? 'declined the Codex workspace owner request' : 'kept the current Codex model'}`, CYAN);
             }
         } finally {
             closeTerminalApiEntry(client.id);
         }
     }
-    return codexSwitchReady(box, session, stop.at);
+    if (codexSwitchReady(box, session, stop.at)) return { ready: true, draft: '' };
+    return { ready: false, draft: stillStopped() ? draftToCarry(box, session) : '' };
 }
 // An Antigravity session hop put on another model (state.bridged), whose turn
 // there ended in an error agy gave up on — a conversation that model cannot
@@ -8941,10 +8989,9 @@ async function runAccountSweep() {
             // On another model for want of room: back on its own wherever that has room again.
             const rules = rulesFor(agent);
             const bridge = agent === 'claude' || agent === 'antigravity' ? (loadAccountsState().bridged || {})[entry.internalName] || null : null;
-            if (agent === 'codex' && !stop.notServed && !await prepareCodexSwitch(entry.internalName, name, stop)) {
-                waiting.push({ session: entry.internalName, name, agent, reason: 'waiting for Codex to be idle at an empty prompt', until: null });
-                continue;
-            }
+            const notReady = { session: entry.internalName, name, agent, reason: 'waiting for Codex to be idle at an empty prompt', until: null };
+            const { ready, draft } = agent === 'codex' && !stop.notServed ? await prepareCodexSwitch(entry.internalName, name, stop) : { ready: true, draft: '' };
+            if (!ready && !draft) { waiting.push(notReady); continue; }
             let plan = null, back = null;
             if (stop.error && !bridge) continue; // no longer hop's to put back
             if (bridge) {
@@ -8993,6 +9040,8 @@ async function runAccountSweep() {
                 }
             }
             if (!plan) plan = agentUsage.planForStop({ stop, session: { model: entry.agentModel || null, homeDir }, accounts: accountsBy[agent], history, now: Date.now(), rules });
+            // Only a move takes a draft along: nothing else is done over one.
+            if (draft && !['move', 'wait', 'none'].includes(plan.action)) { waiting.push(notReady); continue; }
             if (plan.action === 'dismiss') {
                 if (await closeAgyQuota(entry.internalName, name, stop)) {
                     log(`[account] ${name}: closed Antigravity's quota menu after its reply finished`, CYAN);
@@ -9035,17 +9084,21 @@ async function runAccountSweep() {
                 log(`[account] ${name}: ${plan.reload ? 'Codex has the current login' : 'its account has room again'} — told to continue`, CYAN);
                 acted = true;
             } else if (plan.action === 'move') {
+                const carried = draft ? await carryDraft(entry.internalName, name, agent, draft) : null;
+                if (draft && !carried) { waiting.push(notReady); continue; }
+                let sent = null;
                 const r = await switchSessionAgentHome(entry.internalName, plan.target.dir, { codexStopAt: agent === 'codex' && !stop.notServed ? stop.at : null, why: stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'it stopped at its usage limit' });
                 const ok = r.status === 200 && r.body?.ok === true && r.body.unchanged !== true && r.body.restarted !== false;
                 // Give a transient host outage one retry before the usual cooldown.
                 const retry = !ok && r.body?.retryable && !history.some((h) => h.retryNextSweep && Date.now() - h.at < rules.cooldownMs);
                 recordAccountAction({ at: Date.now(), kind: ok ? 'move' : 'failed', ...(retry ? { retryNextSweep: true } : {}), session: entry.internalName, name, agent, from: homeDir, to: plan.target.dir, why: ok ? stop.text : (r.body?.error || 'the move did not happen') });
                 if (ok) {
-                    if (!stop.answered) queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
+                    if (!stop.answered) sent = queueContinue(entry.internalName, stop.signedOut ? 'Continue where you left off. (hop moved this session to another account after its login was signed out.)'
                         : stop.notServed ? "Continue where you left off: your last turn was refused, so act on the message before this one. (hop moved this session to another account, since its last one's plan does not run its model.)"
                         : 'Continue where you left off. (hop moved this session to another account after it stopped at a usage limit.)');
                     log(`[account] ${name}: ${stop.signedOut ? 'its login was signed out' : stop.notServed ? "its login's plan does not run its model" : 'stopped at its limit'} — moved to ${plan.target.label} (${plan.reason})${stop.answered ? '' : ' and told to continue'}`, CYAN);
                 } else log(`[account] ${name}: could not move to ${plan.target.label}: ${r.body?.error || 'unknown'}`, YELLOW);
+                if (carried) carried.giveBack(ok, sent).catch((e) => log(`[account] ${name}: its draft is not back in the box (kept in set-aside-drafts.json): ${e?.message || e}`, YELLOW));
                 acted = true;
             } else if (plan.action === 'reset') {
                 await carryOutReset({ entry, name, agent, homeDir, plan, why: stop.text, stopped: true });

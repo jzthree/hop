@@ -93,8 +93,8 @@ function constSource(name) {
 }
 
 function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null, working = [], pending = [], moveResult = { status: 200, body: { ok: true, restarted: true } },
-  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {}, movedAt = {} }) {
-  const calls = { moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [], held: [] };
+  resetOutcome = { outcome: 'reset' }, boxes = {}, cached = {}, modelResult = { status: 200, body: { ok: true, was: null } }, errors = {}, agyDefaults = {}, signedOut = {}, codex = {}, movedAt = {}, asideFails = false }) {
+  const calls = { drafts: [], moves: [], continues: [], actions: [], logs: [], listed: 0, listedAgents: [], resets: [], boxReads: [], models: [], cleared: [], saves: 0, typed: [], restores: [], restarts: [], held: [] };
   const state = { autoSwitch, excluded: [], actions: [], keepLast: [] };
   const soon = { n: 0 }; // sweeps asked for ahead of the next tick
   const liveRe = /^const AGY_LIVE_MODEL_RE = .*$/m.exec(SRC);
@@ -111,10 +111,17 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     ${fnSource('restartStoppedCodex')}
     ${fnSource('closeAgyQuota')}
     ${fnSource('codexSwitchReady')}
+    const DRAFT_STILL_MS = 60000; const stoppedDrafts = new Map();
+    ${fnSource('draftToCarry')}
+    ${fnSource('carryDraft')}
     ${fnSource('prepareCodexSwitch')}
     const noteAgyAnswer = () => {};
     const accountSweepSoon = () => { soon.n++; };
-    ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting })`, {
+    ${fnSource('runAccountSweep')}; ({ sweep: runAccountSweep, waiting: () => accountWaiting, stillFor: (ms) => stoppedDrafts.forEach((d) => { d.at -= ms; }) })`, {
+    takeDeliveryLock: () => true, releaseDeliveryLock: () => calls.drafts.push('unlock'),
+    setDraftAside: async (e, name, agent, aside) => { calls.drafts.push(`aside ${aside.text}`); if (!asideFails) boxes[name] = undefined; return { ok: !asideFails }; },
+    putDraftBack: async (e, name, agent, aside) => { calls.drafts.push(`back ${aside.text}`); return true; },
+    settleAfterSwitch: async () => 'ready',
     os, path, agentUsage, agentHomesLib, soon,
     contentTimeOf: (e) => e.contentAt ?? e.lastActivityAt ?? 0,
     process: { env: codex.env || {} },
@@ -177,7 +184,7 @@ function sweepEnv({ autoSwitch = true, entries, stops, accounts, byAgent = null,
     recordAccountAction: (a) => { calls.actions.push(a); state.actions.push(a); }
   });
   // (What the sweep leaves is made in its own context: copy it into this one to compare.)
-  return { sweep: env.sweep, waiting: () => JSON.parse(JSON.stringify(env.waiting())), calls, state, soon };
+  return { sweep: env.sweep, stillFor: env.stillFor, waiting: () => JSON.parse(JSON.stringify(env.waiting())), calls, state, soon };
 }
 const stopAt = (minutesAgo) => ({ at: Date.now() - minutesAgo * 60_000, text: "You've hit your 5-hour limit" });
 
@@ -1527,4 +1534,34 @@ test('refused, reads as signed in, and no other login has room: told to continue
   await env.sweep();
   assert.deepEqual(env.calls.moves, []);
   assert.equal(env.calls.continues.length, 1);
+});
+
+test('a stopped Codex with a draft in its box moves once the draft has sat still, and gets it back', async () => {
+  const draft = (text, more = {}) => ({ state: { found: true, isEmpty: false }, working: false, full: { found: true, text, ...more } });
+  const setup = (box, more = {}) => sweepEnv({ entries: [{ ...live('s_1'), agent: 'codex', agentHome: { dir: 'a' } }], stops: { s_1: stopAt(5) }, byAgent: { codex: [account('a', FULL), account('b', ROOMY)] }, boxes: { s_1: box }, ...more });
+  const env = setup(draft('do we have'));
+  await env.sweep();
+  assert.deepEqual(env.calls.moves, [], 'someone may be typing it');
+  assert.equal(env.waiting()[0].reason, 'waiting for Codex to be idle at an empty prompt');
+  env.stillFor(61_000);
+  await env.sweep();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(env.calls.moves, [['s_1', 'b']]);
+  assert.equal(env.calls.continues.length, 1);
+  assert.deepEqual(env.calls.drafts, ['aside do we have', 'unlock', 'back do we have']);
+  // Not moved: the draft still comes back.
+  const failed = setup(draft('x y'), { moveResult: { status: 500, body: { error: 'no' } } });
+  await failed.sweep(); failed.stillFor(61_000); await failed.sweep();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(failed.calls.drafts, ['aside x y', 'unlock', 'back x y']);
+  // A pasted block, a long draft or one hop cannot take out stays, and so does the session.
+  for (const env2 of [setup(draft('a', { collapsed: true })), setup(draft('a', { scrolled: true })), setup(draft('a'), { asideFails: true })]) {
+    await env2.sweep(); env2.stillFor(61_000); await env2.sweep();
+    assert.deepEqual(env2.calls.moves, []);
+    assert.equal(env2.waiting().length, 1);
+  }
+  // With no room anywhere the draft is not touched.
+  const none = sweepEnv({ entries: [{ ...live('s_1'), agent: 'codex', agentHome: { dir: 'a' } }], stops: { s_1: stopAt(5) }, byAgent: { codex: [account('a', FULL)] }, boxes: { s_1: draft('a') } });
+  await none.sweep(); none.stillFor(61_000); await none.sweep();
+  assert.deepEqual(none.calls.drafts, []);
 });
